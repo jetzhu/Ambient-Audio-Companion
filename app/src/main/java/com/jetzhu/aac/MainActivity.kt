@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
             "start" -> RecordingController.start(applicationContext)
             "stop" -> RecordingController.stop(applicationContext)
             "test_stt" -> SttTester.runJfkTest(applicationContext)
+            "test_stt_real" -> SttTester.runRealRecordingTest(applicationContext)
             else -> {
                 Logger.w(TAG, "未知 debug action: $action")
                 return false

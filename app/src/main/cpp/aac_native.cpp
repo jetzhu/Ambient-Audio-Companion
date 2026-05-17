@@ -87,6 +87,8 @@ Java_com_jetzhu_aac_stt_NativeWhisper_nativeTranscribe(
     params.single_segment = false;
     params.suppress_blank = true;
     params.detect_language = (lang == nullptr);
+    // 真实环境录音常含大段 silence(说话只占 30-50%),默认 0.6 太严会整段 skip
+    params.no_speech_thold = 0.2f;
 
     LOGI("开始 whisper_full: n_samples=%d, lang=%s, threads=%d",
          n_samples, lang ? lang : "auto", params.n_threads);
