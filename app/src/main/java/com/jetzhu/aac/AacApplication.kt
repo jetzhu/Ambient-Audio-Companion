@@ -4,6 +4,7 @@ import android.app.Application
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.stt.NativeWhisper
+import com.jetzhu.aac.stt.TranscriptionScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 class AacApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var scheduler: TranscriptionScheduler
 
     override fun onCreate() {
         super.onCreate()
@@ -35,6 +37,9 @@ class AacApplication : Application() {
             val segCount = db.transcriptDao().count()
             Logger.i(TAG, "数据库预热完成 — recordings=$recCount, transcript_segments=$segCount")
         }
+        // 启动转写调度器 — 自动消费未转写的 Recording
+        scheduler = TranscriptionScheduler(this, appScope, defaultLanguage = "zh")
+        scheduler.start()
     }
 
     companion object {

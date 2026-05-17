@@ -30,6 +30,19 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings WHERE transcribedAt IS NULL ORDER BY startTime ASC")
     suspend fun listPendingTranscription(): List<RecordingEntity>
 
+    /**
+     * Step 3.5 转写队列订阅。
+     * - DESC:新切片先转
+     * - maxDurationMs:跳过过长切片(玩具版默认 5 分钟以内自动转,
+     *   15 分钟历史切片留着手动 trigger,避免一启动就吃 4 小时 CPU)
+     */
+    @Query(
+        """SELECT * FROM recordings
+           WHERE transcribedAt IS NULL AND durationMs <= :maxDurationMs
+           ORDER BY startTime DESC"""
+    )
+    fun observePending(maxDurationMs: Long): Flow<List<RecordingEntity>>
+
     @Query("SELECT COUNT(*) FROM recordings")
     suspend fun count(): Int
 
