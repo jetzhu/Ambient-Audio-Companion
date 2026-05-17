@@ -39,4 +39,25 @@ interface TranscriptSegmentDao {
 
     @Query("DELETE FROM transcript_segments WHERE recordingId = :recordingId")
     suspend fun deleteByRecording(recordingId: String)
+
+    /**
+     * UI 时间线用 — 转写片段 + 录音绝对时间,按真实发生时间倒序。
+     * limit 控制内存,后续 paginate 再说。
+     */
+    @Query(
+        """
+        SELECT
+            ts.id AS id,
+            ts.text AS text,
+            (r.startTime + ts.startMs) AS absoluteStartMs,
+            (ts.endMs - ts.startMs) AS durationMs,
+            ts.language AS language,
+            ts.recordingId AS recordingId
+        FROM transcript_segments ts
+        JOIN recordings r ON ts.recordingId = r.id
+        ORDER BY absoluteStartMs DESC
+        LIMIT :limit
+        """
+    )
+    fun observeRecentWithTime(limit: Int = 200): Flow<List<TranscriptWithTime>>
 }

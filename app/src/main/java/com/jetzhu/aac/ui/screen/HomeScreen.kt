@@ -3,10 +3,12 @@ package com.jetzhu.aac.ui.screen
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +16,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
@@ -22,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -44,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
+import com.jetzhu.aac.data.AacDatabase
+import com.jetzhu.aac.data.TranscriptWithTime
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,6 +58,12 @@ import kotlinx.coroutines.delay
 fun HomeScreen() {
     val context = LocalContext.current
     val state by RecordingController.state.collectAsState()
+
+    // 转写时间线
+    val db = remember { AacDatabase.get(context.applicationContext) }
+    val transcripts by db.transcriptDao()
+        .observeRecentWithTime()
+        .collectAsState(initial = emptyList())
 
     val requiredPerms = remember {
         buildList {
@@ -102,36 +115,97 @@ fun HomeScreen() {
             )
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "全天候音频助手",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "v0.1.0-dev · 玩具版 · Step 2",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            StatusCard(state = state)
-
-            if (permDenied) {
-                PermissionWarningCard()
+            item {
+                Text(
+                    text = "全天候音频助手",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
             }
+            item {
+                Text(
+                    text = "v0.1.0-dev · 玩具版 · Step 3",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            item { StatusCard(state = state) }
+            if (permDenied) {
+                item { PermissionWarningCard() }
+            }
+            item { Spacer(Modifier.height(4.dp)) }
+            item {
+                BigRecordButton(state = state, onStart = onStart, onStop = onStop)
+            }
+            item { Spacer(Modifier.height(12.dp)) }
+            item { HorizontalDivider() }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "最近转写",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = "(${transcripts.size} 段)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (transcripts.isEmpty()) {
+                item {
+                    Text(
+                        text = "还没有转写片段。开始录音 + 后台 Whisper 自动转写。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                items(transcripts, key = { it.id }) { ts ->
+                    TranscriptItem(ts = ts)
+                }
+            }
+        }
+    }
+}
 
-            Spacer(Modifier.height(8.dp))
-
-            BigRecordButton(
-                state = state,
-                onStart = onStart,
-                onStop = onStop,
+@Composable
+private fun TranscriptItem(ts: TranscriptWithTime) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        )
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row {
+                Text(
+                    text = relativeTime(ts.absoluteStartMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(8.dp))
+                if (!ts.language.isNullOrBlank()) {
+                    Text(
+                        text = ts.language,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = ts.text,
+                style = MaterialTheme.typography.bodyMedium,
             )
         }
     }
@@ -167,7 +241,7 @@ private fun StatusCard(state: RecordingState) {
                     Text("● 未在录音", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "点击下方按钮开始。后台连续录音,每 15 分钟切片加密落盘。",
+                        "点击下方按钮开始。后台连续录音,每 15 分钟切片加密落盘 + 自动转写。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -264,4 +338,15 @@ private fun formatElapsed(ms: Long): String {
     val s = totalSec % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s)
     else "%d:%02d".format(m, s)
+}
+
+/** "5 分钟前" / "今天 15:43" / "昨天 09:12" — 系统本地化 */
+private fun relativeTime(epochMs: Long): String {
+    return DateUtils.getRelativeDateTimeString(
+        null,
+        epochMs,
+        DateUtils.MINUTE_IN_MILLIS,
+        DateUtils.WEEK_IN_MILLIS,
+        0,
+    ).toString()
 }

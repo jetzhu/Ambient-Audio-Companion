@@ -1,0 +1,18 @@
+package com.jetzhu.aac.data
+
+/**
+ * UI 时间线展示用 — 把 transcript_segments 和 recordings 表 join 出来,
+ * 提供绝对时间(epoch ms)+ 文本,无需 UI 层自己算。
+ *
+ * 字段名必须和 Dao 里 SELECT alias 一致(Room 自动映射)。
+ */
+data class TranscriptWithTime(
+    val id: Long,
+    val text: String,
+    /** 录音真实绝对时间 = recordings.startTime + segments.startMs */
+    val absoluteStartMs: Long,
+    /** 片段时长(ms),= segments.endMs - segments.startMs */
+    val durationMs: Long,
+    val language: String?,
+    val recordingId: String,
+)
