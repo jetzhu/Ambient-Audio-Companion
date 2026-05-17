@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AAC</string>
+
+    <!-- 录音控制 -->
+    <string name="rec_start">开始录音</string>
+    <string name="rec_stop">停止录音</string>
+    <string name="rec_idle">未在录音</string>
+    <string name="rec_recording">录音中</string>
+    <string name="rec_perm_required">需要麦克风权限和通知权限</string>
+    <string name="rec_grant">授予权限</string>
+</resources>

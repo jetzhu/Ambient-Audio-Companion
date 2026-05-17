@@ -1,0 +1,267 @@
+package com.jetzhu.aac.ui.screen
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.jetzhu.aac.audio.RecordingController
+import com.jetzhu.aac.audio.RecordingState
+import kotlinx.coroutines.delay
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen() {
+    val context = LocalContext.current
+    val state by RecordingController.state.collectAsState()
+
+    val requiredPerms = remember {
+        buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
+    }
+
+    var pendingStart by remember { mutableStateOf(false) }
+    var permDenied by remember { mutableStateOf(false) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val allGranted = result.values.all { it }
+        permDenied = !allGranted
+        if (allGranted && pendingStart) {
+            pendingStart = false
+            RecordingController.start(context.applicationContext)
+        }
+    }
+
+    val onStart: () -> Unit = onStart@{
+        val missing = requiredPerms.any {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) {
+            pendingStart = true
+            permDenied = false
+            permLauncher.launch(requiredPerms)
+            return@onStart
+        }
+        RecordingController.start(context.applicationContext)
+    }
+
+    val onStop: () -> Unit = {
+        RecordingController.stop(context.applicationContext)
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("AAC", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "全天候音频助手",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "v0.1.0-dev · 玩具版 · Step 2",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            StatusCard(state = state)
+
+            if (permDenied) {
+                PermissionWarningCard()
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            BigRecordButton(
+                state = state,
+                onStart = onStart,
+                onStop = onStop,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusCard(state: RecordingState) {
+    val elapsedMs by produceState(initialValue = 0L, state) {
+        when (state) {
+            is RecordingState.Recording -> {
+                while (true) {
+                    value = System.currentTimeMillis() - state.sessionStartMs
+                    delay(500L)
+                }
+            }
+            else -> value = 0L
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = when (state) {
+                is RecordingState.Recording -> MaterialTheme.colorScheme.errorContainer
+                is RecordingState.Error -> MaterialTheme.colorScheme.errorContainer
+                RecordingState.Idle -> MaterialTheme.colorScheme.surfaceVariant
+            }
+        )
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            when (state) {
+                RecordingState.Idle -> {
+                    Text("● 未在录音", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "点击下方按钮开始。后台连续录音,每 15 分钟切片加密落盘。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                is RecordingState.Recording -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Mic,
+                            contentDescription = null,
+                            tint = Color.Red,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            "录音中 · ${formatElapsed(elapsedMs)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "已完成切片:${state.completedSlices} 段",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                is RecordingState.Error -> {
+                    Text("⚠ 录音出错", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(state.message, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionWarningCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer
+        )
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                "需要麦克风权限和通知权限",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "请到系统设置 → 应用 → AAC → 权限 中开启,然后重新点开始。",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun BigRecordButton(
+    state: RecordingState,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val isRecording = state is RecordingState.Recording
+    Button(
+        onClick = if (isRecording) onStop else onStart,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(72.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isRecording) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary
+        )
+    ) {
+        Icon(
+            if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(28.dp)
+        )
+        Spacer(Modifier.size(12.dp))
+        Text(
+            text = if (isRecording) "停止录音" else "开始录音",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun formatElapsed(ms: Long): String {
+    val totalSec = ms / 1000
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s)
+    else "%d:%02d".format(m, s)
+}

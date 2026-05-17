@@ -1,0 +1,31 @@
+package com.jetzhu.aac
+
+import android.app.Application
+import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.data.AacDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/**
+ * AAC Application。
+ * 仅做最小初始化。Step 3 会加入 STT 模型预热。
+ */
+class AacApplication : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        Logger.i(TAG, "AAC Application 启动 - v0.1.0-dev")
+        // 预热数据库,避免 Service 首次写入时阻塞
+        appScope.launch {
+            AacDatabase.get(this@AacApplication).recordingDao().count()
+        }
+    }
+
+    companion object {
+        private const val TAG = "AacApplication"
+    }
+}

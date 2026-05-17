@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+build/
+local.properties
+
+# Android Studio
+.idea/
+*.iml
+.DS_Store
+
+# Captures
+captures/
+
+# Keystore（特别重要,别提交）
+*.jks
+*.keystore
+keystore.properties
+
+# API keys（特别特别重要）
+api-keys.properties
+**/secrets.xml
+
+# 录音和转写测试数据
+test-recordings/
+test-transcripts/
+
+# 系统
+Thumbs.db
+*.swp

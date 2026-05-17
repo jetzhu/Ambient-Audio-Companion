@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 麦克风形状,带金色顶部点缀 -->
+    <group android:translateX="34" android:translateY="28">
+        <!-- 麦克风主体 -->
+        <path
+            android:fillColor="#D4A24C"
+            android:pathData="M20,0 C24.4,0 28,3.6 28,8 L28,28 C28,32.4 24.4,36 20,36 C15.6,36 12,32.4 12,28 L12,8 C12,3.6 15.6,0 20,0 Z" />
+        <!-- 底座支架 -->
+        <path
+            android:fillColor="#E8C77E"
+            android:pathData="M4,24 C4,33.94 12.06,42 22,42 L22,42 C31.94,42 40,33.94 40,24 L36,24 C36,31.73 29.73,38 22,38 L22,38 C14.27,38 8,31.73 8,24 L4,24 Z" />
+        <!-- 底座柱 -->
+        <path
+            android:fillColor="#E8C77E"
+            android:pathData="M18,42 L26,42 L26,52 L18,52 Z" />
+        <!-- 底座横 -->
+        <path
+            android:fillColor="#E8C77E"
+            android:pathData="M10,50 L34,50 L34,54 L10,54 Z" />
+    </group>
+</vector>

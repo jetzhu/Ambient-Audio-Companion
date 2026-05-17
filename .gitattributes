@@ -1,0 +1,13 @@
+# 让所有文本文件用 LF 行尾,但 Windows 批处理保持 CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件
+*.jar binary
+*.apk binary
+*.aar binary
+*.so binary
+*.png binary
+*.jpg binary
+*.gguf binary
