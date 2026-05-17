@@ -4,9 +4,18 @@ import com.jetzhu.aac.core.Logger
 
 /**
  * Whisper.cpp 的 Kotlin 端 native 桥。
+ * 实现在 `app/src/main/cpp/aac_native.cpp`。
  *
- * Step 3.2:仅 [helloFromNative] 验证 NDK 链路。
- * Step 3.3:加入真正的 whisper_init / whisper_full / whisper_free。
+ * 使用流程:
+ *   val ctx = NativeWhisper.nativeInitContext("/data/.../ggml-base.bin")
+ *   try {
+ *       val segs = NativeWhisper.nativeTranscribe(ctx, floatPcm, "auto", 4)
+ *   } finally {
+ *       NativeWhisper.nativeFreeContext(ctx)
+ *   }
+ *
+ * 线程模型:同一个 ctx 不能并发调用 [nativeTranscribe](whisper 内部状态),
+ * 调用方负责串行化(WhisperCppProvider 用 Mutex)。
  */
 object NativeWhisper {
     private const val TAG = "NativeWhisper"
@@ -21,6 +30,25 @@ object NativeWhisper {
         }
     }
 
-    @JvmStatic
-    external fun helloFromNative(): String
+    /** Step 3.2 验证用,不业务依赖。 */
+    @JvmStatic external fun helloFromNative(): String
+
+    /** 加载模型;返回 ctx pointer(0 表示失败)。 */
+    @JvmStatic external fun nativeInitContext(modelPath: String): Long
+
+    /** 释放 ctx;ctxPtr 必须来自 [nativeInitContext]。 */
+    @JvmStatic external fun nativeFreeContext(ctxPtr: Long)
+
+    /**
+     * @param samples 16kHz mono float32 PCM,范围 [-1, 1]
+     * @param languageHint "auto" / "zh" / "en" / ...,null 等价 "auto"
+     * @param nThreads 推理线程数,Pixel 6a 推荐 4
+     * @return 转写片段数组,失败返回 null
+     */
+    @JvmStatic external fun nativeTranscribe(
+        ctxPtr: Long,
+        samples: FloatArray,
+        languageHint: String?,
+        nThreads: Int,
+    ): Array<SttSegment>?
 }

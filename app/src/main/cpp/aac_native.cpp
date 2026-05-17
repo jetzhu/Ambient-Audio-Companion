@@ -1,16 +1,145 @@
-// AAC native 入口。Step 3.2 仅 hello world,验证 NDK 链路通。
-// 后续 Step 3.3 会加入 whisper.cpp 的 JNI 桥接。
+// AAC native JNI 桥接 — whisper.cpp 调用入口。
+// 设计:Kotlin 提供已解码的 16kHz mono float32 PCM,native 端只做模型加载/释放/推理。
+//      Opus 解码由 Kotlin 层(MediaCodec)负责,避免 native 重复实现。
 
 #include <jni.h>
 #include <string>
+#include <vector>
 #include <android/log.h>
 
+#include "whisper.h"
+
 #define LOG_TAG "AAC-Native"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_jetzhu_aac_stt_NativeWhisper_helloFromNative(JNIEnv *env, jclass /* clazz */) {
-    LOGI("helloFromNative 被调用");
-    std::string msg = "Hello from C++ (NDK 26, arm64-v8a)";
-    return env->NewStringUTF(msg.c_str());
+Java_com_jetzhu_aac_stt_NativeWhisper_helloFromNative(JNIEnv *env, jclass) {
+    return env->NewStringUTF("Hello from C++ (NDK 26, arm64-v8a)");
+}
+
+// 加载模型;返回 whisper_context* 包装的 jlong(0 表示失败)
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_jetzhu_aac_stt_NativeWhisper_nativeInitContext(
+        JNIEnv *env, jclass, jstring jModelPath) {
+    const char *path = env->GetStringUTFChars(jModelPath, nullptr);
+    LOGI("加载 Whisper 模型: %s", path);
+
+    whisper_context_params cparams = whisper_context_default_params();
+    cparams.use_gpu = false; // 玩具版 CPU only
+
+    whisper_context *ctx = whisper_init_from_file_with_params(path, cparams);
+    env->ReleaseStringUTFChars(jModelPath, path);
+
+    if (!ctx) {
+        LOGE("Whisper 模型加载失败");
+        return 0;
+    }
+    LOGI("Whisper 模型加载成功, ctx=%p", (void *) ctx);
+    return reinterpret_cast<jlong>(ctx);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_jetzhu_aac_stt_NativeWhisper_nativeFreeContext(
+        JNIEnv *, jclass, jlong ctxPtr) {
+    if (ctxPtr == 0) return;
+    auto *ctx = reinterpret_cast<whisper_context *>(ctxPtr);
+    whisper_free(ctx);
+    LOGI("Whisper context 释放, ctx=%p", (void *) ctx);
+}
+
+// 转写:samples 必须是 16kHz mono float32(范围 [-1, 1])。
+// 返回 SttSegment[];失败返回 null。
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_jetzhu_aac_stt_NativeWhisper_nativeTranscribe(
+        JNIEnv *env, jclass,
+        jlong ctxPtr, jfloatArray jSamples, jstring jLang, jint jThreads) {
+
+    if (ctxPtr == 0) {
+        LOGE("nativeTranscribe: ctxPtr=0");
+        return nullptr;
+    }
+    auto *ctx = reinterpret_cast<whisper_context *>(ctxPtr);
+
+    jsize n_samples = env->GetArrayLength(jSamples);
+    float *samples = env->GetFloatArrayElements(jSamples, nullptr);
+
+    // language:null/"auto" 都让 whisper 自检测
+    const char *lang = nullptr;
+    if (jLang) {
+        lang = env->GetStringUTFChars(jLang, nullptr);
+        if (lang && std::string(lang) == "auto") {
+            env->ReleaseStringUTFChars(jLang, lang);
+            lang = nullptr;
+        }
+    }
+
+    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    params.print_progress = false;
+    params.print_realtime = false;
+    params.print_timestamps = false;
+    params.print_special = false;
+    params.translate = false;
+    params.language = lang;       // nullptr → auto detect
+    params.n_threads = jThreads > 0 ? jThreads : 4;
+    params.no_context = true;     // 不依赖跨切片 context
+    params.single_segment = false;
+    params.suppress_blank = true;
+    params.detect_language = (lang == nullptr);
+
+    LOGI("开始 whisper_full: n_samples=%d, lang=%s, threads=%d",
+         n_samples, lang ? lang : "auto", params.n_threads);
+
+    int rc = whisper_full(ctx, params, samples, n_samples);
+    env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);
+    if (lang) env->ReleaseStringUTFChars(jLang, lang);
+
+    if (rc != 0) {
+        LOGE("whisper_full 失败: rc=%d", rc);
+        return nullptr;
+    }
+
+    int n_segments = whisper_full_n_segments(ctx);
+    LOGI("转写完成: %d 个 segment", n_segments);
+
+    // 检测到的语言
+    int detectedId = whisper_full_lang_id(ctx);
+    const char *detectedLang = whisper_lang_str(detectedId);
+    jstring jDetectedLang = env->NewStringUTF(detectedLang ? detectedLang : "");
+
+    // 构造 SttSegment[] 返回
+    // SttSegment(text: String, startMs: Long, endMs: Long,
+    //            confidence: Float, language: String?, speakerId: String?)
+    jclass segClass = env->FindClass("com/jetzhu/aac/stt/SttSegment");
+    if (!segClass) {
+        LOGE("FindClass SttSegment 失败");
+        return nullptr;
+    }
+    jmethodID ctor = env->GetMethodID(
+            segClass, "<init>",
+            "(Ljava/lang/String;JJFLjava/lang/String;Ljava/lang/String;)V");
+    if (!ctor) {
+        LOGE("GetMethodID SttSegment.<init> 失败");
+        return nullptr;
+    }
+
+    jobjectArray result = env->NewObjectArray(n_segments, segClass, nullptr);
+    for (int i = 0; i < n_segments; ++i) {
+        const char *text = whisper_full_get_segment_text(ctx, i);
+        // whisper 时间单位是 10ms tick
+        int64_t t0_ms = whisper_full_get_segment_t0(ctx, i) * 10;
+        int64_t t1_ms = whisper_full_get_segment_t1(ctx, i) * 10;
+
+        jstring jText = env->NewStringUTF(text ? text : "");
+        jobject seg = env->NewObject(
+                segClass, ctor,
+                jText, (jlong) t0_ms, (jlong) t1_ms,
+                (jfloat) 0.0f, jDetectedLang, nullptr);
+        env->SetObjectArrayElement(result, i, seg);
+        env->DeleteLocalRef(jText);
+        env->DeleteLocalRef(seg);
+    }
+    env->DeleteLocalRef(jDetectedLang);
+    return result;
 }

@@ -27,6 +27,9 @@ keystore.properties
 api-keys.properties
 **/secrets.xml
 
+# Whisper 模型(几十 MB 大文件,每个 dev 用 scripts/fetch-models 自取)
+app/src/main/assets/models/
+
 # 录音和转写测试数据
 test-recordings/
 test-transcripts/
