@@ -11,6 +11,13 @@ local.properties
 # Captures
 captures/
 
+# NDK / CMake 构建临时目录(AGP 8.x)
+.cxx/
+**/.cxx/
+
+# Kotlin 增量编译缓存
+.kotlin/
+
 # Keystore（特别重要,别提交）
 *.jks
 *.keystore
