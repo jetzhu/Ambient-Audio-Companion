@@ -43,6 +43,14 @@ android {
         compose = true
         buildConfig = true
     }
+}
+
+// Room schema 导出(用于校验 Migration SQL 是否精确匹配 Room 生成的 schema)
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

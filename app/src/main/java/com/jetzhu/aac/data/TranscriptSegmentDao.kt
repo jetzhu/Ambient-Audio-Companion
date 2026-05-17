@@ -1,0 +1,42 @@
+package com.jetzhu.aac.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TranscriptSegmentDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(segments: List<TranscriptSegmentEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(segment: TranscriptSegmentEntity): Long
+
+    @Query("SELECT * FROM transcript_segments WHERE recordingId = :recordingId ORDER BY startMs ASC")
+    suspend fun listByRecording(recordingId: String): List<TranscriptSegmentEntity>
+
+    /**
+     * 跨所有录音的片段,按**绝对时间**倒序(最新在前)。
+     * UI 时间线用。
+     */
+    @Query(
+        """
+        SELECT ts.* FROM transcript_segments ts
+        JOIN recordings r ON ts.recordingId = r.id
+        ORDER BY (r.startTime + ts.startMs) DESC
+        """
+    )
+    fun observeAllByTime(): Flow<List<TranscriptSegmentEntity>>
+
+    @Query("SELECT COUNT(*) FROM transcript_segments")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM transcript_segments")
+    suspend fun count(): Int
+
+    @Query("DELETE FROM transcript_segments WHERE recordingId = :recordingId")
+    suspend fun deleteByRecording(recordingId: String)
+}

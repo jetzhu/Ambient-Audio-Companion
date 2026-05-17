@@ -21,7 +21,10 @@ class AacApplication : Application() {
         Logger.i(TAG, "AAC Application 启动 - v0.1.0-dev")
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
-            AacDatabase.get(this@AacApplication).recordingDao().count()
+            val db = AacDatabase.get(this@AacApplication)
+            val recCount = db.recordingDao().count()
+            val segCount = db.transcriptDao().count()
+            Logger.i(TAG, "数据库预热完成 — recordings=$recCount, transcript_segments=$segCount")
         }
     }
 
