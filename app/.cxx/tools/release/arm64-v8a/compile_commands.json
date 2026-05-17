@@ -1,0 +1,7 @@
+[
+{
+  "directory": "C:/Users/jetzhu/AndroidStudioProjects/AAC/app/.cxx/Release/1d5d5q5o/arm64-v8a",
+  "command": "C:\\Users\\jetzhu\\AppData\\Local\\Android\\Sdk\\ndk\\26.1.10909125\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang++.exe --target=aarch64-none-linux-android29 --sysroot=C:/Users/jetzhu/AppData/Local/Android/Sdk/ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/sysroot -Daac_native_EXPORTS -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++17 -O3 -DNDEBUG  -fPIC -std=c++17 -o CMakeFiles\\aac_native.dir\\aac_native.cpp.o -c C:\\Users\\jetzhu\\AndroidStudioProjects\\AAC\\app\\src\\main\\cpp\\aac_native.cpp",
+  "file": "C:\\Users\\jetzhu\\AndroidStudioProjects\\AAC\\app\\src\\main\\cpp\\aac_native.cpp"
+}
+]

@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "com.jetzhu.aac"
     compileSdk = 34
+    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.jetzhu.aac"
@@ -15,6 +16,29 @@ android {
         targetSdk = 34           // Android 14
         versionCode = 1
         versionName = "0.1.0-dev"
+
+        ndk {
+            // 玩具版只支持 arm64-v8a:覆盖所有测试设备(Pixel 6a / Nova 9 / S21 / S26),
+            // 避免 32 位 + x86_64 让 APK 翻倍。Step 5 朋友测试也都是 64 位 ARM 手机。
+            abiFilters += listOf("arm64-v8a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += "-std=c++17"
+                arguments += listOf(
+                    "-DANDROID_STL=c++_shared",
+                    "-DCMAKE_BUILD_TYPE=Release",
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {
@@ -43,19 +67,16 @@ android {
         compose = true
         buildConfig = true
     }
-}
-
-// Room schema 导出(用于校验 Migration SQL 是否精确匹配 Room 生成的 schema)
-ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
-}
-
-android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+// Room schema 导出(用于校验 Migration SQL 是否精确匹配 Room 生成的 schema)
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 dependencies {

@@ -3,6 +3,7 @@ package com.jetzhu.aac
 import android.app.Application
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
+import com.jetzhu.aac.stt.NativeWhisper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +20,14 @@ class AacApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         Logger.i(TAG, "AAC Application 启动 - v0.1.0-dev")
+        // Step 3.2 验证 native 链路:仅 debug build 调一次
+        if (BuildConfig.DEBUG) {
+            try {
+                Logger.i(TAG, "Native check: ${NativeWhisper.helloFromNative()}")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "Native check 失败", e)
+            }
+        }
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
             val db = AacDatabase.get(this@AacApplication)
