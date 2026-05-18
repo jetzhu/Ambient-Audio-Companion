@@ -219,4 +219,98 @@ object SttTester {
             }
         }
     }
+
+    /**
+     * Step 4 后 — 模型选型对比。
+     * 拿最近一条 30-120s 的中文录音,**串行**跑 4 个 Whisper 配置,
+     * logcat 打印每个配置的 RTF + 完整转写文本,jet 肉眼对比。
+     */
+    fun runModelBenchmark(context: Context) {
+        scope.launch {
+            try {
+                Logger.i(TAG, "===== 模型选型 BENCHMARK 开始 =====")
+                // 暂停 Scheduler 避免抢 CPU
+                com.jetzhu.aac.AacApplication.schedulerSingleton?.stop()
+                Logger.i(TAG, "已暂停 TranscriptionScheduler")
+
+                val db = AacDatabase.get(context)
+                val rec = db.recordingDao().listAll()
+                    .filter { it.durationMs in 30_000..120_000 }
+                    .firstOrNull()
+                if (rec == null) {
+                    Logger.w(TAG, "没有 30-120s 录音可测,先录一段")
+                    return@launch
+                }
+                Logger.i(TAG, "测试样本: ${rec.id} (${rec.durationMs}ms)")
+
+                // 1. 解密 + 解码 PCM(只做一次,所有配置共用)
+                val tmpOgg = File(context.cacheDir, "bench_${rec.id}.opus")
+                tmpOgg.delete()
+                val store = EncryptedFileStore(context.applicationContext)
+                val plain = when (val r = store.openInputStream(rec.filePath)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "解密失败: ${r.error.message}")
+                        return@launch
+                    }
+                }
+                plain.use { input -> tmpOgg.outputStream().use { input.copyTo(it) } }
+                val pcm = when (val r = OpusDecoder.decode(tmpOgg)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "解码失败: ${r.error.message}")
+                        return@launch
+                    }
+                }
+                tmpOgg.delete()
+                val audioMs = pcm.size * 1000L / 16000
+                Logger.i(TAG, "PCM 就绪: ${pcm.size} samples (${audioMs}ms)")
+
+                // 2. 模型确保
+                val basePath = ModelManager.ensureModel(context, ModelManager.BASE_Q5_1).absolutePath
+                val tinyPath = ModelManager.ensureModel(context, ModelManager.TINY_Q5_1).absolutePath
+
+                // 3. 跑 4 个配置
+                data class Cfg(val name: String, val modelPath: String, val threads: Int, val audioCtx: Int)
+                val cfgs = listOf(
+                    Cfg("[A] base / threads=4 / audio_ctx=0 (当前生产 baseline)", basePath, 4, 0),
+                    Cfg("[B] base / threads=2 / audio_ctx=0 (省 CPU)", basePath, 2, 0),
+                    Cfg("[C] base / threads=2 / audio_ctx=750 (短 ctx 加速)", basePath, 2, 750),
+                    Cfg("[D] tiny / threads=2 / audio_ctx=0 (最快候选)", tinyPath, 2, 0),
+                )
+
+                for (cfg in cfgs) {
+                    Logger.i(TAG, "----- 配置 ${cfg.name} -----")
+                    val provider = WhisperCppProvider(
+                        modelPath = cfg.modelPath,
+                        nThreads = cfg.threads,
+                        audioCtxTokens = cfg.audioCtx,
+                    )
+                    when (val r = provider.initialize()) {
+                        is AacResult.Failure -> {
+                            Logger.e(TAG, "${cfg.name} 初始化失败: ${r.error.message}")
+                            continue
+                        }
+                        is AacResult.Success -> {}
+                    }
+                    val t0 = System.currentTimeMillis()
+                    when (val r = provider.transcribePcm(pcm, languageHint = "zh")) {
+                        is AacResult.Success -> {
+                            val dt = System.currentTimeMillis() - t0
+                            val rtf = dt.toFloat() / audioMs
+                            val joined = r.value.joinToString(" / ") { it.text.trim() }
+                            Logger.i(TAG, "${cfg.name} 完成: ${dt}ms, RTF=${"%.2f".format(rtf)}, segs=${r.value.size}")
+                            Logger.i(TAG, "${cfg.name} 文本: $joined")
+                        }
+                        is AacResult.Failure -> Logger.e(TAG, "${cfg.name} 失败: ${r.error.message}")
+                    }
+                    provider.release()
+                }
+                Logger.i(TAG, "===== 模型选型 BENCHMARK 结束 =====")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "benchmark 异常", e)
+            }
+        }
+    }
 }
+

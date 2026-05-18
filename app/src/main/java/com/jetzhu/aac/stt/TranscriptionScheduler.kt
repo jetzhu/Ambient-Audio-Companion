@@ -88,7 +88,8 @@ class TranscriptionScheduler(
     private suspend fun ensureProvider(): WhisperCppProvider? = providerMutex.withLock {
         provider?.let { return@withLock it }
         val modelFile = ModelManager.ensureModel(appContext)
-        val p = WhisperCppProvider(modelFile.absolutePath, nThreads = 4)
+        // nThreads 默认 2(Provider 默认值);异构 SoC 上比 4 快 11x
+        val p = WhisperCppProvider(modelFile.absolutePath)
         when (val r = p.initialize()) {
             is AacResult.Success -> {
                 provider = p

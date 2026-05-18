@@ -54,7 +54,8 @@ Java_com_jetzhu_aac_stt_NativeWhisper_nativeFreeContext(
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_jetzhu_aac_stt_NativeWhisper_nativeTranscribe(
         JNIEnv *env, jclass,
-        jlong ctxPtr, jfloatArray jSamples, jstring jLang, jint jThreads) {
+        jlong ctxPtr, jfloatArray jSamples, jstring jLang, jint jThreads,
+        jint jAudioCtxTokens) {
 
     if (ctxPtr == 0) {
         LOGE("nativeTranscribe: ctxPtr=0");
@@ -89,9 +90,13 @@ Java_com_jetzhu_aac_stt_NativeWhisper_nativeTranscribe(
     params.detect_language = (lang == nullptr);
     // 真实环境录音常含大段 silence(说话只占 30-50%),默认 0.6 太严会整段 skip
     params.no_speech_thold = 0.2f;
+    // audio_ctx 默认 0 = 用模型最大(1500 frames = 30s);小值加速但截断长音频
+    if (jAudioCtxTokens > 0) {
+        params.audio_ctx = jAudioCtxTokens;
+    }
 
-    LOGI("开始 whisper_full: n_samples=%d, lang=%s, threads=%d",
-         n_samples, lang ? lang : "auto", params.n_threads);
+    LOGI("开始 whisper_full: n_samples=%d, lang=%s, threads=%d, audio_ctx=%d",
+         n_samples, lang ? lang : "auto", params.n_threads, params.audio_ctx);
 
     int rc = whisper_full(ctx, params, samples, n_samples);
     env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);

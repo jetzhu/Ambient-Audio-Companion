@@ -25,7 +25,14 @@ import java.io.File
  */
 class WhisperCppProvider(
     private val modelPath: String,
-    private val nThreads: Int = 4,
+    /**
+     * Whisper 推理线程数。**Pixel 6a Tensor G1 等异构 SoC 上 2 比 4 快 11 倍**
+     * (实测 RTF 0.24 vs 2.76,因为 worker 之间同步等待被 A76/A55 拖累)。
+     * 详见 SttTester.runModelBenchmark 的 logcat。
+     */
+    private val nThreads: Int = 2,
+    /** 0 = 用模型最大(1500 frames / 30s)。短句可降到 750/500 加速。 */
+    private val audioCtxTokens: Int = 0,
 ) : SttProvider {
 
     override val name: String = "whisper.cpp"
@@ -73,7 +80,7 @@ class WhisperCppProvider(
             try {
                 val t0 = System.currentTimeMillis()
                 val segs = NativeWhisper.nativeTranscribe(
-                    ctxPtr, samples, languageHint, nThreads
+                    ctxPtr, samples, languageHint, nThreads, audioCtxTokens
                 )
                 val elapsedMs = System.currentTimeMillis() - t0
                 if (segs == null) {

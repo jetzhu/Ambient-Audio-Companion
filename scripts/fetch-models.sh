@@ -6,6 +6,7 @@ set -euo pipefail
 
 declare -a MODELS=(
     "ggml-base-q5_1.bin|https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+    "ggml-tiny-q5_1.bin|https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin"
 )
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

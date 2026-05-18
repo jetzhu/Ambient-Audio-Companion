@@ -11,7 +11,12 @@ $models = @(
     @{
         Name = 'ggml-base-q5_1.bin'
         Url  = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin'
-        # 实测 ~57 MB
+        # 实测 ~57 MB,默认生产模型
+    },
+    @{
+        Name = 'ggml-tiny-q5_1.bin'
+        Url  = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin'
+        # ~31 MB,实时转写候选(中文质量待验证)
     }
 )
 

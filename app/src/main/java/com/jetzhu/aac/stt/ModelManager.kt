@@ -14,30 +14,38 @@ import java.io.File
 object ModelManager {
     private const val TAG = "ModelManager"
 
-    /** 与 assets/models/ 下文件名对应,也作为 filesDir 内的目标文件名 */
-    private const val MODEL_FILE = "ggml-base-q5_1.bin"
-    private const val ASSET_PATH = "models/$MODEL_FILE"
+    const val BASE_Q5_1 = "ggml-base-q5_1.bin"
+    const val TINY_Q5_1 = "ggml-tiny-q5_1.bin"
+
+    /** 默认生产模型 */
+    const val DEFAULT_MODEL = BASE_Q5_1
 
     /**
      * 确保模型已就位,返回它的绝对路径。
-     * 用大小阈值判断"已就绪",避免上次复制中断只完成一半的情况。
+     * 通过尝试 assets 大小匹配判断完整,缺则从 assets 复制。
      */
-    fun ensureModel(context: Context): File {
-        val dest = File(context.filesDir, "models/$MODEL_FILE")
-        // 阈值用 50MB 兜底:ggml-base-q5_1 实际 ~57MB,小于 50MB 说明上次复制不完整
-        if (dest.exists() && dest.length() >= 50L * 1024 * 1024) {
+    fun ensureModel(context: Context, modelFile: String = DEFAULT_MODEL): File {
+        val dest = File(context.filesDir, "models/$modelFile")
+        val assetSize = try {
+            context.assets.openFd("models/$modelFile").use { it.length }
+        } catch (_: Exception) {
+            // 某些 asset 因为压缩 openFd 不能用 — 退化到流式读完算
+            -1L
+        }
+        // 已存在且大小一致:跳过
+        if (dest.exists() && (assetSize < 0 || dest.length() == assetSize)) {
             return dest
         }
-        Logger.i(TAG, "首次部署模型,从 assets 复制到 ${dest.absolutePath}")
+        Logger.i(TAG, "部署模型 $modelFile (assetSize=$assetSize) 到 ${dest.absolutePath}")
         dest.parentFile?.mkdirs()
         val t0 = System.currentTimeMillis()
-        context.assets.open(ASSET_PATH).use { input ->
+        context.assets.open("models/$modelFile").use { input ->
             dest.outputStream().use { output ->
                 input.copyTo(output)
             }
         }
         val dt = System.currentTimeMillis() - t0
-        Logger.i(TAG, "模型复制完成: ${dest.length()} bytes, 耗时 ${dt}ms")
+        Logger.i(TAG, "模型 $modelFile 复制完成: ${dest.length()}B, ${dt}ms")
         return dest
     }
 }

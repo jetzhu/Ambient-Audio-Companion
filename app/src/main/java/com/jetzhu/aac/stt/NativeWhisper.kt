@@ -45,10 +45,15 @@ object NativeWhisper {
      * @param nThreads 推理线程数,Pixel 6a 推荐 4
      * @return 转写片段数组,失败返回 null
      */
+    /**
+     * @param audioCtxTokens 0 = 用模型最大 audio_ctx(1500 = 30s);
+     *                        小值如 750(15s)加速 ~2x 但长输入会被截断。短句(<10s)可用。
+     */
     @JvmStatic external fun nativeTranscribe(
         ctxPtr: Long,
         samples: FloatArray,
         languageHint: String?,
         nThreads: Int,
+        audioCtxTokens: Int,
     ): Array<SttSegment>?
 }

@@ -39,10 +39,16 @@ class AacApplication : Application() {
         }
         // 启动转写调度器 — 自动消费未转写的 Recording
         scheduler = TranscriptionScheduler(this, appScope, defaultLanguage = "zh")
+        schedulerSingleton = scheduler
         scheduler.start()
     }
 
     companion object {
         private const val TAG = "AacApplication"
+
+        /** 给 debug 工具(SttTester / benchmark)暂时关闭 Scheduler 用 */
+        @Volatile
+        var schedulerSingleton: TranscriptionScheduler? = null
+            internal set
     }
 }
