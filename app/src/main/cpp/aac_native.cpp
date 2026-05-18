@@ -88,8 +88,11 @@ Java_com_jetzhu_aac_stt_NativeWhisper_nativeTranscribe(
     params.single_segment = false;
     params.suppress_blank = true;
     params.detect_language = (lang == nullptr);
-    // 真实环境录音常含大段 silence(说话只占 30-50%),默认 0.6 太严会整段 skip
-    params.no_speech_thold = 0.2f;
+    // no_speech_thold 调优:
+    // - 显式 lang(zh/en):0.2 让 Whisper 更激进识别(我们 Step 3 实测有效)
+    // - auto detect:用默认 0.6,**0.2 + detect_language 会触发 temperature fallback
+    //   循环导致单 batch 慢 10x(jet 实测自动模式 5-7 分钟不出)**
+    params.no_speech_thold = params.detect_language ? 0.6f : 0.2f;
     // audio_ctx 默认 0 = 用模型最大(1500 frames = 30s);小值加速但截断长音频
     if (jAudioCtxTokens > 0) {
         params.audio_ctx = jAudioCtxTokens;
