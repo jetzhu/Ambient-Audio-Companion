@@ -173,7 +173,8 @@ class TranscriptionScheduler(
                     // AUTO:把 VAD 切出的语音段**紧挨着拼起来**(无 silence padding)做 detect。
                     // 之前用 batch.pcm 失败因为 batch 内段间填了 silence,encoder
                     // 看到混合 PCM 概率扁平,挪威语 nn 凭运气胜出。
-                    val detectSample = concatSpeechOnly(speechSegs, maxSeconds = 15)
+                    // 30s 是 Whisper context window 上限,给 detect 最多 signal
+                    val detectSample = concatSpeechOnly(speechSegs, maxSeconds = 30)
                     Logger.d(
                         TAG,
                         "${rec.id} detect 输入: ${detectSample.size / 16}ms 纯语音 (from ${speechSegs.size} 段)"
@@ -234,9 +235,11 @@ class TranscriptionScheduler(
             // 5. 入库 + 标记
             if (allEntities.isNotEmpty()) {
                 transcriptDao.insertAll(allEntities)
+                // 调试:把转写文本拼起来 log,方便诊断 detect 是否对应实际内容
+                val preview = allEntities.joinToString(" / ") { it.text }.take(200)
+                Logger.i(TAG, "${rec.id} 文本预览(${allEntities.size}段): $preview")
             }
             recordingDao.markTranscribed(rec.id, System.currentTimeMillis())
-            Logger.i(TAG, "${rec.id} 完成: ${allEntities.size} 段写入")
             return true
         } finally {
             tmpOgg.delete()
