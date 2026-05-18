@@ -20,6 +20,26 @@ object ApiKeyStore {
     private const val KEY_API_KEY = "anthropic_api_key"
     private const val KEY_MODEL = "selected_model"
     private const val KEY_SLICE_DURATION_MS = "slice_duration_ms"
+    private const val KEY_TRANSCRIPTION_LANG = "transcription_language"
+
+    /**
+     * Whisper 转写时传给 native 的 language hint。
+     * @param whisperHint 给 Whisper 的字符串(null = 自动检测,JNI 端会 detect_language)
+     */
+    enum class TranscriptionLanguage(
+        val whisperHint: String?,
+        val label: String,
+        val hint: String,
+    ) {
+        CHINESE("zh", "中文优先(默认)", "中文段最准;英文会强行音译"),
+        ENGLISH("en", "英文优先", "英文段最准;中文会被强译"),
+        AUTO(null, "自动检测", "推荐双语用户;每段独立判断 zh/en");
+
+        companion object {
+            fun fromKey(key: String?): TranscriptionLanguage =
+                entries.find { it.name == key } ?: CHINESE
+        }
+    }
 
     /** 录音切片时长选项 */
     enum class SliceDuration(val ms: Long, val label: String, val hint: String) {
@@ -79,6 +99,13 @@ object ApiKeyStore {
 
     fun setSliceDurationMs(context: Context, ms: Long) {
         getPrefs(context).edit().putLong(KEY_SLICE_DURATION_MS, ms).apply()
+    }
+
+    fun getTranscriptionLanguage(context: Context): TranscriptionLanguage =
+        TranscriptionLanguage.fromKey(getPrefs(context).getString(KEY_TRANSCRIPTION_LANG, null))
+
+    fun setTranscriptionLanguage(context: Context, lang: TranscriptionLanguage) {
+        getPrefs(context).edit().putString(KEY_TRANSCRIPTION_LANG, lang.name).apply()
     }
 
     fun clearAll(context: Context) {

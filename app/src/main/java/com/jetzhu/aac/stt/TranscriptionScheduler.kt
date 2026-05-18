@@ -4,6 +4,7 @@ import android.content.Context
 import com.jetzhu.aac.audio.OpusDecoder
 import com.jetzhu.aac.audio.SegmentBatcher
 import com.jetzhu.aac.audio.VadSegmenter
+import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.crypto.EncryptedFileStore
@@ -30,7 +31,8 @@ import java.io.File
  * 不上 WorkManager:玩具版,Application 死了转写也停 — 这是 jet 期望行为
  * (他打开 App = 同意继续转写;关 App = 停)。
  *
- * @param defaultLanguage jet 主要讲中文,默认 "zh"。"auto" 在大段 silence 上 detect_language 容易失败
+ * @param defaultLanguage 已废弃 — 改从 [ApiKeyStore.getTranscriptionLanguage] 每片读最新值。
+ *                        保留参数兼容旧调用,实际不再用。
  */
 class TranscriptionScheduler(
     private val appContext: Context,
@@ -61,7 +63,7 @@ class TranscriptionScheduler(
             return
         }
         job = scope.launch {
-            Logger.i(TAG, "TranscriptionScheduler 启动,默认 lang=$defaultLanguage")
+            Logger.i(TAG, "TranscriptionScheduler 启动")
             recordingDao.observePending(maxAutoDurationMs).collect { pending ->
                 val toRun = pending.filter {
                     it.id !in failedIds && it.id !in processedIds
@@ -165,9 +167,13 @@ class TranscriptionScheduler(
                 }
                 batcher.flush()?.let { batches.add(it) }
 
-                // 每 batch 串行 transcribe
+                // 每 batch 串行 transcribe。
+                // 用户在 Settings 切语言,每片开头读最新值;同一片内多 batch 共用一个值。
+                val langConfig = ApiKeyStore.getTranscriptionLanguage(appContext)
+                val whisperLang = langConfig.whisperHint ?: "auto"
+                Logger.d(TAG, "${rec.id} 用 lang=$whisperLang (${langConfig.name})")
                 for (batch in batches) {
-                    val subs = when (val r = p.transcribePcm(batch.pcm, defaultLanguage)) {
+                    val subs = when (val r = p.transcribePcm(batch.pcm, whisperLang)) {
                         is AacResult.Success -> r.value
                         is AacResult.Failure -> {
                             Logger.e(TAG, "${rec.id} batch transcribe 失败: ${r.error.message}")

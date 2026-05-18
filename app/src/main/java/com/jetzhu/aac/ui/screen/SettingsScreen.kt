@@ -56,6 +56,7 @@ fun SettingsScreen() {
     var apiKey by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(ClaudeProvider.DEFAULT_MODEL) }
     var sliceChoice by remember { mutableStateOf(ApiKeyStore.SliceDuration.MEDIUM) }
+    var langChoice by remember { mutableStateOf(ApiKeyStore.TranscriptionLanguage.CHINESE) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
@@ -68,6 +69,7 @@ fun SettingsScreen() {
         apiKey = ApiKeyStore.getApiKey(context).orEmpty()
         model = ApiKeyStore.getModel(context)
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
+        langChoice = ApiKeyStore.getTranscriptionLanguage(context)
     }
 
     Column(
@@ -142,6 +144,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setApiKey(context, apiKey)
                     ApiKeyStore.setModel(context, model)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
+                    ApiKeyStore.setTranscriptionLanguage(context, langChoice)
                     testOk = null
                     testMessage = "已保存到 Keystore"
                 },
@@ -197,6 +200,37 @@ fun SettingsScreen() {
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // --- 转写语言 ---
+        Text("转写语言", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Whisper 端侧多语言模型,但 hint 错会导致跨语言段被音译。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.TranscriptionLanguage.entries) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = langChoice == opt,
+                    onClick = { langChoice = opt },
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        opt.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
