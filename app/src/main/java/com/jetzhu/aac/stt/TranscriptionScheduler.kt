@@ -170,10 +170,14 @@ class TranscriptionScheduler(
                 // 每 batch 串行 transcribe。每片开头读最新设置;同片内 batch 共用同一 lang。
                 val langConfig = ApiKeyStore.getTranscriptionLanguage(appContext)
                 val whisperLang: String = if (langConfig == ApiKeyStore.TranscriptionLanguage.AUTO) {
-                    // AUTO:用**第一个 VAD batch**(纯语音,无 silence 干扰)做 detect。
-                    // 整段 PCM 含大量 silence 会让 Whisper 错检小语种(实测见 nn/cy)。
-                    val detectSample = batches.firstOrNull()?.pcm
-                        ?: pcm.copyOf(minOf(pcm.size, 16_000 * 30))
+                    // AUTO:把 VAD 切出的语音段**紧挨着拼起来**(无 silence padding)做 detect。
+                    // 之前用 batch.pcm 失败因为 batch 内段间填了 silence,encoder
+                    // 看到混合 PCM 概率扁平,挪威语 nn 凭运气胜出。
+                    val detectSample = concatSpeechOnly(speechSegs, maxSeconds = 15)
+                    Logger.d(
+                        TAG,
+                        "${rec.id} detect 输入: ${detectSample.size / 16}ms 纯语音 (from ${speechSegs.size} 段)"
+                    )
                     val detection = p.detectLanguage(detectSample)
                     val resolved = when {
                         detection == null -> {
@@ -237,6 +241,27 @@ class TranscriptionScheduler(
         } finally {
             tmpOgg.delete()
         }
+    }
+
+    /**
+     * 把 VAD 段紧挨着拼起来(无 silence padding),给 detect_language 当输入。
+     * 取前 [maxSeconds] 秒纯语音,Whisper context window 上限 30s。
+     */
+    private fun concatSpeechOnly(
+        segs: List<com.jetzhu.aac.audio.SpeechSegment>,
+        maxSeconds: Int,
+    ): FloatArray {
+        val target = 16_000 * maxSeconds
+        val out = FloatArray(target)
+        var off = 0
+        for (seg in segs) {
+            val n = minOf(seg.pcm.size, target - off)
+            if (n <= 0) break
+            System.arraycopy(seg.pcm, 0, out, off, n)
+            off += n
+            if (off >= target) break
+        }
+        return if (off < target) out.copyOf(off) else out
     }
 
     companion object {
