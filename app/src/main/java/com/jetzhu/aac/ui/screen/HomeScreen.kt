@@ -26,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,12 +49,19 @@ import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.TranscriptWithTime
+import com.jetzhu.aac.query.ApiKeyStore
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen() {
     val context = LocalContext.current
     val state by RecordingController.state.collectAsState()
+
+    // 转写语言快速切换 — 跟 Settings 屏共享 ApiKeyStore
+    var langChoice by remember {
+        mutableStateOf(ApiKeyStore.getTranscriptionLanguage(context))
+    }
 
     // 转写时间线
     val db = remember { AacDatabase.get(context.applicationContext) }
@@ -124,7 +132,15 @@ fun HomeScreen() {
             if (permDenied) {
                 item { PermissionWarningCard() }
             }
-            item { Spacer(Modifier.height(4.dp)) }
+            item {
+                LanguageChipRow(
+                    selected = langChoice,
+                    onSelect = { lang ->
+                        langChoice = lang
+                        ApiKeyStore.setTranscriptionLanguage(context, lang)
+                    },
+                )
+            }
             item {
                 BigRecordButton(state = state, onStart = onStart, onStop = onStop)
             }
@@ -157,6 +173,40 @@ fun HomeScreen() {
             items(transcripts, key = { it.id }) { ts ->
                 TranscriptItem(ts = ts)
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LanguageChipRow(
+    selected: ApiKeyStore.TranscriptionLanguage,
+    onSelect: (ApiKeyStore.TranscriptionLanguage) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "转写语言:",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.TranscriptionLanguage.entries) {
+            FilterChip(
+                selected = selected == opt,
+                onClick = { onSelect(opt) },
+                label = {
+                    Text(
+                        text = when (opt) {
+                            ApiKeyStore.TranscriptionLanguage.CHINESE -> "中"
+                            ApiKeyStore.TranscriptionLanguage.ENGLISH -> "英"
+                            ApiKeyStore.TranscriptionLanguage.AUTO -> "自动"
+                        },
+                    )
+                },
+            )
         }
     }
 }
