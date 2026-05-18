@@ -15,7 +15,7 @@ import com.jetzhu.aac.core.Logger
  * @param maxBatchMs 单 batch 上限(防 Whisper context 溢出,< 30s)
  */
 class SegmentBatcher(
-    private val targetBatchMs: Long = 25_000L,
+    private val targetBatchMs: Long = 20_000L,
     private val maxBatchMs: Long = 28_000L,
 ) {
 
@@ -62,6 +62,7 @@ class SegmentBatcher(
             endMs = endMs,
             pcm = pcm,
             speechSpans = accum.map { it.startMs - batchStartMs to it.endMs - batchStartMs },
+            speechSegs = accum.toList(),
         )
         Logger.d(
             TAG,
@@ -83,12 +84,14 @@ class SegmentBatcher(
  * @param endMs 相对 segmenter 启动的绝对时间(ms)
  * @param pcm 16kHz mono float32,段间填了 silence,长度 = (endMs - startMs) * 16
  * @param speechSpans 每段语音在 pcm 内的相对偏移(startMs..endMs)— 调试用
+ * @param speechSegs batch 内原始 VAD 段(per-batch detect_language 用纯语音 concat 出 mel)
  */
 data class SegmentBatch(
     val startMs: Long,
     val endMs: Long,
     val pcm: FloatArray,
     val speechSpans: List<Pair<Long, Long>>,
+    val speechSegs: List<SpeechSegment> = emptyList(),
 ) {
     override fun equals(other: Any?): Boolean = this === other
     override fun hashCode(): Int = startMs.hashCode() * 31 + endMs.hashCode()

@@ -167,50 +167,64 @@ class TranscriptionScheduler(
                 }
                 batcher.flush()?.let { batches.add(it) }
 
-                // 每 batch 串行 transcribe。每片开头读最新设置;同片内 batch 共用同一 lang。
+                // 语言判定策略:
+                // - explicit zh/en:所有 batch 共用,跳过 detect
+                // - AUTO:每 batch 独立 detect(语言切换跟随 batch 边界,减少跨语言丢失);
+                //   prob < 0.5 时 fallback 到 recording-level dominant(再 fallback "zh")
                 val langConfig = ApiKeyStore.getTranscriptionLanguage(appContext)
-                val whisperLang: String = if (langConfig == ApiKeyStore.TranscriptionLanguage.AUTO) {
-                    // AUTO:把 VAD 切出的语音段**紧挨着拼起来**(无 silence padding)做 detect。
-                    // 之前用 batch.pcm 失败因为 batch 内段间填了 silence,encoder
-                    // 看到混合 PCM 概率扁平,挪威语 nn 凭运气胜出。
-                    // 30s 是 Whisper context window 上限,给 detect 最多 signal
+                val isAuto = langConfig == ApiKeyStore.TranscriptionLanguage.AUTO
+
+                // recording-level dominant 作 batch 兜底
+                val recordingDominantLang: String = if (isAuto) {
                     val detectSample = concatSpeechOnly(speechSegs, maxSeconds = 30)
-                    Logger.d(
-                        TAG,
-                        "${rec.id} detect 输入: ${detectSample.size / 16}ms 纯语音 (from ${speechSegs.size} 段)"
-                    )
-                    val detection = p.detectLanguage(detectSample)
-                    val resolved = when {
-                        detection == null -> {
-                            Logger.w(TAG, "${rec.id} detect 失败,fallback zh"); "zh"
+                    val det = p.detectLanguage(detectSample)
+                    when {
+                        det == null -> "zh".also { Logger.w(TAG, "${rec.id} recording-detect 失败,fallback zh") }
+                        det.second < MIN_DETECT_PROB -> "zh".also {
+                            Logger.w(TAG, "${rec.id} recording-detect 低置信(${det.first} ${"%.2f".format(det.second)}),fallback zh")
                         }
-                        detection.second < MIN_DETECT_PROB -> {
-                            Logger.w(
-                                TAG,
-                                "${rec.id} detect 置信度低(${detection.first} ${"%.2f".format(detection.second)} < $MIN_DETECT_PROB)," +
-                                    " fallback zh"
-                            )
-                            "zh"
-                        }
-                        else -> {
-                            Logger.i(
-                                TAG,
-                                "${rec.id} auto-detect = ${detection.first} (prob=${"%.2f".format(detection.second)})"
-                            )
-                            detection.first
+                        else -> det.first.also {
+                            Logger.i(TAG, "${rec.id} recording-dominant = ${det.first} (prob=${"%.2f".format(det.second)})")
                         }
                     }
-                    resolved
                 } else {
-                    val explicit = langConfig.whisperHint ?: "zh"
-                    Logger.d(TAG, "${rec.id} 用 explicit lang=$explicit (${langConfig.name})")
-                    explicit
+                    langConfig.whisperHint ?: "zh"
                 }
-                for (batch in batches) {
-                    val subs = when (val r = p.transcribePcm(batch.pcm, whisperLang)) {
+
+                for ((batchIdx, batch) in batches.withIndex()) {
+                    // 每 batch 决定 lang
+                    val batchLang: String = if (!isAuto) {
+                        recordingDominantLang
+                    } else {
+                        // batch 内 VAD 段拼起来(纯语音),最多 20s 喂 detect
+                        val batchSample = concatSpeechOnly(batch.speechSegs, maxSeconds = 20)
+                        if (batchSample.size < 16_000) {
+                            // 太短(<1s),直接用 recording dominant
+                            Logger.d(TAG, "${rec.id} batch[$batchIdx] detect 输入 ${batchSample.size / 16}ms 太短,用 dominant=$recordingDominantLang")
+                            recordingDominantLang
+                        } else {
+                            val det = p.detectLanguage(batchSample)
+                            when {
+                                det == null -> {
+                                    Logger.w(TAG, "${rec.id} batch[$batchIdx] detect 失败,用 dominant=$recordingDominantLang")
+                                    recordingDominantLang
+                                }
+                                det.second < MIN_DETECT_PROB -> {
+                                    Logger.d(TAG, "${rec.id} batch[$batchIdx] detect 低置信(${det.first} ${"%.2f".format(det.second)}),用 dominant=$recordingDominantLang")
+                                    recordingDominantLang
+                                }
+                                else -> {
+                                    Logger.i(TAG, "${rec.id} batch[$batchIdx] detect = ${det.first} (prob=${"%.2f".format(det.second)})")
+                                    det.first
+                                }
+                            }
+                        }
+                    }
+
+                    val subs = when (val r = p.transcribePcm(batch.pcm, batchLang)) {
                         is AacResult.Success -> r.value
                         is AacResult.Failure -> {
-                            Logger.e(TAG, "${rec.id} batch transcribe 失败: ${r.error.message}")
+                            Logger.e(TAG, "${rec.id} batch[$batchIdx] transcribe 失败: ${r.error.message}")
                             return false
                         }
                     }
