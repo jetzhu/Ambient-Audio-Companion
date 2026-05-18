@@ -121,19 +121,23 @@ class WhisperCppProvider(
     }
 
     /**
-     * 主导语言检测。比转写便宜得多(只跑 encoder 一次)。
-     * 用于 [ApiKeyStore.TranscriptionLanguage.AUTO] 模式 — 整段录音先 detect 一次,
-     * 后续所有 batch 用 explicit lang transcribe,跳过 Whisper 内部 detect_language
-     * 在低 no_speech_thold 下卡 temperature fallback 的 bug。
+     * 主导语言检测。返回 (lang_code, prob) 或 null(失败)。
+     * 比转写便宜得多 — 只跑 encoder 一次。
+     * 低 prob(<0.5)通常是 silence 主导音频,调用方应该 fallback。
      */
-    suspend fun detectLanguage(samples: FloatArray): String? = withContext(Dispatchers.IO) {
+    suspend fun detectLanguage(samples: FloatArray): Pair<String, Float>? = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (ctxPtr == 0L) {
                 Logger.w(TAG, "detectLanguage: Whisper 未初始化")
                 return@withContext null
             }
             try {
-                NativeWhisper.nativeDetectLanguage(ctxPtr, samples, nThreads)
+                val raw = NativeWhisper.nativeDetectLanguage(ctxPtr, samples, nThreads)
+                    ?: return@withContext null
+                val parts = raw.split(":", limit = 2)
+                val code = parts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@withContext null
+                val prob = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
+                code to prob
             } catch (e: Throwable) {
                 Logger.e(TAG, "detectLanguage 异常", e)
                 null

@@ -74,9 +74,13 @@ Java_com_jetzhu_aac_stt_NativeWhisper_nativeDetectLanguage(
         return nullptr;
     }
     const char *lang = whisper_lang_str(detected);
-    LOGI("检测到语言: %s (id=%d, prob=%.3f)", lang ? lang : "?", detected,
-         (detected >= 0 && detected <= max_id) ? probs[detected] : -1.0f);
-    return lang ? env->NewStringUTF(lang) : nullptr;
+    const float prob = (detected >= 0 && detected <= max_id) ? probs[detected] : -1.0f;
+    LOGI("检测到语言: %s (id=%d, prob=%.3f)", lang ? lang : "?", detected, prob);
+    if (!lang) return nullptr;
+    // 返回 "code:prob" 字符串,Kotlin 解析。低置信度由上层决定 fallback。
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%s:%.3f", lang, prob);
+    return env->NewStringUTF(buf);
 }
 
 extern "C" JNIEXPORT void JNICALL

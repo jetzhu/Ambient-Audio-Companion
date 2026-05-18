@@ -170,10 +170,31 @@ class TranscriptionScheduler(
                 // 每 batch 串行 transcribe。每片开头读最新设置;同片内 batch 共用同一 lang。
                 val langConfig = ApiKeyStore.getTranscriptionLanguage(appContext)
                 val whisperLang: String = if (langConfig == ApiKeyStore.TranscriptionLanguage.AUTO) {
-                    // AUTO:整段先 detect 一次,后续 batch 用 explicit lang
-                    val detected = p.detectLanguage(pcm)
-                    val resolved = detected ?: "zh"  // detect 失败兜底中文
-                    Logger.i(TAG, "${rec.id} auto-detect 主导语言 = ${detected ?: "<failed,fallback zh>"}")
+                    // AUTO:用**第一个 VAD batch**(纯语音,无 silence 干扰)做 detect。
+                    // 整段 PCM 含大量 silence 会让 Whisper 错检小语种(实测见 nn/cy)。
+                    val detectSample = batches.firstOrNull()?.pcm
+                        ?: pcm.copyOf(minOf(pcm.size, 16_000 * 30))
+                    val detection = p.detectLanguage(detectSample)
+                    val resolved = when {
+                        detection == null -> {
+                            Logger.w(TAG, "${rec.id} detect 失败,fallback zh"); "zh"
+                        }
+                        detection.second < MIN_DETECT_PROB -> {
+                            Logger.w(
+                                TAG,
+                                "${rec.id} detect 置信度低(${detection.first} ${"%.2f".format(detection.second)} < $MIN_DETECT_PROB)," +
+                                    " fallback zh"
+                            )
+                            "zh"
+                        }
+                        else -> {
+                            Logger.i(
+                                TAG,
+                                "${rec.id} auto-detect = ${detection.first} (prob=${"%.2f".format(detection.second)})"
+                            )
+                            detection.first
+                        }
+                    }
                     resolved
                 } else {
                     val explicit = langConfig.whisperHint ?: "zh"
@@ -220,5 +241,7 @@ class TranscriptionScheduler(
 
     companion object {
         private const val TAG = "TranscriptionScheduler"
+        /** detect_language 置信度阈值,低于则 fallback zh */
+        private const val MIN_DETECT_PROB = 0.5f
     }
 }
