@@ -40,6 +40,17 @@ object NativeWhisper {
     @JvmStatic external fun nativeFreeContext(ctxPtr: Long)
 
     /**
+     * 检测主导语言。比 [nativeTranscribe] 便宜很多 — 只跑 mel + encoder + 1 token decode。
+     * 输入超过 30s 自动截到前 30s。
+     * @return ISO 639-1 code(如 "zh"/"en"),失败返回 null
+     */
+    @JvmStatic external fun nativeDetectLanguage(
+        ctxPtr: Long,
+        samples: FloatArray,
+        nThreads: Int,
+    ): String?
+
+    /**
      * @param samples 16kHz mono float32 PCM,范围 [-1, 1]
      * @param languageHint "auto" / "zh" / "en" / ...,null 等价 "auto"
      * @param nThreads 推理线程数,Pixel 6a 推荐 4

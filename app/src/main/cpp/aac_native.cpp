@@ -8,6 +8,7 @@
 #include <android/log.h>
 
 #include "whisper.h"
+#include <vector>
 
 #define LOG_TAG "AAC-Native"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -38,6 +39,44 @@ Java_com_jetzhu_aac_stt_NativeWhisper_nativeInitContext(
     }
     LOGI("Whisper 模型加载成功, ctx=%p", (void *) ctx);
     return reinterpret_cast<jlong>(ctx);
+}
+
+// 检测一段 PCM 的主导语言。返回 ISO 639-1 code(如 "zh"/"en"),失败返回 null。
+// 调用比 nativeTranscribe 便宜很多:只跑一次 pcm_to_mel + encoder + 1 token decode。
+// 限制:输入超过 30s 自动截到前 30s(Whisper context window 上限)。
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_jetzhu_aac_stt_NativeWhisper_nativeDetectLanguage(
+        JNIEnv *env, jclass, jlong ctxPtr, jfloatArray jSamples, jint jThreads) {
+    if (ctxPtr == 0) return nullptr;
+    auto *ctx = reinterpret_cast<whisper_context *>(ctxPtr);
+
+    const jsize total = env->GetArrayLength(jSamples);
+    const int limit = 16000 * 30; // Whisper 单 window 上限
+    const int n = total < limit ? total : limit;
+    const int n_threads = jThreads > 0 ? jThreads : 2;
+
+    float *samples = env->GetFloatArrayElements(jSamples, nullptr);
+    int rc = whisper_pcm_to_mel(ctx, samples, n, n_threads);
+    env->ReleaseFloatArrayElements(jSamples, samples, JNI_ABORT);
+    if (rc != 0) {
+        LOGE("whisper_pcm_to_mel 失败: %d", rc);
+        return nullptr;
+    }
+    if (whisper_encode(ctx, 0, n_threads) != 0) {
+        LOGE("whisper_encode 失败");
+        return nullptr;
+    }
+    const int max_id = whisper_lang_max_id();
+    std::vector<float> probs(max_id + 1, 0.0f);
+    const int detected = whisper_lang_auto_detect(ctx, 0, n_threads, probs.data());
+    if (detected < 0) {
+        LOGE("whisper_lang_auto_detect 失败: %d", detected);
+        return nullptr;
+    }
+    const char *lang = whisper_lang_str(detected);
+    LOGI("检测到语言: %s (id=%d, prob=%.3f)", lang ? lang : "?", detected,
+         (detected >= 0 && detected <= max_id) ? probs[detected] : -1.0f);
+    return lang ? env->NewStringUTF(lang) : nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL

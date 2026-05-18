@@ -120,6 +120,27 @@ class WhisperCppProvider(
         throw UnsupportedOperationException("WhisperCppProvider 不支持流式(v0.1)")
     }
 
+    /**
+     * 主导语言检测。比转写便宜得多(只跑 encoder 一次)。
+     * 用于 [ApiKeyStore.TranscriptionLanguage.AUTO] 模式 — 整段录音先 detect 一次,
+     * 后续所有 batch 用 explicit lang transcribe,跳过 Whisper 内部 detect_language
+     * 在低 no_speech_thold 下卡 temperature fallback 的 bug。
+     */
+    suspend fun detectLanguage(samples: FloatArray): String? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (ctxPtr == 0L) {
+                Logger.w(TAG, "detectLanguage: Whisper 未初始化")
+                return@withContext null
+            }
+            try {
+                NativeWhisper.nativeDetectLanguage(ctxPtr, samples, nThreads)
+            } catch (e: Throwable) {
+                Logger.e(TAG, "detectLanguage 异常", e)
+                null
+            }
+        }
+    }
+
     override suspend fun release() {
         mutex.withLock {
             if (ctxPtr != 0L) {

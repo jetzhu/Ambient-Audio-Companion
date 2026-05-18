@@ -167,11 +167,19 @@ class TranscriptionScheduler(
                 }
                 batcher.flush()?.let { batches.add(it) }
 
-                // 每 batch 串行 transcribe。
-                // 用户在 Settings 切语言,每片开头读最新值;同一片内多 batch 共用一个值。
+                // 每 batch 串行 transcribe。每片开头读最新设置;同片内 batch 共用同一 lang。
                 val langConfig = ApiKeyStore.getTranscriptionLanguage(appContext)
-                val whisperLang = langConfig.whisperHint ?: "auto"
-                Logger.d(TAG, "${rec.id} 用 lang=$whisperLang (${langConfig.name})")
+                val whisperLang: String = if (langConfig == ApiKeyStore.TranscriptionLanguage.AUTO) {
+                    // AUTO:整段先 detect 一次,后续 batch 用 explicit lang
+                    val detected = p.detectLanguage(pcm)
+                    val resolved = detected ?: "zh"  // detect 失败兜底中文
+                    Logger.i(TAG, "${rec.id} auto-detect 主导语言 = ${detected ?: "<failed,fallback zh>"}")
+                    resolved
+                } else {
+                    val explicit = langConfig.whisperHint ?: "zh"
+                    Logger.d(TAG, "${rec.id} 用 explicit lang=$explicit (${langConfig.name})")
+                    explicit
+                }
                 for (batch in batches) {
                     val subs = when (val r = p.transcribePcm(batch.pcm, whisperLang)) {
                         is AacResult.Success -> r.value
