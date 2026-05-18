@@ -13,6 +13,9 @@
     <!-- 通知（Android 13+ 必须）-->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- 网络（Step 4 Claude API 调用）-->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- 启动时自启（可选,玩具版先不用）-->
     <!-- <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /> -->
 

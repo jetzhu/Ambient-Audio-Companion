@@ -8,7 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.stt.SttTester
-import com.jetzhu.aac.ui.screen.HomeScreen
+import com.jetzhu.aac.ui.screen.MainScaffold
 import com.jetzhu.aac.ui.theme.AACTheme
 
 class MainActivity : ComponentActivity() {
@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             AACTheme {
-                HomeScreen()
+                MainScaffold()
             }
         }
     }

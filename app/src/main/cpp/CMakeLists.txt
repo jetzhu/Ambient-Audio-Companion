@@ -57,3 +57,9 @@ target_include_directories(aac_native PRIVATE
 find_library(LOG_LIB log)
 find_library(ANDROID_LIB android)
 target_link_libraries(aac_native ${LOG_LIB} ${ANDROID_LIB})
+
+# Android 15+ 推荐 16KB page size 对齐,消除"App Compatibility"警告
+target_link_options(aac_native PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384"
+)

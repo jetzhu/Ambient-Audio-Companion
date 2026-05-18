@@ -60,4 +60,24 @@ interface TranscriptSegmentDao {
         """
     )
     fun observeRecentWithTime(limit: Int = 200): Flow<List<TranscriptWithTime>>
+
+    /**
+     * Step 4 RAG 检索:绝对时间窗内的转写片段,**按时间正序**(便于 LLM 理解时间线)。
+     */
+    @Query(
+        """
+        SELECT
+            ts.id AS id,
+            ts.text AS text,
+            (r.startTime + ts.startMs) AS absoluteStartMs,
+            (ts.endMs - ts.startMs) AS durationMs,
+            ts.language AS language,
+            ts.recordingId AS recordingId
+        FROM transcript_segments ts
+        JOIN recordings r ON ts.recordingId = r.id
+        WHERE (r.startTime + ts.startMs) BETWEEN :startMs AND :endMs
+        ORDER BY absoluteStartMs ASC
+        """
+    )
+    suspend fun listBetween(startMs: Long, endMs: Long): List<TranscriptWithTime>
 }

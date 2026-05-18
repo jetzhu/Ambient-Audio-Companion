@@ -29,10 +29,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,7 +50,6 @@ import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.TranscriptWithTime
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen() {
     val context = LocalContext.current
@@ -105,23 +101,11 @@ fun HomeScreen() {
         RecordingController.stop(context.applicationContext)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("AAC", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                )
-            )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
             item {
                 Text(
                     text = "全天候音频助手",
@@ -161,18 +145,17 @@ fun HomeScreen() {
                     )
                 }
             }
-            if (transcripts.isEmpty()) {
-                item {
-                    Text(
-                        text = "还没有转写片段。开始录音 + 后台 Whisper 自动转写。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                items(transcripts, key = { it.id }) { ts ->
-                    TranscriptItem(ts = ts)
-                }
+        if (transcripts.isEmpty()) {
+            item {
+                Text(
+                    text = "还没有转写片段。开始录音 + 后台 Whisper 自动转写。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            items(transcripts, key = { it.id }) { ts ->
+                TranscriptItem(ts = ts)
             }
         }
     }

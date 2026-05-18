@@ -3,6 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.ksp)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -101,4 +102,11 @@ dependencies {
 
     // Security（Step 2 用到,先引入）
     implementation(libs.androidx.security.crypto)
+
+    // Navigation(Step 4 三屏导航)
+    implementation(libs.androidx.navigation.compose)
+
+    // Network — Claude API 客户端(Step 4)
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
 }
