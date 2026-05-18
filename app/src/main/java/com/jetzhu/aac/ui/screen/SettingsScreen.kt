@@ -26,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +55,7 @@ fun SettingsScreen() {
 
     var apiKey by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(ClaudeProvider.DEFAULT_MODEL) }
+    var sliceChoice by remember { mutableStateOf(ApiKeyStore.SliceDuration.MEDIUM) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
@@ -65,6 +67,7 @@ fun SettingsScreen() {
     LaunchedEffect(Unit) {
         apiKey = ApiKeyStore.getApiKey(context).orEmpty()
         model = ApiKeyStore.getModel(context)
+        sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
     }
 
     Column(
@@ -138,6 +141,7 @@ fun SettingsScreen() {
                 onClick = {
                     ApiKeyStore.setApiKey(context, apiKey)
                     ApiKeyStore.setModel(context, model)
+                    ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     testOk = null
                     testMessage = "已保存到 Keystore"
                 },
@@ -193,6 +197,37 @@ fun SettingsScreen() {
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // --- 录音切片时长 ---
+        Text("录音切片时长", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "切片越短转写越早出,但磁盘 IO + 转写次数高。改后下一片生效。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.SliceDuration.entries) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = sliceChoice == opt,
+                    onClick = { sliceChoice = opt },
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        opt.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 

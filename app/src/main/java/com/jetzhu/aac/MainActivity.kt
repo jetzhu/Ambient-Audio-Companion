@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
             "test_stt" -> SttTester.runJfkTest(applicationContext)
             "test_stt_real" -> SttTester.runRealRecordingTest(applicationContext)
             "benchmark" -> SttTester.runModelBenchmark(applicationContext)
+            "vad_poc" -> SttTester.runVadPoc(applicationContext)
             else -> {
                 Logger.w(TAG, "未知 debug action: $action")
                 return false

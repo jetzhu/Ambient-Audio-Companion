@@ -2,6 +2,9 @@ package com.jetzhu.aac.stt
 
 import android.content.Context
 import com.jetzhu.aac.audio.OpusDecoder
+import com.jetzhu.aac.audio.SegmentBatcher
+import com.jetzhu.aac.audio.SpeechSegment
+import com.jetzhu.aac.audio.VadSegmenter
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.crypto.EncryptedFileStore
@@ -310,6 +313,128 @@ object SttTester {
             } catch (e: Throwable) {
                 Logger.e(TAG, "benchmark 异常", e)
             }
+        }
+    }
+
+    /**
+     * Step 6 PoC — VAD 切句 + 单段 Whisper 串行转写,模拟"准实时"管线。
+     * 拿一条 30-120s 的现有录音 → 解密 + 解码出整段 PCM →
+     * 按 100ms chunk 喂 VadSegmenter(模拟实时帧流)→ 每出一个 SpeechSegment
+     * 立刻喂 Whisper → logcat 打印"切出第 N 段 + 转写文字 + 端到端时延"。
+     */
+    fun runVadPoc(context: Context) {
+        scope.launch {
+            try {
+                Logger.i(TAG, "===== VAD + Whisper POC 开始 =====")
+                com.jetzhu.aac.AacApplication.schedulerSingleton?.stop()
+                Logger.i(TAG, "已暂停 TranscriptionScheduler")
+
+                val db = AacDatabase.get(context)
+                val rec = db.recordingDao().listAll()
+                    .filter { it.durationMs in 30_000..120_000 }
+                    .firstOrNull()
+                if (rec == null) {
+                    Logger.w(TAG, "没有 30-120s 录音可用,先录一段")
+                    return@launch
+                }
+                Logger.i(TAG, "样本: ${rec.id} (${rec.durationMs}ms)")
+
+                // 1. 解密 + 解码
+                val tmpOgg = File(context.cacheDir, "vadpoc_${rec.id}.opus")
+                tmpOgg.delete()
+                val store = EncryptedFileStore(context.applicationContext)
+                val plain = when (val r = store.openInputStream(rec.filePath)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "解密失败: ${r.error.message}"); return@launch
+                    }
+                }
+                plain.use { it -> tmpOgg.outputStream().use { o -> it.copyTo(o) } }
+                val pcm = when (val r = OpusDecoder.decode(tmpOgg)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "Opus 解码失败: ${r.error.message}")
+                        tmpOgg.delete(); return@launch
+                    }
+                }
+                tmpOgg.delete()
+                Logger.i(TAG, "PCM 就绪: ${pcm.size} samples (${pcm.size * 1000L / 16000}ms)")
+
+                // 2. 启 Whisper(单实例,threads=2,**batched 大段用默认 audio_ctx=0**)
+                val modelFile = ModelManager.ensureModel(context)
+                val whisper = WhisperCppProvider(modelFile.absolutePath) // audio_ctx=0 默认
+                when (val r = whisper.initialize()) {
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "Whisper 初始化失败: ${r.error.message}"); return@launch
+                    }
+                    is AacResult.Success -> {}
+                }
+
+                // 3. 喂 VAD 模拟实时帧流 + SegmentBatcher 累积 → batch transcribe
+                val chunkSize = 1600
+                val segmenter = VadSegmenter()
+                val batcher = SegmentBatcher()
+                val tStart = System.currentTimeMillis()
+                var batchIdx = 0
+                var offset = 0
+                try {
+                    while (offset + chunkSize <= pcm.size) {
+                        val chunk = pcm.copyOfRange(offset, offset + chunkSize)
+                        offset += chunkSize
+                        for (seg in segmenter.feed(chunk)) {
+                            batcher.addAndMaybeEmit(seg)?.let { batch ->
+                                batchIdx++
+                                transcribeBatch(whisper, batch, batchIdx, tStart)
+                            }
+                        }
+                    }
+                    segmenter.flush()?.let { seg ->
+                        batcher.addAndMaybeEmit(seg)?.let { batch ->
+                            batchIdx++
+                            transcribeBatch(whisper, batch, batchIdx, tStart)
+                        }
+                    }
+                    batcher.flush()?.let { batch ->
+                        batchIdx++
+                        Logger.i(TAG, "(flush 残 batch)")
+                        transcribeBatch(whisper, batch, batchIdx, tStart)
+                    }
+                } finally {
+                    segmenter.close()
+                    whisper.release()
+                }
+                Logger.i(TAG, "===== VAD + Whisper POC 结束(共 $batchIdx batches) =====")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "VAD POC 异常", e)
+            }
+        }
+    }
+
+    private suspend fun transcribeBatch(
+        whisper: WhisperCppProvider,
+        batch: com.jetzhu.aac.audio.SegmentBatch,
+        idx: Int,
+        tStartMs: Long,
+    ) {
+        val durMs = batch.endMs - batch.startMs
+        val t0 = System.currentTimeMillis()
+        when (val r = whisper.transcribePcm(batch.pcm, languageHint = "zh")) {
+            is AacResult.Success -> {
+                val infMs = System.currentTimeMillis() - t0
+                val totalMs = System.currentTimeMillis() - tStartMs
+                Logger.i(
+                    TAG,
+                    "[B$idx] [${batch.startMs}→${batch.endMs}ms batch ${durMs}ms, ${batch.speechSpans.size} segs] " +
+                        "推理${infMs}ms RTF=${"%.2f".format(infMs.toFloat() / durMs)} " +
+                        "实时戳${totalMs}ms"
+                )
+                r.value.forEachIndexed { i, sub ->
+                    val absStart = batch.startMs + sub.startMs
+                    val absEnd = batch.startMs + sub.endMs
+                    Logger.i(TAG, "  [B$idx.$i] [${absStart}→${absEnd}ms] ${sub.text.trim()}")
+                }
+            }
+            is AacResult.Failure -> Logger.e(TAG, "[B$idx] 转写失败: ${r.error.message}")
         }
     }
 }

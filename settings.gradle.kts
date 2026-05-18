@@ -17,6 +17,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // JitPack:Step 6 实时转写用 gkonovalov/android-vad
+        maven { url = uri("https://jitpack.io") }
     }
 }
 

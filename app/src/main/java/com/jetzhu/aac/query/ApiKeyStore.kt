@@ -19,6 +19,18 @@ object ApiKeyStore {
     private const val PREFS_NAME = "aac_secure_settings"
     private const val KEY_API_KEY = "anthropic_api_key"
     private const val KEY_MODEL = "selected_model"
+    private const val KEY_SLICE_DURATION_MS = "slice_duration_ms"
+
+    /** 录音切片时长选项 */
+    enum class SliceDuration(val ms: Long, val label: String, val hint: String) {
+        SHORT(60_000L, "短(1 分钟)", "更早看到转写,但磁盘 IO 频率高"),
+        MEDIUM(3 * 60_000L, "中(3 分钟)", "推荐 — 平衡延时和性能"),
+        LONG(15 * 60_000L, "长(15 分钟)", "省电,适合稳态长跑");
+
+        companion object {
+            fun fromMs(ms: Long): SliceDuration = entries.find { it.ms == ms } ?: MEDIUM
+        }
+    }
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -59,6 +71,14 @@ object ApiKeyStore {
 
     fun setModel(context: Context, model: String) {
         getPrefs(context).edit().putString(KEY_MODEL, model).apply()
+    }
+
+    fun getSliceDurationMs(context: Context): Long {
+        return getPrefs(context).getLong(KEY_SLICE_DURATION_MS, SliceDuration.MEDIUM.ms)
+    }
+
+    fun setSliceDurationMs(context: Context, ms: Long) {
+        getPrefs(context).edit().putLong(KEY_SLICE_DURATION_MS, ms).apply()
     }
 
     fun clearAll(context: Context) {

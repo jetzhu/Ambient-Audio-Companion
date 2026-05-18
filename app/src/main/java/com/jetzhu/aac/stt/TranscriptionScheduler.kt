@@ -2,6 +2,8 @@ package com.jetzhu.aac.stt
 
 import android.content.Context
 import com.jetzhu.aac.audio.OpusDecoder
+import com.jetzhu.aac.audio.SegmentBatcher
+import com.jetzhu.aac.audio.VadSegmenter
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.crypto.EncryptedFileStore
@@ -141,32 +143,61 @@ class TranscriptionScheduler(
             // 3. 模型确保就绪
             val p = ensureProvider() ?: return false
 
-            // 4. 转写
-            val segs = when (val r = p.transcribePcm(pcm, defaultLanguage)) {
-                is AacResult.Success -> r.value
-                is AacResult.Failure -> {
-                    Logger.e(TAG, "${rec.id} 转写失败: ${r.error.message}")
-                    return false
+            // 4. VAD 切句 + Batcher 累积 → 多 batch 串行 transcribe
+            val segmenter = VadSegmenter()
+            val batcher = SegmentBatcher()
+            val allEntities = mutableListOf<TranscriptSegmentEntity>()
+            try {
+                // 整段一次喂进 segmenter(它内部按 480 sample 帧切)
+                val speechSegs = segmenter.feed(pcm) + listOfNotNull(segmenter.flush())
+                Logger.i(TAG, "${rec.id} VAD 切出 ${speechSegs.size} 段语音")
+                if (speechSegs.isEmpty()) {
+                    // 整片 silence 或无语音,跳过转写但 mark 已处理
+                    Logger.i(TAG, "${rec.id} 全段 silence,跳过 transcribe")
+                    recordingDao.markTranscribed(rec.id, System.currentTimeMillis())
+                    return true
                 }
+
+                // 累积 batch
+                val batches = mutableListOf<com.jetzhu.aac.audio.SegmentBatch>()
+                for (seg in speechSegs) {
+                    batcher.addAndMaybeEmit(seg)?.let { batches.add(it) }
+                }
+                batcher.flush()?.let { batches.add(it) }
+
+                // 每 batch 串行 transcribe
+                for (batch in batches) {
+                    val subs = when (val r = p.transcribePcm(batch.pcm, defaultLanguage)) {
+                        is AacResult.Success -> r.value
+                        is AacResult.Failure -> {
+                            Logger.e(TAG, "${rec.id} batch transcribe 失败: ${r.error.message}")
+                            return false
+                        }
+                    }
+                    for (sub in subs) {
+                        allEntities.add(
+                            TranscriptSegmentEntity(
+                                recordingId = rec.id,
+                                text = sub.text.trim(),
+                                startMs = batch.startMs + sub.startMs,
+                                endMs = batch.startMs + sub.endMs,
+                                confidence = sub.confidence,
+                                language = sub.language,
+                                speakerId = sub.speakerId,
+                            )
+                        )
+                    }
+                }
+            } finally {
+                segmenter.close()
             }
 
-            // 5. 入库 + 标记(transactional 语义靠 dao 顺序保证;两步之间崩溃会导致下次重处理产生重复)
-            if (segs.isNotEmpty()) {
-                val entities = segs.map {
-                    TranscriptSegmentEntity(
-                        recordingId = rec.id,
-                        text = it.text.trim(),
-                        startMs = it.startMs,
-                        endMs = it.endMs,
-                        confidence = it.confidence,
-                        language = it.language,
-                        speakerId = it.speakerId,
-                    )
-                }
-                transcriptDao.insertAll(entities)
+            // 5. 入库 + 标记
+            if (allEntities.isNotEmpty()) {
+                transcriptDao.insertAll(allEntities)
             }
             recordingDao.markTranscribed(rec.id, System.currentTimeMillis())
-            Logger.i(TAG, "${rec.id} 完成: ${segs.size} 段写入")
+            Logger.i(TAG, "${rec.id} 完成: ${allEntities.size} 段写入")
             return true
         } finally {
             tmpOgg.delete()

@@ -121,7 +121,9 @@ class RecordingService : Service() {
                     publishRecordingState()
 
                     try {
-                        val deadline = sliceStart + RecorderConfig.SLICE_DURATION_MS
+                        // 每片开头读用户设置(切设置后,下一片立即生效)
+                        val sliceMs = com.jetzhu.aac.query.ApiKeyStore.getSliceDurationMs(applicationContext)
+                        val deadline = sliceStart + sliceMs
                         while (System.currentTimeMillis() < deadline) {
                             delay(RecorderConfig.TICK_MS)
                             refreshNotification()

@@ -109,4 +109,7 @@ dependencies {
     // Network — Claude API 客户端(Step 4)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
+
+    // VAD — Step 6 实时转写切句
+    implementation(libs.vad.webrtc)
 }
