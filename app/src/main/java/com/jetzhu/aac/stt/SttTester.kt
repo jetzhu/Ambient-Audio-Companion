@@ -2,6 +2,7 @@ package com.jetzhu.aac.stt
 
 import android.content.Context
 import com.jetzhu.aac.audio.OpusDecoder
+import com.jetzhu.aac.audio.OpusEncoder
 import com.jetzhu.aac.audio.SegmentBatcher
 import com.jetzhu.aac.audio.SpeechSegment
 import com.jetzhu.aac.audio.VadSegmenter
@@ -406,6 +407,74 @@ object SttTester {
                 Logger.i(TAG, "===== VAD + Whisper POC 结束(共 $batchIdx batches) =====")
             } catch (e: Throwable) {
                 Logger.e(TAG, "VAD POC 异常", e)
+            }
+        }
+    }
+
+    /**
+     * Step 6 Task 28 验证 — OpusEncoder 闭环测试。
+     * jfk.wav → PCM → OpusEncoder → .opus → OpusDecoder → PCM,比较前后是否一致。
+     */
+    fun runOpusEncodeTest(context: Context) {
+        scope.launch {
+            try {
+                Logger.i(TAG, "===== OpusEncoder 闭环测试开始 =====")
+                // 1. 读 jfk.wav
+                val pcmIn = context.assets.open("test/jfk.wav").use {
+                    WavReader.readPcm16Mono(it)
+                }
+                Logger.i(TAG, "输入: ${pcmIn.size} samples (${pcmIn.size * 1000L / 16000}ms)")
+
+                // 2. encode
+                val outFile = File(context.cacheDir, "encode_test_jfk.opus")
+                outFile.delete()
+                val t0 = System.currentTimeMillis()
+                OpusEncoder(outFile).use { enc ->
+                    enc.start()
+                    // 模拟分帧喂(每 100ms 一次,模拟 AudioRecorder 行为)
+                    val chunkSize = 1600
+                    var off = 0
+                    while (off < pcmIn.size) {
+                        val end = (off + chunkSize).coerceAtMost(pcmIn.size)
+                        enc.encode(pcmIn.copyOfRange(off, end))
+                        off = end
+                    }
+                    enc.finish()
+                }
+                val encMs = System.currentTimeMillis() - t0
+                Logger.i(TAG, "Encode 完成: ${outFile.length()}B,${encMs}ms")
+
+                // 3. decode 回 PCM
+                val t1 = System.currentTimeMillis()
+                val pcmOut = when (val r = OpusDecoder.decode(outFile)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "Decode 失败: ${r.error.message}")
+                        return@launch
+                    }
+                }
+                val decMs = System.currentTimeMillis() - t1
+                Logger.i(TAG, "Decode 完成: ${pcmOut.size} samples,${decMs}ms")
+
+                // 4. 比较
+                val lenDelta = pcmOut.size - pcmIn.size
+                val maxAbsIn = pcmIn.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+                val maxAbsOut = pcmOut.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
+                Logger.i(
+                    TAG,
+                    "对比: in=${pcmIn.size}, out=${pcmOut.size}, delta=$lenDelta " +
+                        "(${"%.1f".format(lenDelta * 100f / pcmIn.size)}%) " +
+                        "maxAbs in=${"%.3f".format(maxAbsIn)} out=${"%.3f".format(maxAbsOut)}"
+                )
+                if (kotlin.math.abs(lenDelta) > pcmIn.size / 10) {
+                    Logger.e(TAG, "⚠ 长度偏差过大(>10%),可能 encoder 有问题")
+                }
+                if (maxAbsOut < 0.05f) {
+                    Logger.e(TAG, "⚠ 输出几乎是 silence,encoder 输出有问题")
+                }
+                Logger.i(TAG, "===== OpusEncoder 闭环测试结束 =====")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "OpusEncoder 测试异常", e)
             }
         }
     }

@@ -7,7 +7,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -19,6 +18,7 @@ import com.jetzhu.aac.crypto.EncryptedFileStore
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.RecordingDao
 import com.jetzhu.aac.data.RecordingEntity
+import com.jetzhu.aac.query.ApiKeyStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,27 +29,24 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
 /**
- * 后台录音前台服务。
+ * 后台录音前台服务(Step 6 重构版)。
  *
- * 生命周期:
- * 1. UI 调 [RecordingController.start] → 发 ACTION_START Intent
- * 2. onStartCommand:启动 FGS(microphone type)+ 启动切片循环协程
- * 3. 循环:打开 MediaRecorder 写**明文临时文件**(cacheDir)→ 等满 15 分钟或被取消
- *         → 关 recorder → 加密复制到 filesDir/recordings/<uuid>.opus.enc → 写 Room → 删明文
- *         → 进入下一片
- * 4. UI 调 [RecordingController.stop] → 发 ACTION_STOP → cancelAndJoin 协程
- *    (协程 finally 块用 NonCancellable 包住"收尾 + 加密 + 入库",保证最后一片不丢)
+ * 跟 Step 2 版的区别:
+ * - 用 [AudioRecorderEngine] 取代 MediaRecorder,拿到 raw PCM
+ * - PCM 流分两路:[OpusEncoder] 编码 + [VadFrameChecker] 决策切片
+ * - **VAD-driven 切片**:到达 user-config 切片时长后,等 VAD silence ≥ 2s
+ *   才真切;最多多录 30s(防长时间无停顿连续讲话)。边界永远在自然停顿处。
  *
- * 设计取舍:
- * - 用明文临时文件 + 切片末端一次性加密,而非流式加密 — AndroidX EncryptedFile 是 AES-GCM,
- *   不支持追加。明文只在 app private cacheDir 短暂存在,落盘后立即删除。
- * - 切换切片时会有 ~200-500ms 的录音空隙(stop 旧 + start 新)。玩具版接受;
- *   如果用户反馈关键瞬间被切掉,Step 3 之后再考虑双 Recorder 交替。
+ * 切片旋转:rotate 时立即开新 encoder(无 gap),老 encoder 异步 finish + 加密入库。
+ *
+ * 优雅停止:cancel 协程后 finally + NonCancellable 收尾当前切片,保证不丢。
  */
 class RecordingService : Service() {
 
@@ -60,14 +57,26 @@ class RecordingService : Service() {
     private lateinit var dao: RecordingDao
     private lateinit var notificationManager: NotificationManager
 
-    private var recorder: MediaRecorder? = null
+    // 录音引擎(SharedFlow 出 PCM)
+    private val audioEngine = AudioRecorderEngine()
+    private val vad = VadFrameChecker()
+
+    // 切片状态(由 collect 协程独占访问,无锁)
+    private var currentEncoder: OpusEncoder? = null
     private var currentTmpFile: File? = null
+    private var currentSliceStartMs: Long = 0L
+    private var inSilenceMs: Long = 0L
+
+    // PCM accumulator,凑够 480 samples 喂 VAD
+    private var vadAccum: FloatArray = FloatArray(0)
+
+    // 切片旋转锁 — rotate 时与 stop 互斥
+    private val rotateMutex = Mutex()
 
     private var sessionStartMs: Long = 0L
-    private var currentSliceStartMs: Long = 0L
     private var completedSlices: Int = 0
 
-    private var sliceJob: Job? = null
+    private var collectJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -84,61 +93,54 @@ class RecordingService : Service() {
             ACTION_STOP -> handleStop()
             else -> Logger.w(TAG, "未知 action: ${intent?.action}")
         }
-        // 系统因内存压力杀掉时,不要自动重启 — 玩具版让用户重新点开始,避免静默录音造成困惑。
         return START_NOT_STICKY
     }
 
     private fun handleStart() {
-        if (sliceJob?.isActive == true) {
+        if (collectJob?.isActive == true) {
             Logger.d(TAG, "已经在录音,忽略 START")
             return
         }
 
         sessionStartMs = System.currentTimeMillis()
         completedSlices = 0
-
         startForegroundCompat(buildNotification(elapsedMs = 0, slices = 0))
 
-        sliceJob = serviceScope.launch {
+        // 开第一片
+        try {
+            openNewSlice(sessionStartMs)
+        } catch (e: Exception) {
+            Logger.e(TAG, "OpusEncoder 启动失败", e)
+            RecordingController.updateState(RecordingState.Error("Opus 启动失败: ${e.message}"))
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
+
+        // 启录音 + 启 PCM 消费
+        audioEngine.start(serviceScope)
+        publishRecordingState()
+
+        collectJob = serviceScope.launch {
             try {
-                while (isActive) {
-                    val sliceStart = System.currentTimeMillis()
-                    currentSliceStartMs = sliceStart
-
-                    try {
-                        openSliceRecorder(sliceStart)
-                    } catch (e: Exception) {
-                        Logger.e(TAG, "MediaRecorder 启动失败", e)
-                        RecordingController.updateState(
-                            RecordingState.Error("录音启动失败: ${e.message}")
-                        )
-                        // 启动失败,自停 Service,避免空挂
-                        stopForegroundCompat()
-                        stopSelf()
-                        return@launch
-                    }
-
-                    publishRecordingState()
-
-                    try {
-                        // 每片开头读用户设置(切设置后,下一片立即生效)
-                        val sliceMs = com.jetzhu.aac.query.ApiKeyStore.getSliceDurationMs(applicationContext)
-                        val deadline = sliceStart + sliceMs
-                        while (System.currentTimeMillis() < deadline) {
-                            delay(RecorderConfig.TICK_MS)
-                            refreshNotification()
-                        }
-                    } finally {
-                        // stop 触发的 cancel 也会进这里。NonCancellable 保证最后一片落盘。
-                        withContext(NonCancellable) {
-                            closeAndPersistSlice(sliceStart)
-                        }
+                // 5 秒一次通知刷新(独立协程)
+                val notifyJob = launch {
+                    while (isActive) {
+                        delay(RecorderConfig.TICK_MS)
+                        refreshNotification()
                     }
                 }
+                try {
+                    audioEngine.frames.collect { pcm ->
+                        processFrame(pcm)
+                    }
+                } finally {
+                    notifyJob.cancel()
+                }
             } catch (_: CancellationException) {
-                Logger.d(TAG, "切片协程被取消(stop)")
-            } catch (e: Exception) {
-                Logger.e(TAG, "切片协程异常", e)
+                Logger.d(TAG, "PCM 消费协程被取消(stop)")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "PCM 消费异常", e)
                 RecordingController.updateState(RecordingState.Error(e.message ?: "未知错误"))
             }
         }
@@ -147,63 +149,142 @@ class RecordingService : Service() {
     private fun handleStop() {
         Logger.i(TAG, "收到 STOP,准备收尾")
         serviceScope.launch {
-            sliceJob?.cancelAndJoin()
-            sliceJob = null
+            // 1. 停 AudioRecord:不再 emit 新 frame
+            audioEngine.stop()
+            // 2. cancel collect 协程
+            collectJob?.cancelAndJoin()
+            collectJob = null
+            // 3. 收尾当前切片(NonCancellable 保证落盘)
+            withContext(NonCancellable) {
+                closeCurrentSlice(reason = "stop")
+            }
             RecordingController.updateState(RecordingState.Idle)
             stopForegroundCompat()
             stopSelf()
         }
     }
 
-    private fun openSliceRecorder(sliceStart: Long) {
-        val tmp = File(cacheDir, "recording_tmp_$sliceStart.opus")
-        if (tmp.exists()) tmp.delete()
+    /**
+     * 每次 AudioRecord 出一帧(100ms / 1600 samples)调一次。
+     * 1) 喂 encoder
+     * 2) 累积 PCM,凑够 480 samples (30ms) 喂 VAD
+     * 3) 根据 VAD silence + 用户设的切片时长决定是否 rotate
+     */
+    private suspend fun processFrame(pcm: FloatArray) {
+        // 1. 喂 encoder
+        currentEncoder?.encode(pcm)
 
-        @Suppress("DEPRECATION")
-        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(this)
-        } else {
-            MediaRecorder()
+        // 2. VAD 子帧分析
+        // 拼接到 accum,按 480 samples 切
+        val combined = if (vadAccum.isEmpty()) pcm else {
+            val merged = FloatArray(vadAccum.size + pcm.size)
+            System.arraycopy(vadAccum, 0, merged, 0, vadAccum.size)
+            System.arraycopy(pcm, 0, merged, vadAccum.size, pcm.size)
+            merged
         }
-        rec.apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setOutputFormat(MediaRecorder.OutputFormat.OGG)
-            setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-            setAudioSamplingRate(RecorderConfig.SAMPLE_RATE)
-            setAudioChannels(RecorderConfig.CHANNELS)
-            setAudioEncodingBitRate(RecorderConfig.BITRATE_BPS)
-            setOutputFile(tmp.absolutePath)
-            prepare()
-            start()
-        }
-        recorder = rec
-        currentTmpFile = tmp
-        Logger.i(TAG, "切片开始: ${tmp.name}")
-    }
 
-    private suspend fun closeAndPersistSlice(sliceStartMs: Long) {
-        val rec = recorder
-        val tmp = currentTmpFile
-        recorder = null
-        currentTmpFile = null
-        if (rec == null || tmp == null) return
+        var off = 0
+        var shouldRotate = false
+        while (off + VAD_FRAME_SAMPLES <= combined.size) {
+            val frame = combined.copyOfRange(off, off + VAD_FRAME_SAMPLES)
+            off += VAD_FRAME_SAMPLES
 
-        val endMs = System.currentTimeMillis()
-        try {
-            rec.stop()
-        } catch (e: RuntimeException) {
-            // 切片过短(<1s)或异常状态时 stop 会抛
-            Logger.w(TAG, "MediaRecorder.stop 失败(切片过短?)", e)
-        } finally {
-            try {
-                rec.release()
-            } catch (e: Exception) {
-                Logger.w(TAG, "MediaRecorder.release 失败", e)
+            val isSpeech = try {
+                vad.isSpeechF(frame)
+            } catch (e: Throwable) {
+                Logger.w(TAG, "VAD isSpeech 异常,当 silence", e)
+                false
+            }
+            inSilenceMs = if (isSpeech) 0L else (inSilenceMs + VAD_FRAME_MS)
+
+            if (!shouldRotate && shouldCutSlice()) {
+                shouldRotate = true
             }
         }
 
+        // 余下不足 480 samples 留到下次
+        vadAccum = if (off < combined.size) {
+            combined.copyOfRange(off, combined.size)
+        } else {
+            FloatArray(0)
+        }
+
+        if (shouldRotate) {
+            rotateSlice()
+        }
+    }
+
+    private fun shouldCutSlice(): Boolean {
+        val now = System.currentTimeMillis()
+        val elapsed = now - currentSliceStartMs
+        val targetMs = ApiKeyStore.getSliceDurationMs(applicationContext)
+        return when {
+            // 硬上限:超 target + 30s 强切
+            elapsed >= targetMs + MAX_OVERSHOOT_MS -> {
+                Logger.d(TAG, "切片硬上限触发 (${elapsed}ms >= ${targetMs}+${MAX_OVERSHOOT_MS}ms)")
+                true
+            }
+            // 软目标:超 target 后等 VAD 静音 ≥ 2s 才切
+            elapsed >= targetMs && inSilenceMs >= SILENCE_FOR_CUT_MS -> {
+                Logger.d(TAG, "切片软目标触发 (${elapsed}ms >= ${targetMs}ms, silence ${inSilenceMs}ms)")
+                true
+            }
+            else -> false
+        }
+    }
+
+    /** 旋转切片:close 旧的(异步加密入库),立刻开新的(无 gap)。 */
+    private suspend fun rotateSlice() = rotateMutex.withLock {
+        val oldEncoder = currentEncoder
+        val oldFile = currentTmpFile
+        val oldStartMs = currentSliceStartMs
+        val newStartMs = System.currentTimeMillis()
+        try {
+            openNewSlice(newStartMs)
+        } catch (e: Exception) {
+            Logger.e(TAG, "rotate: 新片 OpusEncoder 启动失败", e)
+            // 旧切片继续用
+            return@withLock
+        }
+        // 异步收尾老切片
+        if (oldEncoder != null && oldFile != null) {
+            serviceScope.launch {
+                persistOldSlice(oldEncoder, oldFile, oldStartMs, newStartMs)
+            }
+        }
+    }
+
+    /** 开启一个新的 OpusEncoder 写新文件 */
+    private fun openNewSlice(startMs: Long) {
+        val tmp = File(cacheDir, "recording_tmp_$startMs.opus")
+        if (tmp.exists()) tmp.delete()
+        val enc = OpusEncoder(tmp)
+        enc.start()
+        currentEncoder = enc
+        currentTmpFile = tmp
+        currentSliceStartMs = startMs
+        inSilenceMs = 0L
+        vadAccum = FloatArray(0)
+        Logger.i(TAG, "切片开始: ${tmp.name}")
+    }
+
+    /** finish encoder + 加密 + 入库 + 删明文 */
+    private suspend fun persistOldSlice(
+        encoder: OpusEncoder,
+        tmp: File,
+        sliceStartMs: Long,
+        endMs: Long,
+    ) {
+        try {
+            encoder.finish()
+        } catch (e: Throwable) {
+            Logger.w(TAG, "encoder.finish 失败", e)
+        } finally {
+            try { encoder.close() } catch (_: Throwable) {}
+        }
+
         if (!tmp.exists() || tmp.length() == 0L) {
-            Logger.w(TAG, "切片文件为空,丢弃")
+            Logger.w(TAG, "切片文件为空,丢弃: ${tmp.name}")
             tmp.delete()
             return
         }
@@ -240,6 +321,19 @@ class RecordingService : Service() {
         tmp.delete()
     }
 
+    /** Stop 时收尾当前切片 — 同步完成,保证落盘 */
+    private suspend fun closeCurrentSlice(reason: String) {
+        val encoder = currentEncoder
+        val tmp = currentTmpFile
+        val startMs = currentSliceStartMs
+        currentEncoder = null
+        currentTmpFile = null
+        if (encoder != null && tmp != null) {
+            Logger.i(TAG, "closeCurrentSlice($reason): persisting ${tmp.name}")
+            persistOldSlice(encoder, tmp, startMs, System.currentTimeMillis())
+        }
+    }
+
     private fun publishRecordingState() {
         RecordingController.updateState(
             RecordingState.Recording(
@@ -272,13 +366,11 @@ class RecordingService : Service() {
             this, 0, openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
         val stopPi = PendingIntent.getService(
             this, 1,
             Intent(this, RecordingService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle("AAC 正在录音")
@@ -329,13 +421,13 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         Logger.i(TAG, "RecordingService onDestroy")
-        // 防御性:Service 被系统直接销毁时,确保 MediaRecorder 资源释放
-        recorder?.let {
-            try { it.stop() } catch (_: Exception) {}
-            try { it.release() } catch (_: Exception) {}
+        try { audioEngine.stop() } catch (_: Throwable) {}
+        try { vad.close() } catch (_: Throwable) {}
+        currentEncoder?.let {
+            try { it.finish() } catch (_: Throwable) {}
+            try { it.close() } catch (_: Throwable) {}
         }
-        recorder = null
-        currentTmpFile?.delete()
+        currentEncoder = null
         currentTmpFile = null
         serviceJob.cancel()
         super.onDestroy()
@@ -350,5 +442,14 @@ class RecordingService : Service() {
         private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "recording_service"
         private const val NOTIFICATION_ID = 1001
+
+        private const val VAD_FRAME_SAMPLES = 480
+        private const val VAD_FRAME_MS = 30L
+
+        /** 软目标后等多少静音才切片 */
+        private const val SILENCE_FOR_CUT_MS = 2_000L
+
+        /** 切片超 target 后,最多多录多少毫秒强切(防长时间无停顿) */
+        private const val MAX_OVERSHOOT_MS = 30_000L
     }
 }

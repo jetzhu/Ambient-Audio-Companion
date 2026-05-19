@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
             "test_stt_real" -> SttTester.runRealRecordingTest(applicationContext)
             "benchmark" -> SttTester.runModelBenchmark(applicationContext)
             "vad_poc" -> SttTester.runVadPoc(applicationContext)
+            "opus_encode_test" -> SttTester.runOpusEncodeTest(applicationContext)
             else -> {
                 Logger.w(TAG, "未知 debug action: $action")
                 return false
