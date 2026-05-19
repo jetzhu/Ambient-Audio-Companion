@@ -15,8 +15,12 @@ import com.jetzhu.aac.core.Logger
  * @param maxBatchMs 单 batch 上限(防 Whisper context 溢出,< 30s)
  */
 class SegmentBatcher(
-    private val targetBatchMs: Long = 20_000L,
-    private val maxBatchMs: Long = 28_000L,
+    /**
+     * 目标 batch 时长。15s 是 Whisper sweet spot — base-q5_1 在 25-30s 大段上偶发
+     * 主题重复 hallucination(decoder 进入循环),15s 段质量稳得多。
+     */
+    private val targetBatchMs: Long = 15_000L,
+    private val maxBatchMs: Long = 20_000L,
 ) {
 
     private val accum = ArrayList<SpeechSegment>()
