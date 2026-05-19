@@ -36,4 +36,21 @@ object RecordingController {
         // 已经是 FGS,直接 startService 即可
         context.startService(intent)
     }
+
+    /** 暂停录音 [durationMs] 毫秒后自动恢复。叠加:已暂停时再 pause = 累加。 */
+    fun pause(context: Context, durationMs: Long) {
+        val intent = Intent(context, RecordingService::class.java).apply {
+            action = RecordingService.ACTION_PAUSE
+            putExtra(RecordingService.EXTRA_PAUSE_DURATION_MS, durationMs)
+        }
+        context.startService(intent)
+    }
+
+    /** 立即恢复(从 Paused 状态) */
+    fun resume(context: Context) {
+        val intent = Intent(context, RecordingService::class.java).apply {
+            action = RecordingService.ACTION_RESUME
+        }
+        context.startService(intent)
+    }
 }

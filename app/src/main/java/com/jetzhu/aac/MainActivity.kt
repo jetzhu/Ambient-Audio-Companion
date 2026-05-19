@@ -31,6 +31,13 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(ApiKeyStore.hasConsented(this@MainActivity))
                 }
                 if (consented) {
+                    // 自动启动录音(只在 Activity 首次创建时尝试)
+                    val ctx = applicationContext
+                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                        if (ApiKeyStore.getAutoStartRecording(ctx)) {
+                            tryAutoStartRecording(ctx)
+                        }
+                    }
                     MainScaffold()
                 } else {
                     ConsentScreen(
@@ -85,8 +92,39 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun tryAutoStartRecording(ctx: android.content.Context) {
+        if (autoStartTried) return
+        autoStartTried = true
+        // 检查权限 — 没授就不自动启,让用户手动点
+        val perms = buildList {
+            add(android.Manifest.permission.RECORD_AUDIO)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                add(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        val missing = perms.any {
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) {
+            Logger.i(TAG, "自动启动跳过 — 权限未授")
+            return
+        }
+        // 已经在录音 → 不重复触发
+        val state = com.jetzhu.aac.audio.RecordingController.state.value
+        if (state !is com.jetzhu.aac.audio.RecordingState.Idle &&
+            state !is com.jetzhu.aac.audio.RecordingState.Error) {
+            Logger.i(TAG, "自动启动跳过 — 已经在录(${state.javaClass.simpleName})")
+            return
+        }
+        Logger.i(TAG, "自动启动录音")
+        com.jetzhu.aac.audio.RecordingController.start(ctx)
+    }
+
     companion object {
         private const val TAG = "MainActivity"
         private const val EXTRA_DEBUG_ACTION = "aac_action"
+        // 进程级:只在 App 首次 Activity 创建时自动启动,之后切后台再回来不重启
+        @Volatile private var autoStartTried = false
     }
 }

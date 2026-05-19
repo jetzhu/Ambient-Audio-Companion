@@ -20,6 +20,15 @@ sealed interface RecordingState {
         val completedSlices: Int,
     ) : RecordingState
 
+    /**
+     * 暂停中 — Service 保持 foreground,不录音,到 [resumeAtMs] 自动恢复。
+     */
+    data class Paused(
+        val sessionStartMs: Long,
+        val completedSlices: Int,
+        val resumeAtMs: Long,
+    ) : RecordingState
+
     /** 录音出错(权限/资源/编码器不支持) */
     data class Error(val message: String) : RecordingState
 }

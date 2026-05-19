@@ -26,6 +26,19 @@ object ApiKeyStore {
     private const val KEY_DETECT_LOW = "auto_detect_low"         // 双跑下阈值
     private const val KEY_DETECT_HIGH = "auto_detect_high"       // 双跑上阈值
     private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
+    private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
+    private const val KEY_PAUSE_DURATION_MS = "pause_duration_ms"       // 每次暂停时长
+
+    /** 每次"暂停"动作的时长选项 */
+    enum class PauseDuration(val ms: Long, val label: String) {
+        FIVE_MIN(5 * 60_000L, "5 分钟"),
+        TEN_MIN(10 * 60_000L, "10 分钟"),
+        FIFTEEN_MIN(15 * 60_000L, "15 分钟"),
+        THIRTY_MIN(30 * 60_000L, "30 分钟");
+        companion object {
+            fun fromMs(ms: Long): PauseDuration = entries.find { it.ms == ms } ?: TEN_MIN
+        }
+    }
 
     const val DEFAULT_PRIMARY_LANG = "zh"
     const val DEFAULT_SECONDARY_LANG = "en"
@@ -160,6 +173,22 @@ object ApiKeyStore {
 
     fun setConsented(context: Context, ok: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_CONSENT_ACCEPTED, ok).apply()
+    }
+
+    /** App 启动后是否自动开始录音(默认 false)*/
+    fun getAutoStartRecording(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_AUTO_START_RECORDING, false)
+
+    fun setAutoStartRecording(context: Context, b: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_AUTO_START_RECORDING, b).apply()
+    }
+
+    /** 每次"暂停"按钮触发的暂停时长 */
+    fun getPauseDurationMs(context: Context): Long =
+        getPrefs(context).getLong(KEY_PAUSE_DURATION_MS, PauseDuration.TEN_MIN.ms)
+
+    fun setPauseDurationMs(context: Context, ms: Long) {
+        getPrefs(context).edit().putLong(KEY_PAUSE_DURATION_MS, ms).apply()
     }
 
     fun clearAll(context: Context) {

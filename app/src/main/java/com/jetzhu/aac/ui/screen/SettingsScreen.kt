@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +65,8 @@ fun SettingsScreen() {
     var detectHigh by remember { mutableStateOf(ApiKeyStore.DEFAULT_DETECT_HIGH) }
     var primaryDropdownOpen by remember { mutableStateOf(false) }
     var secondaryDropdownOpen by remember { mutableStateOf(false) }
+    var autoStart by remember { mutableStateOf(false) }
+    var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.TEN_MIN) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
@@ -81,6 +84,8 @@ fun SettingsScreen() {
         secondaryLang = ApiKeyStore.getSecondaryLanguage(context)
         detectLow = ApiKeyStore.getDetectLowThreshold(context)
         detectHigh = ApiKeyStore.getDetectHighThreshold(context)
+        autoStart = ApiKeyStore.getAutoStartRecording(context)
+        pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
     }
 
     Column(
@@ -160,6 +165,8 @@ fun SettingsScreen() {
                     ApiKeyStore.setSecondaryLanguage(context, secondaryLang)
                     ApiKeyStore.setDetectLowThreshold(context, detectLow)
                     ApiKeyStore.setDetectHighThreshold(context, detectHigh)
+                    ApiKeyStore.setAutoStartRecording(context, autoStart)
+                    ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
                     testOk = null
                     testMessage = "已保存到 Keystore"
                 },
@@ -371,6 +378,46 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // --- 录音行为 ---
+        Text("录音行为", style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("App 启动后自动开始录音", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "默认关。开启后,每次冷启动 App(同意屏过、权限已授)自动开始录音。" +
+                        "手动停止后切后台再回来不会重启。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = autoStart, onCheckedChange = { autoStart = it })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("每次暂停时长", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "时间线主屏点\"暂停\"按钮一次,录音暂停指定时长后自动恢复。连点累加。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.PauseDuration.entries) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = pauseChoice == opt,
+                    onClick = { pauseChoice = opt },
+                )
+                Text(opt.label, modifier = Modifier.padding(start = 4.dp))
             }
         }
 

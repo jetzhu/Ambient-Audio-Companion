@@ -30,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -108,6 +109,13 @@ fun HomeScreen() {
     val onStop: () -> Unit = {
         RecordingController.stop(context.applicationContext)
     }
+    val onPause: () -> Unit = {
+        val durationMs = ApiKeyStore.getPauseDurationMs(context)
+        RecordingController.pause(context.applicationContext, durationMs)
+    }
+    val onResume: () -> Unit = {
+        RecordingController.resume(context.applicationContext)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -142,7 +150,14 @@ fun HomeScreen() {
                 )
             }
             item {
-                BigRecordButton(state = state, onStart = onStart, onStop = onStop)
+                RecordingButtons(
+                    state = state,
+                    pauseDurationMs = ApiKeyStore.getPauseDurationMs(context),
+                    onStart = onStart,
+                    onStop = onStop,
+                    onPause = onPause,
+                    onResume = onResume,
+                )
             }
             item { Spacer(Modifier.height(12.dp)) }
             item { HorizontalDivider() }
@@ -264,6 +279,7 @@ private fun StatusCard(state: RecordingState) {
             containerColor = when (state) {
                 is RecordingState.Recording -> MaterialTheme.colorScheme.errorContainer
                 is RecordingState.Error -> MaterialTheme.colorScheme.errorContainer
+                is RecordingState.Paused -> MaterialTheme.colorScheme.tertiaryContainer
                 RecordingState.Idle -> MaterialTheme.colorScheme.surfaceVariant
             }
         )
@@ -277,6 +293,22 @@ private fun StatusCard(state: RecordingState) {
                         "点击下方按钮开始。后台连续录音,每 15 分钟切片加密落盘 + 自动转写。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                is RecordingState.Paused -> {
+                    val remainMs by produceState(initialValue = 0L, state) {
+                        while (true) {
+                            value = (state.resumeAtMs - System.currentTimeMillis()).coerceAtLeast(0)
+                            kotlinx.coroutines.delay(500L)
+                        }
+                    }
+                    Text("⏸ 暂停中", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    val resumeAtFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                        .format(java.util.Date(state.resumeAtMs))
+                    Text(
+                        "$resumeAtFmt 自动恢复(${formatElapsed(remainMs)} 后)· 已完成 ${state.completedSlices} 段",
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 is RecordingState.Recording -> {
@@ -334,33 +366,81 @@ private fun PermissionWarningCard() {
 }
 
 @Composable
-private fun BigRecordButton(
+private fun RecordingButtons(
     state: RecordingState,
+    pauseDurationMs: Long,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
 ) {
-    val isRecording = state is RecordingState.Recording
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (state) {
+            RecordingState.Idle, is RecordingState.Error -> {
+                BigButton(
+                    text = "开始录音",
+                    icon = Icons.Default.Mic,
+                    color = MaterialTheme.colorScheme.primary,
+                    onClick = onStart,
+                )
+            }
+            is RecordingState.Recording -> {
+                BigButton(
+                    text = "停止录音",
+                    icon = Icons.Default.Stop,
+                    color = MaterialTheme.colorScheme.error,
+                    onClick = onStop,
+                )
+                // 暂停 — 次按钮,outline 风格
+                val mins = pauseDurationMs / 60_000
+                OutlinedButton(
+                    onClick = onPause,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("☕ 暂停 ${mins} 分钟(连点累加)")
+                }
+            }
+            is RecordingState.Paused -> {
+                BigButton(
+                    text = "立即恢复",
+                    icon = Icons.Default.Mic,
+                    color = MaterialTheme.colorScheme.primary,
+                    onClick = onResume,
+                )
+                // 在暂停状态下:再点 +10/+15/+30 min 累加 + 完全停
+                val mins = pauseDurationMs / 60_000
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onPause,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("再 +${mins}min") }
+                    OutlinedButton(
+                        onClick = onStop,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("停止录音") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BigButton(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
     Button(
-        onClick = if (isRecording) onStop else onStart,
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .height(72.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (isRecording) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.primary
-        )
+        colors = ButtonDefaults.buttonColors(containerColor = color),
     ) {
-        Icon(
-            if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
-            contentDescription = null,
-            modifier = Modifier.size(28.dp)
-        )
+        Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp))
         Spacer(Modifier.size(12.dp))
-        Text(
-            text = if (isRecording) "停止录音" else "开始录音",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
+        Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 

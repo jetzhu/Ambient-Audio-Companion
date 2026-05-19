@@ -78,6 +78,10 @@ class RecordingService : Service() {
 
     private var collectJob: Job? = null
 
+    // 暂停状态
+    private var resumeJob: Job? = null
+    @Volatile private var pausedResumeAtMs: Long = 0L
+
     override fun onCreate() {
         super.onCreate()
         store = EncryptedFileStore(applicationContext)
@@ -91,6 +95,11 @@ class RecordingService : Service() {
         when (intent?.action) {
             ACTION_START -> handleStart()
             ACTION_STOP -> handleStop()
+            ACTION_PAUSE -> {
+                val dur = intent.getLongExtra(EXTRA_PAUSE_DURATION_MS, 10 * 60_000L)
+                handlePause(dur)
+            }
+            ACTION_RESUME -> handleResume()
             else -> Logger.w(TAG, "未知 action: ${intent?.action}")
         }
         return START_NOT_STICKY
@@ -104,7 +113,7 @@ class RecordingService : Service() {
 
         sessionStartMs = System.currentTimeMillis()
         completedSlices = 0
-        startForegroundCompat(buildNotification(elapsedMs = 0, slices = 0))
+        startForegroundCompat(buildNotification())
 
         // 开第一片
         try {
@@ -149,6 +158,9 @@ class RecordingService : Service() {
     private fun handleStop() {
         Logger.i(TAG, "收到 STOP,准备收尾")
         serviceScope.launch {
+            // 取消 pending resume(如有)
+            resumeJob?.cancel(); resumeJob = null
+            pausedResumeAtMs = 0L
             // 1. 停 AudioRecord:不再 emit 新 frame
             audioEngine.stop()
             // 2. cancel collect 协程
@@ -162,6 +174,106 @@ class RecordingService : Service() {
             stopForegroundCompat()
             stopSelf()
         }
+    }
+
+    /**
+     * 暂停录音 [durationMs] 毫秒。Service 保持 foreground,不录音。
+     * 叠加:当前已是 Paused,resumeAtMs 累加 durationMs。
+     */
+    private fun handlePause(durationMs: Long) {
+        Logger.i(TAG, "收到 PAUSE +${durationMs}ms")
+        val now = System.currentTimeMillis()
+        val current = RecordingController.state.value
+        val newResumeAt = when (current) {
+            is RecordingState.Paused -> current.resumeAtMs + durationMs // 累加
+            else -> now + durationMs
+        }
+        serviceScope.launch {
+            if (current is RecordingState.Recording) {
+                // 停录,收尾当前切片
+                audioEngine.stop()
+                collectJob?.cancelAndJoin()
+                collectJob = null
+                withContext(NonCancellable) {
+                    closeCurrentSlice(reason = "pause")
+                }
+            }
+            pausedResumeAtMs = newResumeAt
+            val sessionStartMs = when (current) {
+                is RecordingState.Recording -> current.sessionStartMs
+                is RecordingState.Paused -> current.sessionStartMs
+                else -> this@RecordingService.sessionStartMs.takeIf { it > 0 } ?: now
+            }
+            this@RecordingService.sessionStartMs = sessionStartMs
+            RecordingController.updateState(
+                RecordingState.Paused(
+                    sessionStartMs = sessionStartMs,
+                    completedSlices = completedSlices,
+                    resumeAtMs = newResumeAt,
+                )
+            )
+            refreshNotification()
+            scheduleResume(newResumeAt)
+        }
+    }
+
+    private fun scheduleResume(resumeAtMs: Long) {
+        resumeJob?.cancel()
+        resumeJob = serviceScope.launch {
+            val wait = resumeAtMs - System.currentTimeMillis()
+            if (wait > 0) {
+                Logger.d(TAG, "scheduleResume: 等 ${wait}ms")
+                delay(wait)
+            }
+            handleResume()
+        }
+    }
+
+    /** 恢复录音(从 Paused 或 alarm-triggered) */
+    private fun handleResume() {
+        Logger.i(TAG, "收到 RESUME")
+        val current = RecordingController.state.value
+        if (current !is RecordingState.Paused) {
+            Logger.d(TAG, "handleResume: 当前不在 Paused 状态,忽略")
+            return
+        }
+        resumeJob?.cancel(); resumeJob = null
+        pausedResumeAtMs = 0L
+
+        val now = System.currentTimeMillis()
+        try {
+            openNewSlice(now)
+        } catch (e: Exception) {
+            Logger.e(TAG, "resume: OpusEncoder 启动失败", e)
+            RecordingController.updateState(RecordingState.Error("Resume 失败: ${e.message}"))
+            stopForegroundCompat()
+            stopSelf()
+            return
+        }
+        audioEngine.start(serviceScope)
+        publishRecordingState()
+
+        collectJob = serviceScope.launch {
+            try {
+                val notifyJob = launch {
+                    while (isActive) {
+                        delay(RecorderConfig.TICK_MS)
+                        refreshNotification()
+                    }
+                }
+                try {
+                    audioEngine.frames.collect { pcm -> processFrame(pcm) }
+                } finally {
+                    notifyJob.cancel()
+                }
+            } catch (_: CancellationException) {
+                Logger.d(TAG, "PCM 消费协程被取消(stop)")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "PCM 消费异常", e)
+                RecordingController.updateState(RecordingState.Error(e.message ?: "未知错误"))
+            }
+        }
+        refreshNotification()
     }
 
     /**
@@ -358,7 +470,7 @@ class RecordingService : Service() {
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(elapsedMs: Long, slices: Int): android.app.Notification {
+    private fun buildNotification(): android.app.Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -371,22 +483,53 @@ class RecordingService : Service() {
             Intent(this, RecordingService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val resumePi = PendingIntent.getService(
+            this, 2,
+            Intent(this, RecordingService::class.java).setAction(ACTION_RESUME),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val state = RecordingController.state.value
+        val (title, text, primaryAction, primaryLabel) = when (state) {
+            is RecordingState.Paused -> {
+                val remain = state.resumeAtMs - System.currentTimeMillis()
+                val resumeAtFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(state.resumeAtMs))
+                Quad(
+                    "AAC 暂停中",
+                    "${state.completedSlices} 段 · ${resumeAtFmt} 自动恢复 (${formatElapsed(remain.coerceAtLeast(0))})",
+                    resumePi,
+                    "立即恢复"
+                )
+            }
+            is RecordingState.Recording, RecordingState.Idle, is RecordingState.Error -> {
+                val elapsed = if (sessionStartMs > 0) System.currentTimeMillis() - sessionStartMs else 0
+                Quad(
+                    "AAC 正在录音",
+                    "已录 ${formatElapsed(elapsed)} · $completedSlices 段",
+                    stopPi,
+                    "停止"
+                )
+            }
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("AAC 正在录音")
-            .setContentText("已录 ${formatElapsed(elapsedMs)} · $slices 段")
+            .setContentTitle(title)
+            .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPi)
-            .addAction(0, "停止", stopPi)
+            .addAction(0, primaryLabel, primaryAction)
             .build()
     }
 
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
     private fun refreshNotification() {
-        val elapsed = if (sessionStartMs > 0) System.currentTimeMillis() - sessionStartMs else 0
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(elapsed, completedSlices))
+        notificationManager.notify(NOTIFICATION_ID, buildNotification())
     }
 
     private fun startForegroundCompat(notification: android.app.Notification) {
@@ -438,6 +581,9 @@ class RecordingService : Service() {
     companion object {
         const val ACTION_START = "com.jetzhu.aac.action.START_RECORDING"
         const val ACTION_STOP = "com.jetzhu.aac.action.STOP_RECORDING"
+        const val ACTION_PAUSE = "com.jetzhu.aac.action.PAUSE_RECORDING"
+        const val ACTION_RESUME = "com.jetzhu.aac.action.RESUME_RECORDING"
+        const val EXTRA_PAUSE_DURATION_MS = "com.jetzhu.aac.extra.PAUSE_DURATION_MS"
 
         private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "recording_service"
