@@ -116,6 +116,10 @@ fun HomeScreen() {
     val onResume: () -> Unit = {
         RecordingController.resume(context.applicationContext)
     }
+    val onReducePause: () -> Unit = {
+        val durationMs = ApiKeyStore.getPauseDurationMs(context)
+        RecordingController.reducePause(context.applicationContext, durationMs)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -157,6 +161,7 @@ fun HomeScreen() {
                     onStop = onStop,
                     onPause = onPause,
                     onResume = onResume,
+                    onReducePause = onReducePause,
                 )
             }
             item { Spacer(Modifier.height(12.dp)) }
@@ -373,6 +378,7 @@ private fun RecordingButtons(
     onStop: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onReducePause: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         when (state) {
@@ -407,17 +413,20 @@ private fun RecordingButtons(
                     color = MaterialTheme.colorScheme.primary,
                     onClick = onResume,
                 )
-                // 在暂停状态下:再点 +10/+15/+30 min 累加 + 完全停
                 val mins = pauseDurationMs / 60_000
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
+                        onClick = onReducePause,
+                        modifier = Modifier.weight(1f),
+                    ) { Text("−${mins}min") }
+                    OutlinedButton(
                         onClick = onPause,
                         modifier = Modifier.weight(1f),
-                    ) { Text("再 +${mins}min") }
+                    ) { Text("+${mins}min") }
                     OutlinedButton(
                         onClick = onStop,
                         modifier = Modifier.weight(1f),
-                    ) { Text("停止录音") }
+                    ) { Text("停止") }
                 }
             }
         }

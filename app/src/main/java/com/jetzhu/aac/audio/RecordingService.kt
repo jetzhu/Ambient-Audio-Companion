@@ -100,6 +100,10 @@ class RecordingService : Service() {
                 handlePause(dur)
             }
             ACTION_RESUME -> handleResume()
+            ACTION_REDUCE_PAUSE -> {
+                val dur = intent.getLongExtra(EXTRA_PAUSE_DURATION_MS, 10 * 60_000L)
+                handleReducePause(dur)
+            }
             else -> Logger.w(TAG, "未知 action: ${intent?.action}")
         }
         return START_NOT_STICKY
@@ -212,6 +216,30 @@ class RecordingService : Service() {
                     resumeAtMs = newResumeAt,
                 )
             )
+            refreshNotification()
+            scheduleResume(newResumeAt)
+        }
+    }
+
+    /**
+     * 用户后悔多加了暂停时间 — 回退 [durationMs]。
+     * 仅在 Paused 状态有效。剩余 ≤ 5s 则直接 resume。
+     */
+    private fun handleReducePause(durationMs: Long) {
+        val current = RecordingController.state.value
+        if (current !is RecordingState.Paused) {
+            Logger.d(TAG, "handleReducePause: 当前不在 Paused,忽略")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val newResumeAt = current.resumeAtMs - durationMs
+        if (newResumeAt <= now + REDUCE_PAUSE_GRACE_MS) {
+            Logger.i(TAG, "reduce pause 至 grace 内,直接 resume")
+            handleResume()
+        } else {
+            Logger.i(TAG, "reduce pause -${durationMs}ms → 新 resumeAt=${newResumeAt}")
+            pausedResumeAtMs = newResumeAt
+            RecordingController.updateState(current.copy(resumeAtMs = newResumeAt))
             refreshNotification()
             scheduleResume(newResumeAt)
         }
@@ -583,7 +611,11 @@ class RecordingService : Service() {
         const val ACTION_STOP = "com.jetzhu.aac.action.STOP_RECORDING"
         const val ACTION_PAUSE = "com.jetzhu.aac.action.PAUSE_RECORDING"
         const val ACTION_RESUME = "com.jetzhu.aac.action.RESUME_RECORDING"
+        const val ACTION_REDUCE_PAUSE = "com.jetzhu.aac.action.REDUCE_PAUSE"
         const val EXTRA_PAUSE_DURATION_MS = "com.jetzhu.aac.extra.PAUSE_DURATION_MS"
+
+        /** reduce pause 时,若剩余 ≤ 此值就直接 resume(避免负值或卡在 1s) */
+        private const val REDUCE_PAUSE_GRACE_MS = 5_000L
 
         private const val TAG = "RecordingService"
         private const val CHANNEL_ID = "recording_service"

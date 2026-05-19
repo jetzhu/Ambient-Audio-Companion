@@ -53,4 +53,16 @@ object RecordingController {
         }
         context.startService(intent)
     }
+
+    /**
+     * 减少暂停时长(回退多加的)。仅在 Paused 状态有效。
+     * 若剩余 ≤ 5 秒,直接 resume。
+     */
+    fun reducePause(context: Context, durationMs: Long) {
+        val intent = Intent(context, RecordingService::class.java).apply {
+            action = RecordingService.ACTION_REDUCE_PAUSE
+            putExtra(RecordingService.EXTRA_PAUSE_DURATION_MS, durationMs)
+        }
+        context.startService(intent)
+    }
 }
