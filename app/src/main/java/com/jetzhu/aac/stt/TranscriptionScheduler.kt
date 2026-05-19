@@ -293,14 +293,20 @@ class TranscriptionScheduler(
         subs: List<com.jetzhu.aac.stt.SttSegment>,
     ) {
         for (sub in subs) {
+            val trimmed = sub.text.trim()
+            // language 字段不沿用 Whisper batch-level lang,而是按 sub-segment 文本汉字占比
+            // 重判 — zh prior 转写英文 mel 时仍输出英文字母,batch tag zh 但内容是英文,
+            // 让 UI 显示一致只能看实际字符。
+            val hanRatio = chineseCharRatio(trimmed)
+            val resolvedLang = if (hanRatio >= HAN_RATIO_PRIMARY_KEEP) "zh" else "en"
             out.add(
                 TranscriptSegmentEntity(
                     recordingId = recordingId,
-                    text = sub.text.trim(),
+                    text = trimmed,
                     startMs = batch.startMs + sub.startMs,
                     endMs = batch.startMs + sub.endMs,
                     confidence = sub.confidence,
-                    language = sub.language,
+                    language = resolvedLang,
                     speakerId = sub.speakerId,
                 )
             )
