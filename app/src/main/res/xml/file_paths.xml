@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 用于 Step 5 反馈导出:cacheDir/exports/ 下的 .txt 用 FileProvider 分享给其他 App -->
+    <cache-path name="exports" path="exports/" />
+</paths>

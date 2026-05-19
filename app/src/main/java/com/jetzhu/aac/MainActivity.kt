@@ -7,7 +7,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.core.Logger
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.SttTester
+import com.jetzhu.aac.ui.screen.ConsentScreen
 import com.jetzhu.aac.ui.screen.MainScaffold
 import com.jetzhu.aac.ui.theme.AACTheme
 
@@ -21,7 +27,22 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             AACTheme {
-                MainScaffold()
+                var consented by remember {
+                    mutableStateOf(ApiKeyStore.hasConsented(this@MainActivity))
+                }
+                if (consented) {
+                    MainScaffold()
+                } else {
+                    ConsentScreen(
+                        onAccept = {
+                            ApiKeyStore.setConsented(this@MainActivity, true)
+                            consented = true
+                        },
+                        onDecline = {
+                            finishAffinity() // 不同意 → 退出 App
+                        },
+                    )
+                }
             }
         }
     }

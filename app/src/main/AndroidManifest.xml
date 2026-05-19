@@ -49,6 +49,17 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- 反馈导出文件分享(Step 5)— FileProvider 把 cacheDir/exports 暴露给系统 share sheet -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
     </application>
 
 </manifest>

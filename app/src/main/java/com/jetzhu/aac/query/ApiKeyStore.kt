@@ -25,6 +25,7 @@ object ApiKeyStore {
     private const val KEY_SECONDARY_LANG = "auto_secondary_lang" // AUTO 模式:辅助语言
     private const val KEY_DETECT_LOW = "auto_detect_low"         // 双跑下阈值
     private const val KEY_DETECT_HIGH = "auto_detect_high"       // 双跑上阈值
+    private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
 
     const val DEFAULT_PRIMARY_LANG = "zh"
     const val DEFAULT_SECONDARY_LANG = "en"
@@ -151,6 +152,14 @@ object ApiKeyStore {
 
     fun setDetectHighThreshold(context: Context, t: Float) {
         getPrefs(context).edit().putFloat(KEY_DETECT_HIGH, t).apply()
+    }
+
+    /** 首次启动同意屏 — true 表示用户已确认风险并进入主界面 */
+    fun hasConsented(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_CONSENT_ACCEPTED, false)
+
+    fun setConsented(context: Context, ok: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_CONSENT_ACCEPTED, ok).apply()
     }
 
     fun clearAll(context: Context) {

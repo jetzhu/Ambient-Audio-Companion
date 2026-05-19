@@ -376,6 +376,25 @@ fun SettingsScreen() {
 
         Spacer(Modifier.height(24.dp))
         Text("数据", style = MaterialTheme.typography.titleSmall)
+
+        OutlinedButton(
+            onClick = {
+                scope.launch {
+                    try {
+                        val intent = com.jetzhu.aac.query.TranscriptExporter
+                            .exportToShareIntent(context)
+                        context.startActivity(intent)
+                    } catch (e: Throwable) {
+                        testOk = false
+                        testMessage = "导出失败: ${e.message}"
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("导出转写(发邮件/微信给 jet 反馈)")
+        }
+
         OutlinedButton(
             onClick = {
                 ApiKeyStore.clearAll(context)
