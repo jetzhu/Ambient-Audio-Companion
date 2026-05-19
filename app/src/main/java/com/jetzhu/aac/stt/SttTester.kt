@@ -412,6 +412,96 @@ object SttTester {
     }
 
     /**
+     * Qwen3-ASR 端到端测试 — 拿最近一条 30-120s 录音,过 QwenAsrProvider 完整转写。
+     * 触发: adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity --es aac_action test_qwen
+     */
+    fun runQwenTest(context: Context) {
+        scope.launch {
+            try {
+                Logger.i(TAG, "===== Qwen 端到端测试开始 =====")
+                com.jetzhu.aac.AacApplication.schedulerSingleton?.stop()
+                // 也停掉 RecordingService 释放大核(否则 Qwen 推理被调到 A55 小核,RTF 慢 8x)
+                com.jetzhu.aac.audio.RecordingController.stop(context)
+                Logger.i(TAG, "已暂停 TranscriptionScheduler + RecordingService")
+                // 提到 URGENT_AUDIO 让 Android 调度器把当前线程 pin 到大核
+                android.os.Process.setThreadPriority(
+                    android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
+                )
+
+                val modelFile = ModelManager.findLargeModel(
+                    context, com.jetzhu.aac.query.ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
+                )
+                if (modelFile == null) {
+                    Logger.e(TAG, "Qwen 模型未就位 — 请 adb push 到 externalFilesDir/models/")
+                    return@launch
+                }
+                Logger.i(TAG, "Qwen 模型: ${modelFile.absolutePath} (${modelFile.length() / 1024 / 1024}MB)")
+
+                val db = AacDatabase.get(context)
+                // 优先挑 9dbada42 / 5fb08062 / 20c1fc8e(已知有真实人声朗读),其次随便挑
+                val targetPrefixes = listOf("9dbada42", "5fb08062", "20c1fc8e", "92524279")
+                val all = db.recordingDao().listAll()
+                val rec = targetPrefixes.firstNotNullOfOrNull { pre ->
+                    all.firstOrNull { it.id.startsWith(pre) }
+                } ?: all.filter { it.durationMs in 30_000..120_000 }.firstOrNull()
+                if (rec == null) {
+                    Logger.w(TAG, "没有 30-120s 录音,先录一段")
+                    return@launch
+                }
+                Logger.i(TAG, "测试样本: ${rec.id} (${rec.durationMs}ms)")
+
+                // 解密 + 解码
+                val tmpOgg = File(context.cacheDir, "qwen_test_${rec.id}.opus").also { it.delete() }
+                val store = EncryptedFileStore(context.applicationContext)
+                val plain = when (val r = store.openInputStream(rec.filePath)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "解密失败: ${r.error.message}"); return@launch
+                    }
+                }
+                plain.use { it -> tmpOgg.outputStream().use { o -> it.copyTo(o) } }
+                val pcm = when (val r = OpusDecoder.decode(tmpOgg)) {
+                    is AacResult.Success -> r.value
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "Opus 解码失败: ${r.error.message}")
+                        tmpOgg.delete(); return@launch
+                    }
+                }
+                tmpOgg.delete()
+                val audioMs = pcm.size * 1000L / 16000
+                Logger.i(TAG, "PCM 就绪: ${pcm.size} samples (${audioMs}ms)")
+
+                val provider = QwenAsrProvider(modelFile.absolutePath, nThreads = 2)
+                when (val r = provider.initialize()) {
+                    is AacResult.Failure -> {
+                        Logger.e(TAG, "Qwen 初始化失败: ${r.error.message}"); return@launch
+                    }
+                    is AacResult.Success -> Logger.i(TAG, "Qwen 初始化 OK")
+                }
+                try {
+                    val t0 = System.currentTimeMillis()
+                    when (val r = provider.transcribePcm(pcm, "auto")) {
+                        is AacResult.Success -> {
+                            val dt = System.currentTimeMillis() - t0
+                            val rtf = dt.toFloat() / audioMs
+                            Logger.i(TAG, "Qwen 转写完成: ${dt}ms, RTF=${"%.2f".format(rtf)}, segs=${r.value.size}")
+                            r.value.forEachIndexed { i, s ->
+                                Logger.i(TAG, "[$i] (${s.language}) ${s.text.trim()}")
+                            }
+                        }
+                        is AacResult.Failure -> Logger.e(TAG, "转写失败: ${r.error.message}")
+                    }
+                } finally {
+                    provider.release()
+                }
+                Logger.i(TAG, "===== Qwen 端到端测试结束 =====")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "Qwen 测试异常", e)
+            }
+        }
+    }
+
+    /**
      * Qwen3-ASR spike — 把最近若干条 30-120s 录音解密 + OPUS 解码 + 写 16k mono PCM16 WAV 到
      * `externalFilesDir/Downloads`,让 PC 端跑 Qwen 模型做质量对比。
      *

@@ -83,6 +83,11 @@ class MainActivity : ComponentActivity() {
             "benchmark" -> SttTester.runModelBenchmark(applicationContext)
             "vad_poc" -> SttTester.runVadPoc(applicationContext)
             "opus_encode_test" -> SttTester.runOpusEncodeTest(applicationContext)
+            "test_qwen" -> {
+                SttTester.runQwenTest(applicationContext)
+                // Qwen 测试要跑 1-2 分钟,不能 finish 否则进程被冻结。让 Activity UI 顶着进程。
+                return true
+            }
             "export_wav" -> {
                 val ids = intent.getStringExtra("ids")?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
                 SttTester.runExportWav(applicationContext, idPrefixes = ids)

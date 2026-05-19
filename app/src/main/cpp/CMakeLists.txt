@@ -63,3 +63,51 @@ target_link_options(aac_native PRIVATE
         "-Wl,-z,max-page-size=16384"
         "-Wl,-z,common-page-size=16384"
 )
+
+# ======================================================================
+# Qwen3-ASR — 独立 .so 避免与 whisper 的 ggml(1.7.4)符号冲突
+# qwen3-asr.cpp 用的是更新的 ggml(0.9.5+),含 flash_attn_ext 等新算子。
+# 两个 .so 各自静态链 ggml,符号被 hidden,不会跨 .so 污染。
+# ======================================================================
+set(QWEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/qwen3-asr)
+
+# 关闭 ggml 子项目里多余的东西,避免编译爆炸
+set(GGML_NATIVE        OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP        OFF CACHE BOOL "" FORCE)
+set(GGML_CCACHE        OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_TESTS   OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS  OFF CACHE BOOL "" FORCE)
+add_subdirectory(${QWEN_DIR}/ggml ${CMAKE_CURRENT_BINARY_DIR}/qwen_ggml EXCLUDE_FROM_ALL)
+
+add_library(qwen_asr_native SHARED
+        qwen_native.cpp
+        ${QWEN_DIR}/src/qwen3_asr.cpp
+        ${QWEN_DIR}/src/audio_encoder.cpp
+        ${QWEN_DIR}/src/text_decoder.cpp
+        ${QWEN_DIR}/src/mel_spectrogram.cpp
+        ${QWEN_DIR}/src/audio_injection.cpp
+        ${QWEN_DIR}/src/gguf_loader.cpp
+)
+
+target_compile_options(qwen_asr_native PRIVATE
+        -march=armv8.2-a+fp16
+        -O3
+        -ffunction-sections
+        -fdata-sections
+)
+
+target_include_directories(qwen_asr_native PRIVATE
+        ${QWEN_DIR}/src
+        ${QWEN_DIR}/ggml/include
+)
+
+target_link_libraries(qwen_asr_native PRIVATE
+        ggml ggml-base ggml-cpu
+        ${LOG_LIB} ${ANDROID_LIB}
+)
+
+target_link_options(qwen_asr_native PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384"
+)

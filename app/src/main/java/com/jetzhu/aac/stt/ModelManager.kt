@@ -16,9 +16,27 @@ object ModelManager {
 
     const val BASE_Q5_1 = "ggml-base-q5_1.bin"
     const val TINY_Q5_1 = "ggml-tiny-q5_1.bin"
+    const val QWEN_06B_Q8 = "qwen3-asr-0.6b-q8_0.gguf"
 
     /** 默认生产模型 */
     const val DEFAULT_MODEL = BASE_Q5_1
+
+    /**
+     * 找大模型(>100MB)的本地路径。
+     * 优先 internal filesDir/models/,然后 external/Download/qwen_spike/(adb push 友好)。
+     * 返回 null 表示未找到 — 上层需要走 OTA 下载 UI 或提示用户 adb push。
+     */
+    fun findLargeModel(context: Context, modelFile: String): File? {
+        val internal = File(context.filesDir, "models/$modelFile")
+        if (internal.exists() && internal.length() > 0) return internal
+        val ext = context.getExternalFilesDir("models")?.let { File(it, modelFile) }
+        if (ext != null && ext.exists() && ext.length() > 0) return ext
+        // 兜底:跟 export_wav 同位的 Download 目录
+        val dl = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+            ?.let { File(it, "qwen_spike/$modelFile") }
+        if (dl != null && dl.exists() && dl.length() > 0) return dl
+        return null
+    }
 
     /**
      * 确保模型已就位,返回它的绝对路径。

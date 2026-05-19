@@ -69,9 +69,9 @@ class WhisperCppProvider(
      * 接受 16kHz mono float32 PCM,返回转写片段。
      * 是实际业务入口 — Opus 解码由调用方(Step 3.4 的 OpusDecoder)做。
      */
-    suspend fun transcribePcm(
+    override suspend fun transcribePcm(
         samples: FloatArray,
-        languageHint: String = "auto",
+        languageHint: String,
     ): AacResult<List<SttSegment>> = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (ctxPtr == 0L) {

@@ -47,7 +47,8 @@ class TranscriptionScheduler(
     private val recordingDao = db.recordingDao()
     private val transcriptDao = db.transcriptDao()
 
-    private var provider: WhisperCppProvider? = null
+    private var provider: SttProvider? = null
+    private var providerModelKey: String? = null  // 当前 provider 对应的 SttModel.key,settings 切换时触发重建
     private val providerMutex = Mutex()
 
     /** 失败过的 recording id(内存记忆) */
@@ -89,18 +90,43 @@ class TranscriptionScheduler(
         }
     }
 
-    private suspend fun ensureProvider(): WhisperCppProvider? = providerMutex.withLock {
+    private suspend fun ensureProvider(): SttProvider? = providerMutex.withLock {
+        val desired = ApiKeyStore.getPrimarySttModel(appContext)
+        // Settings 改了 → release 旧,装新
+        if (provider != null && providerModelKey != desired.key) {
+            Logger.i(TAG, "主 STT 模型切换 $providerModelKey → ${desired.key},重建 provider")
+            provider?.release()
+            provider = null
+            providerModelKey = null
+        }
         provider?.let { return@withLock it }
-        val modelFile = ModelManager.ensureModel(appContext)
-        // nThreads 默认 2(Provider 默认值);异构 SoC 上比 4 快 11x
-        val p = WhisperCppProvider(modelFile.absolutePath)
+        val p: SttProvider = when (desired) {
+            ApiKeyStore.SttModel.WHISPER_BASE_Q5 -> {
+                val modelFile = ModelManager.ensureModel(appContext)
+                WhisperCppProvider(modelFile.absolutePath)
+            }
+            ApiKeyStore.SttModel.QWEN_06B_Q8 -> {
+                val modelFile = ModelManager.findLargeModel(appContext, desired.modelFileName)
+                if (modelFile == null) {
+                    Logger.e(
+                        TAG,
+                        "Qwen 模型未就位 — 请 adb push 到 " +
+                            "${appContext.getExternalFilesDir("models")?.absolutePath}/${desired.modelFileName}"
+                    )
+                    return@withLock null
+                }
+                QwenAsrProvider(modelFile.absolutePath)
+            }
+        }
         when (val r = p.initialize()) {
             is AacResult.Success -> {
                 provider = p
+                providerModelKey = desired.key
+                Logger.i(TAG, "Provider 就绪: ${p.name}")
                 p
             }
             is AacResult.Failure -> {
-                Logger.e(TAG, "Whisper 初始化失败: ${r.error.message}")
+                Logger.e(TAG, "${desired.label} 初始化失败: ${r.error.message}")
                 null
             }
         }
@@ -190,7 +216,15 @@ class TranscriptionScheduler(
                         continue
                     }
 
-                    // batch 内纯语音 concat,最多 20s
+                    // Qwen 自带 detect → AUTO 直接传 "auto",跳过 4 分支
+                    if (p !is WhisperCppProvider) {
+                        val subs = transcribeOrFail(p, batch, "auto", "${rec.id} batch[$batchIdx] (Qwen auto)")
+                            ?: return false
+                        appendSubs(allEntities, rec.id, batch, subs)
+                        continue
+                    }
+
+                    // Whisper AUTO:batch 内纯语音 concat,最多 20s,跑 detectLanguage
                     val batchSample = concatSpeechOnly(batch.speechSegs, maxSeconds = 20)
                     val det = if (batchSample.size >= 16_000) p.detectLanguage(batchSample) else null
 
@@ -275,7 +309,7 @@ class TranscriptionScheduler(
     }
 
     private suspend fun transcribeOrFail(
-        provider: WhisperCppProvider,
+        provider: SttProvider,
         batch: com.jetzhu.aac.audio.SegmentBatch,
         lang: String,
         tag: String,

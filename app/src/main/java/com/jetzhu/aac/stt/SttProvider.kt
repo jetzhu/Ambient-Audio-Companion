@@ -38,6 +38,17 @@ interface SttProvider {
     suspend fun initialize(): AacResult<Unit>
 
     /**
+     * 转写 16kHz mono float32 PCM(已归一化到 [-1, 1])。
+     * Step 6 之后这是真正的业务入口 — Opus 解码由 Kotlin 层做。
+     * @param samples 音频 PCM
+     * @param languageHint "auto" / "zh" / "en" / ... (具体实现可自由处理 null/空串)
+     */
+    suspend fun transcribePcm(
+        samples: FloatArray,
+        languageHint: String = "auto",
+    ): AacResult<List<SttSegment>>
+
+    /**
      * 对完整音频文件做转写(离线/批处理模式)。
      * @param audioFile 音频文件(Opus / WAV / FLAC)
      * @param languageHint 语言提示("zh", "en", "auto")

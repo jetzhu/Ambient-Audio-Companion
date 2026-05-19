@@ -29,6 +29,8 @@ object ApiKeyStore {
     private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
     private const val KEY_PAUSE_DURATION_MS = "pause_duration_ms"       // 每次暂停时长
     private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"             // VAD 句尾静音阈值
+    private const val KEY_PRIMARY_STT = "primary_stt_model"             // 主(实时)STT 模型
+    private const val KEY_OFFLINE_STT = "offline_stt_model"             // 高质量离线重转模型
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val label: String, val hint: String) {
@@ -76,6 +78,53 @@ object ApiKeyStore {
         companion object {
             fun fromKey(key: String?): TranscriptionLanguage =
                 entries.find { it.name == key } ?: CHINESE
+        }
+    }
+
+    /**
+     * STT 模型选项。
+     *
+     * - WHISPER_BASE_Q5: 57MB,Pixel 6a 实测 RTF ~0.5(threads=2),错字率 ~30%。**默认主模型**。
+     * - QWEN_06B_Q8: 1.35GB,Pixel 6a 实测 RTF 1.05(threads=2),错字率 ~0,质量碾压。
+     *   适合做"离线重转"或"高配手机的主模型"。
+     *
+     * @param modelFileName 在 [ModelManager] 期望的相对文件名(filesDir/models/<name>)
+     * @param requiresDownload 是否需要 OTA 下载(模型 > 100MB 走 adb push / 后续 OTA UI)
+     */
+    enum class SttModel(
+        val key: String,
+        val label: String,
+        val hint: String,
+        val modelFileName: String,
+        val requiresDownload: Boolean,
+    ) {
+        WHISPER_BASE_Q5(
+            "whisper_base_q5_1",
+            "Whisper base-q5_1(默认实时)",
+            "57MB,Pixel 6a RTF 0.5,中文 WER ~30%,英文 ~25%",
+            "ggml-base-q5_1.bin",
+            false,
+        ),
+        QWEN_06B_Q8(
+            "qwen3_asr_0.6b_q8_0",
+            "Qwen3-ASR-0.6B Q8_0(高质量)",
+            "1.35GB,Pixel 6a RTF 1.05,中英 WER 接近 0",
+            "qwen3-asr-0.6b-q8_0.gguf",
+            true,
+        );
+
+        companion object {
+            fun fromKey(key: String?): SttModel = entries.find { it.key == key } ?: WHISPER_BASE_Q5
+        }
+    }
+
+    /** 离线重转可选项,多了一个 NONE 表示不重转 */
+    enum class OfflineSttModel(val key: String, val label: String, val backingModel: SttModel?) {
+        NONE("none", "不做离线重转", null),
+        QWEN_06B("qwen3_asr_0.6b_q8_0", "Qwen3-ASR-0.6B Q8_0", SttModel.QWEN_06B_Q8);
+
+        companion object {
+            fun fromKey(key: String?): OfflineSttModel = entries.find { it.key == key } ?: NONE
         }
     }
 
@@ -208,6 +257,22 @@ object ApiKeyStore {
 
     fun setVadSilenceMs(context: Context, ms: Int) {
         getPrefs(context).edit().putInt(KEY_VAD_SILENCE_MS, ms).apply()
+    }
+
+    /** 主 STT 模型(实时转写用) */
+    fun getPrimarySttModel(context: Context): SttModel =
+        SttModel.fromKey(getPrefs(context).getString(KEY_PRIMARY_STT, null))
+
+    fun setPrimarySttModel(context: Context, model: SttModel) {
+        getPrefs(context).edit().putString(KEY_PRIMARY_STT, model.key).apply()
+    }
+
+    /** 离线重转模型(默认 NONE)*/
+    fun getOfflineSttModel(context: Context): OfflineSttModel =
+        OfflineSttModel.fromKey(getPrefs(context).getString(KEY_OFFLINE_STT, null))
+
+    fun setOfflineSttModel(context: Context, model: OfflineSttModel) {
+        getPrefs(context).edit().putString(KEY_OFFLINE_STT, model.key).apply()
     }
 
     fun clearAll(context: Context) {

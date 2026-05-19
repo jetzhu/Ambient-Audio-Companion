@@ -68,6 +68,9 @@ fun SettingsScreen() {
     var autoStart by remember { mutableStateOf(false) }
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.TEN_MIN) }
     var vadChoice by remember { mutableStateOf(ApiKeyStore.VadSensitivity.MEETING) }
+    var primarySttChoice by remember { mutableStateOf(ApiKeyStore.SttModel.WHISPER_BASE_Q5) }
+    var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
+    var qwenModelExists by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
@@ -88,6 +91,11 @@ fun SettingsScreen() {
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
         vadChoice = ApiKeyStore.VadSensitivity.fromMs(ApiKeyStore.getVadSilenceMs(context))
+        primarySttChoice = ApiKeyStore.getPrimarySttModel(context)
+        offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+        qwenModelExists = com.jetzhu.aac.stt.ModelManager.findLargeModel(
+            context, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
+        ) != null
     }
 
     Column(
@@ -170,6 +178,8 @@ fun SettingsScreen() {
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
                     ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
+                    ApiKeyStore.setPrimarySttModel(context, primarySttChoice)
+                    ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
                     testOk = null
                     testMessage = "已保存到 Keystore"
                 },
@@ -402,6 +412,65 @@ fun SettingsScreen() {
                 )
             }
             Switch(checked = autoStart, onCheckedChange = { autoStart = it })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("主 STT 模型(实时转写)", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "决定录完一段后立即转写用哪个模型。Whisper 快但错字多;Qwen 质量高但慢, " +
+                "Pixel 6a 上 90s 音频约 95s 推理。高配手机可尝试 Qwen 做主模型。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.SttModel.entries) {
+            val needsQwenMissing = opt == ApiKeyStore.SttModel.QWEN_06B_Q8 && !qwenModelExists
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = primarySttChoice == opt,
+                    onClick = { if (!needsQwenMissing) primarySttChoice = opt },
+                    enabled = !needsQwenMissing,
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (needsQwenMissing)
+                            "${opt.hint} — ⚠ 模型未就位,先 adb push 到 externalFilesDir/models/"
+                        else opt.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (needsQwenMissing) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("高质量离线重转(v0.2 backlog)", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "录音空闲时用更强模型把 Whisper 的转写重新跑一遍,显著提升质量。 " +
+                "需要主模型先出文,后台触发,不影响实时录音。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.OfflineSttModel.entries) {
+            val needsQwenMissing = opt == ApiKeyStore.OfflineSttModel.QWEN_06B && !qwenModelExists
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = offlineSttChoice == opt,
+                    onClick = { if (!needsQwenMissing) offlineSttChoice = opt },
+                    enabled = !needsQwenMissing,
+                )
+                Text(
+                    if (needsQwenMissing) "${opt.label} (⚠ 模型未就位)" else opt.label,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))
