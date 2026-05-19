@@ -83,6 +83,10 @@ class MainActivity : ComponentActivity() {
             "benchmark" -> SttTester.runModelBenchmark(applicationContext)
             "vad_poc" -> SttTester.runVadPoc(applicationContext)
             "opus_encode_test" -> SttTester.runOpusEncodeTest(applicationContext)
+            "export_wav" -> {
+                val ids = intent.getStringExtra("ids")?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                SttTester.runExportWav(applicationContext, idPrefixes = ids)
+            }
             else -> {
                 Logger.w(TAG, "未知 debug action: $action")
                 return false

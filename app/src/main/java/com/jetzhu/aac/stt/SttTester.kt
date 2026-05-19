@@ -412,6 +412,82 @@ object SttTester {
     }
 
     /**
+     * Qwen3-ASR spike — 把最近若干条 30-120s 录音解密 + OPUS 解码 + 写 16k mono PCM16 WAV 到
+     * `externalFilesDir/Downloads`,让 PC 端跑 Qwen 模型做质量对比。
+     *
+     * 装机后触发:
+     *   adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity \
+     *     --es aac_action export_wav
+     *
+     * 拉取:
+     *   adb pull /sdcard/Android/data/com.jetzhu.aac.debug/files/Downloads/ ./wav_out
+     */
+    fun runExportWav(context: Context, maxClips: Int = 30, idPrefixes: List<String>? = null) {
+        scope.launch {
+            try {
+                Logger.i(TAG, "===== 导出 WAV 开始 =====")
+                val db = AacDatabase.get(context)
+                val all = db.recordingDao().listAll()
+                Logger.i(TAG, "Room 共 ${all.size} 条录音 — 全部 dump:")
+                all.sortedByDescending { it.startTime }.forEach {
+                    Logger.i(TAG, "  ${it.id.take(8)}  start=${it.startTime}  dur=${it.durationMs}ms")
+                }
+                val recs = if (idPrefixes != null && idPrefixes.isNotEmpty()) {
+                    Logger.i(TAG, "按 ID 前缀过滤: ${idPrefixes.joinToString(",")}")
+                    all.filter { rec -> idPrefixes.any { rec.id.startsWith(it) } }
+                } else {
+                    all.filter { it.durationMs in 30_000..180_000 }
+                        .sortedByDescending { it.startTime }
+                        .take(maxClips)
+                }
+                if (recs.isEmpty()) {
+                    Logger.w(TAG, "没有可导出的录音 (5-180s)")
+                    return@launch
+                }
+                val outDir = File(
+                    context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS),
+                    "qwen_spike"
+                ).apply { mkdirs() }
+                // 清旧 WAV 防混淆
+                outDir.listFiles()?.forEach { if (it.name.endsWith(".wav")) it.delete() }
+                Logger.i(TAG, "输出目录: ${outDir.absolutePath}")
+
+                val store = EncryptedFileStore(context.applicationContext)
+                for (rec in recs) {
+                    val shortId = rec.id.take(8)
+                    Logger.i(TAG, "处理 $shortId (${rec.durationMs}ms)...")
+                    val tmpOgg = File(context.cacheDir, "exp_${shortId}.opus").also { it.delete() }
+                    val plain = when (val r = store.openInputStream(rec.filePath)) {
+                        is AacResult.Success -> r.value
+                        is AacResult.Failure -> {
+                            Logger.e(TAG, "$shortId 解密失败: ${r.error.message}")
+                            continue
+                        }
+                    }
+                    plain.use { input -> tmpOgg.outputStream().use { input.copyTo(it) } }
+                    val pcm = when (val r = OpusDecoder.decode(tmpOgg)) {
+                        is AacResult.Success -> r.value
+                        is AacResult.Failure -> {
+                            Logger.e(TAG, "$shortId 解码失败: ${r.error.message}")
+                            tmpOgg.delete()
+                            continue
+                        }
+                    }
+                    tmpOgg.delete()
+                    val durMs = pcm.size * 1000L / 16000
+                    val wav = File(outDir, "${shortId}_${durMs}ms.wav")
+                    writePcm16Wav(wav, pcm, 16000)
+                    Logger.i(TAG, "  → ${wav.name} (${wav.length()}B, ${durMs}ms)")
+                }
+                Logger.i(TAG, "===== 导出 WAV 结束 (${recs.size} 个) =====")
+                Logger.i(TAG, "拉取: adb pull ${outDir.absolutePath} ./wav_out")
+            } catch (e: Throwable) {
+                Logger.e(TAG, "导出 WAV 异常", e)
+            }
+        }
+    }
+
+    /**
      * Step 6 Task 28 验证 — OpusEncoder 闭环测试。
      * jfk.wav → PCM → OpusEncoder → .opus → OpusDecoder → PCM,比较前后是否一致。
      */
