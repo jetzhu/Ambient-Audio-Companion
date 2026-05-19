@@ -169,78 +169,79 @@ class TranscriptionScheduler(
 
                 // 语言判定策略:
                 // - explicit zh/en:所有 batch 共用,跳过 detect
-                // - AUTO:每 batch 独立 detect(语言切换跟随 batch 边界,减少跨语言丢失);
-                //   prob < 0.5 时 fallback 到 recording-level dominant(再 fallback "zh")
+                // - AUTO:每 batch 独立 detect,4 分支决策(见 resolveBatchLang)
                 val langConfig = ApiKeyStore.getTranscriptionLanguage(appContext)
                 val isAuto = langConfig == ApiKeyStore.TranscriptionLanguage.AUTO
 
-                // recording-level dominant 作 batch 兜底
-                val recordingDominantLang: String = if (isAuto) {
-                    val detectSample = concatSpeechOnly(speechSegs, maxSeconds = 30)
-                    val det = p.detectLanguage(detectSample)
-                    when {
-                        det == null -> "zh".also { Logger.w(TAG, "${rec.id} recording-detect 失败,fallback zh") }
-                        det.second < MIN_DETECT_PROB -> "zh".also {
-                            Logger.w(TAG, "${rec.id} recording-detect 低置信(${det.first} ${"%.2f".format(det.second)}),fallback zh")
-                        }
-                        else -> det.first.also {
-                            Logger.i(TAG, "${rec.id} recording-dominant = ${det.first} (prob=${"%.2f".format(det.second)})")
-                        }
-                    }
-                } else {
-                    langConfig.whisperHint ?: "zh"
-                }
+                val primaryLang = ApiKeyStore.getPrimaryLanguage(appContext)   // 默认 zh
+                val secondaryLang = ApiKeyStore.getSecondaryLanguage(appContext) // 默认 en
+                val low = ApiKeyStore.getDetectLowThreshold(appContext)
+                val high = ApiKeyStore.getDetectHighThreshold(appContext)
 
                 for ((batchIdx, batch) in batches.withIndex()) {
-                    // 每 batch 决定 lang
-                    val batchLang: String = if (!isAuto) {
-                        recordingDominantLang
-                    } else {
-                        // batch 内 VAD 段拼起来(纯语音),最多 20s 喂 detect
-                        val batchSample = concatSpeechOnly(batch.speechSegs, maxSeconds = 20)
-                        if (batchSample.size < 16_000) {
-                            // 太短(<1s),直接用 recording dominant
-                            Logger.d(TAG, "${rec.id} batch[$batchIdx] detect 输入 ${batchSample.size / 16}ms 太短,用 dominant=$recordingDominantLang")
-                            recordingDominantLang
-                        } else {
-                            val det = p.detectLanguage(batchSample)
-                            when {
-                                det == null -> {
-                                    Logger.w(TAG, "${rec.id} batch[$batchIdx] detect 失败,用 dominant=$recordingDominantLang")
-                                    recordingDominantLang
-                                }
-                                det.second < MIN_DETECT_PROB -> {
-                                    Logger.d(TAG, "${rec.id} batch[$batchIdx] detect 低置信(${det.first} ${"%.2f".format(det.second)}),用 dominant=$recordingDominantLang")
-                                    recordingDominantLang
-                                }
-                                else -> {
-                                    Logger.i(TAG, "${rec.id} batch[$batchIdx] detect = ${det.first} (prob=${"%.2f".format(det.second)})")
-                                    det.first
-                                }
-                            }
-                        }
+                    if (!isAuto) {
+                        // explicit:直接转
+                        val explicit = langConfig.whisperHint ?: primaryLang
+                        val subs = transcribeOrFail(p, batch, explicit, "${rec.id} batch[$batchIdx]")
+                            ?: return false
+                        appendSubs(allEntities, rec.id, batch, subs)
+                        continue
                     }
 
-                    val subs = when (val r = p.transcribePcm(batch.pcm, batchLang)) {
-                        is AacResult.Success -> r.value
-                        is AacResult.Failure -> {
-                            Logger.e(TAG, "${rec.id} batch[$batchIdx] transcribe 失败: ${r.error.message}")
-                            return false
-                        }
-                    }
-                    for (sub in subs) {
-                        allEntities.add(
-                            TranscriptSegmentEntity(
-                                recordingId = rec.id,
-                                text = sub.text.trim(),
-                                startMs = batch.startMs + sub.startMs,
-                                endMs = batch.startMs + sub.endMs,
-                                confidence = sub.confidence,
-                                language = sub.language,
-                                speakerId = sub.speakerId,
-                            )
+                    // batch 内纯语音 concat,最多 20s
+                    val batchSample = concatSpeechOnly(batch.speechSegs, maxSeconds = 20)
+                    val det = if (batchSample.size >= 16_000) p.detectLanguage(batchSample) else null
+
+                    // 4 分支决策
+                    val decision: BatchLangDecision = when {
+                        det == null -> BatchLangDecision.Single(primaryLang, "detect 失败 → primary")
+                        det.first == primaryLang -> BatchLangDecision.Single(
+                            primaryLang,
+                            "detect=$primaryLang prob=${"%.2f".format(det.second)} → primary"
+                        )
+                        det.first == secondaryLang && det.second > high -> BatchLangDecision.Single(
+                            secondaryLang,
+                            "detect=$secondaryLang prob=${"%.2f".format(det.second)} > $high → secondary"
+                        )
+                        det.first == secondaryLang && det.second > low -> BatchLangDecision.Double(
+                            "detect=$secondaryLang prob=${"%.2f".format(det.second)} ∈ ($low,$high] → 双跑"
+                        )
+                        det.first == secondaryLang -> BatchLangDecision.Single(
+                            primaryLang,
+                            "detect=$secondaryLang prob=${"%.2f".format(det.second)} ≤ $low → primary"
+                        )
+                        // 其他小语种(nn/cy/de 误检)
+                        else -> BatchLangDecision.Single(
+                            primaryLang,
+                            "detect=${det.first} 非主辅 → primary"
                         )
                     }
+                    Logger.i(TAG, "${rec.id} batch[$batchIdx] ${decision.reason}")
+
+                    val subs: List<com.jetzhu.aac.stt.SttSegment> = when (decision) {
+                        is BatchLangDecision.Single -> {
+                            transcribeOrFail(p, batch, decision.lang, "${rec.id} batch[$batchIdx]")
+                                ?: return false
+                        }
+                        is BatchLangDecision.Double -> {
+                            val primaryRes = transcribeOrFail(p, batch, primaryLang, "${rec.id} batch[$batchIdx] primary")
+                                ?: return false
+                            val secondaryRes = transcribeOrFail(p, batch, secondaryLang, "${rec.id} batch[$batchIdx] secondary")
+                                ?: return false
+                            val primaryText = primaryRes.joinToString(" ") { it.text }
+                            val secondaryText = secondaryRes.joinToString(" ") { it.text }
+                            val primaryRatio = chineseCharRatio(primaryText)
+                            val secondaryRatio = chineseCharRatio(secondaryText)
+                            val choosePrimary = primaryRatio >= secondaryRatio
+                            Logger.i(
+                                TAG,
+                                "${rec.id} batch[$batchIdx] 双跑 char-ratio: $primaryLang=${"%.2f".format(primaryRatio)} " +
+                                    "$secondaryLang=${"%.2f".format(secondaryRatio)} → ${if (choosePrimary) primaryLang else secondaryLang}"
+                            )
+                            if (choosePrimary) primaryRes else secondaryRes
+                        }
+                    }
+                    appendSubs(allEntities, rec.id, batch, subs)
                 }
             } finally {
                 segmenter.close()
@@ -258,6 +259,64 @@ class TranscriptionScheduler(
         } finally {
             tmpOgg.delete()
         }
+    }
+
+    private sealed class BatchLangDecision(val reason: String) {
+        class Single(val lang: String, reason: String) : BatchLangDecision(reason)
+        class Double(reason: String) : BatchLangDecision(reason)
+    }
+
+    private suspend fun transcribeOrFail(
+        provider: WhisperCppProvider,
+        batch: com.jetzhu.aac.audio.SegmentBatch,
+        lang: String,
+        tag: String,
+    ): List<com.jetzhu.aac.stt.SttSegment>? =
+        when (val r = provider.transcribePcm(batch.pcm, lang)) {
+            is AacResult.Success -> r.value
+            is AacResult.Failure -> {
+                Logger.e(TAG, "$tag transcribe 失败: ${r.error.message}")
+                null
+            }
+        }
+
+    private fun appendSubs(
+        out: MutableList<TranscriptSegmentEntity>,
+        recordingId: String,
+        batch: com.jetzhu.aac.audio.SegmentBatch,
+        subs: List<com.jetzhu.aac.stt.SttSegment>,
+    ) {
+        for (sub in subs) {
+            out.add(
+                TranscriptSegmentEntity(
+                    recordingId = recordingId,
+                    text = sub.text.trim(),
+                    startMs = batch.startMs + sub.startMs,
+                    endMs = batch.startMs + sub.endMs,
+                    confidence = sub.confidence,
+                    language = sub.language,
+                    speakerId = sub.speakerId,
+                )
+            )
+        }
+    }
+
+    /**
+     * 文本中"汉字字符占比",用于双跑结果比较。
+     * 排除空白、标点、数字、拉丁字母。
+     */
+    private fun chineseCharRatio(text: String): Float {
+        if (text.isEmpty()) return 0f
+        var hanCount = 0
+        var latinCount = 0
+        for (c in text) {
+            when {
+                c in '一'..'鿿' || c in '㐀'..'䶿' -> hanCount++
+                c in 'a'..'z' || c in 'A'..'Z' -> latinCount++
+            }
+        }
+        val total = hanCount + latinCount
+        return if (total > 0) hanCount.toFloat() / total else 0f
     }
 
     /**

@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +58,12 @@ fun SettingsScreen() {
     var model by remember { mutableStateOf(ClaudeProvider.DEFAULT_MODEL) }
     var sliceChoice by remember { mutableStateOf(ApiKeyStore.SliceDuration.MEDIUM) }
     var langChoice by remember { mutableStateOf(ApiKeyStore.TranscriptionLanguage.CHINESE) }
+    var primaryLang by remember { mutableStateOf(ApiKeyStore.DEFAULT_PRIMARY_LANG) }
+    var secondaryLang by remember { mutableStateOf(ApiKeyStore.DEFAULT_SECONDARY_LANG) }
+    var detectLow by remember { mutableStateOf(ApiKeyStore.DEFAULT_DETECT_LOW) }
+    var detectHigh by remember { mutableStateOf(ApiKeyStore.DEFAULT_DETECT_HIGH) }
+    var primaryDropdownOpen by remember { mutableStateOf(false) }
+    var secondaryDropdownOpen by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
@@ -70,6 +77,10 @@ fun SettingsScreen() {
         model = ApiKeyStore.getModel(context)
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
         langChoice = ApiKeyStore.getTranscriptionLanguage(context)
+        primaryLang = ApiKeyStore.getPrimaryLanguage(context)
+        secondaryLang = ApiKeyStore.getSecondaryLanguage(context)
+        detectLow = ApiKeyStore.getDetectLowThreshold(context)
+        detectHigh = ApiKeyStore.getDetectHighThreshold(context)
     }
 
     Column(
@@ -145,6 +156,10 @@ fun SettingsScreen() {
                     ApiKeyStore.setModel(context, model)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     ApiKeyStore.setTranscriptionLanguage(context, langChoice)
+                    ApiKeyStore.setPrimaryLanguage(context, primaryLang)
+                    ApiKeyStore.setSecondaryLanguage(context, secondaryLang)
+                    ApiKeyStore.setDetectLowThreshold(context, detectLow)
+                    ApiKeyStore.setDetectHighThreshold(context, detectHigh)
                     testOk = null
                     testMessage = "已保存到 Keystore"
                 },
@@ -229,6 +244,100 @@ fun SettingsScreen() {
                         opt.hint,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // AUTO 高级配置(仅 langChoice == AUTO 时显示)
+        if (langChoice == ApiKeyStore.TranscriptionLanguage.AUTO) {
+            Spacer(Modifier.height(8.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "AUTO 高级",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "detect 出首要语言直接用;辅助语言按 prob 决策:" +
+                            "≤下阈值用首要 / 上阈值以上用辅助 / 中间双跑选汉字占比高那次。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    // 主要语言下拉
+                    Text("首要语言", style = MaterialTheme.typography.labelMedium)
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { primaryDropdownOpen = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(primaryLang, modifier = Modifier.weight(1f))
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = "展开")
+                        }
+                        DropdownMenu(
+                            expanded = primaryDropdownOpen,
+                            onDismissRequest = { primaryDropdownOpen = false },
+                        ) {
+                            for (code in ApiKeyStore.AUTO_LANG_CHOICES) {
+                                DropdownMenuItem(
+                                    text = { Text(code) },
+                                    onClick = {
+                                        primaryLang = code
+                                        primaryDropdownOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text("辅助语言", style = MaterialTheme.typography.labelMedium)
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { secondaryDropdownOpen = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(secondaryLang, modifier = Modifier.weight(1f))
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = "展开")
+                        }
+                        DropdownMenu(
+                            expanded = secondaryDropdownOpen,
+                            onDismissRequest = { secondaryDropdownOpen = false },
+                        ) {
+                            for (code in ApiKeyStore.AUTO_LANG_CHOICES) {
+                                DropdownMenuItem(
+                                    text = { Text(code) },
+                                    onClick = {
+                                        secondaryLang = code
+                                        secondaryDropdownOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "双跑下阈值: ${"%.2f".format(detectLow)}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Slider(
+                        value = detectLow,
+                        onValueChange = { detectLow = it.coerceIn(0.4f, detectHigh - 0.01f) },
+                        valueRange = 0.4f..0.8f,
+                    )
+
+                    Text(
+                        "双跑上阈值: ${"%.2f".format(detectHigh)}",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Slider(
+                        value = detectHigh,
+                        onValueChange = { detectHigh = it.coerceIn(detectLow + 0.01f, 0.95f) },
+                        valueRange = 0.6f..0.95f,
                     )
                 }
             }

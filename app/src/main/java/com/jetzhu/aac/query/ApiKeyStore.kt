@@ -21,6 +21,18 @@ object ApiKeyStore {
     private const val KEY_MODEL = "selected_model"
     private const val KEY_SLICE_DURATION_MS = "slice_duration_ms"
     private const val KEY_TRANSCRIPTION_LANG = "transcription_language"
+    private const val KEY_PRIMARY_LANG = "auto_primary_lang"     // AUTO 模式:首要语言
+    private const val KEY_SECONDARY_LANG = "auto_secondary_lang" // AUTO 模式:辅助语言
+    private const val KEY_DETECT_LOW = "auto_detect_low"         // 双跑下阈值
+    private const val KEY_DETECT_HIGH = "auto_detect_high"       // 双跑上阈值
+
+    const val DEFAULT_PRIMARY_LANG = "zh"
+    const val DEFAULT_SECONDARY_LANG = "en"
+    const val DEFAULT_DETECT_LOW = 0.65f
+    const val DEFAULT_DETECT_HIGH = 0.80f
+
+    /** AUTO 模式可选的语言列表(下拉) */
+    val AUTO_LANG_CHOICES = listOf("zh", "en")
 
     /**
      * Whisper 转写时传给 native 的 language hint。
@@ -106,6 +118,38 @@ object ApiKeyStore {
 
     fun setTranscriptionLanguage(context: Context, lang: TranscriptionLanguage) {
         getPrefs(context).edit().putString(KEY_TRANSCRIPTION_LANG, lang.name).apply()
+    }
+
+    /** AUTO 模式:首要语言(detect 出此语言时直接用,不管 prob)*/
+    fun getPrimaryLanguage(context: Context): String =
+        getPrefs(context).getString(KEY_PRIMARY_LANG, DEFAULT_PRIMARY_LANG) ?: DEFAULT_PRIMARY_LANG
+
+    fun setPrimaryLanguage(context: Context, code: String) {
+        getPrefs(context).edit().putString(KEY_PRIMARY_LANG, code).apply()
+    }
+
+    /** AUTO 模式:辅助语言(detect 出此语言时按 prob 决策)*/
+    fun getSecondaryLanguage(context: Context): String =
+        getPrefs(context).getString(KEY_SECONDARY_LANG, DEFAULT_SECONDARY_LANG) ?: DEFAULT_SECONDARY_LANG
+
+    fun setSecondaryLanguage(context: Context, code: String) {
+        getPrefs(context).edit().putString(KEY_SECONDARY_LANG, code).apply()
+    }
+
+    /** detect 辅助语言时,prob ≤ low 直接 fallback 首要(灰色区下界)*/
+    fun getDetectLowThreshold(context: Context): Float =
+        getPrefs(context).getFloat(KEY_DETECT_LOW, DEFAULT_DETECT_LOW)
+
+    fun setDetectLowThreshold(context: Context, t: Float) {
+        getPrefs(context).edit().putFloat(KEY_DETECT_LOW, t).apply()
+    }
+
+    /** detect 辅助语言时,prob > high 直接用辅助(灰色区上界)。low<prob≤high 双跑。 */
+    fun getDetectHighThreshold(context: Context): Float =
+        getPrefs(context).getFloat(KEY_DETECT_HIGH, DEFAULT_DETECT_HIGH)
+
+    fun setDetectHighThreshold(context: Context, t: Float) {
+        getPrefs(context).edit().putFloat(KEY_DETECT_HIGH, t).apply()
     }
 
     fun clearAll(context: Context) {
