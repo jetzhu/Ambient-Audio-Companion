@@ -28,7 +28,8 @@ object ApiKeyStore {
 
     const val DEFAULT_PRIMARY_LANG = "zh"
     const val DEFAULT_SECONDARY_LANG = "en"
-    const val DEFAULT_DETECT_LOW = 0.65f
+    // 真英文段 detect prob 常在 0.55-0.65,low=0.5 让灰色区扩大到 0.5-0.8 都走双跑
+    const val DEFAULT_DETECT_LOW = 0.50f
     const val DEFAULT_DETECT_HIGH = 0.80f
 
     /** AUTO 模式可选的语言列表(下拉) */

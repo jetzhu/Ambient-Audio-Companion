@@ -232,10 +232,16 @@ class TranscriptionScheduler(
                             val secondaryText = secondaryRes.joinToString(" ") { it.text }
                             val primaryRatio = chineseCharRatio(primaryText)
                             val secondaryRatio = chineseCharRatio(secondaryText)
-                            val choosePrimary = primaryRatio >= secondaryRatio
+                            // 决策规则:
+                            // - primary 输出有 ≥5% 汉字 → 选 primary(中文段或中英混合段,zh prior 把 zh 内容
+                            //   解码出来,英文嵌入 token 也保留)
+                            // - 否则 → 选 secondary(纯英文段,primary 输出 ~0 汉字,这时应该让
+                            //   secondary 的英文 prior 输出)
+                            // 不再用 primary >= secondary 简单比较,避免 0 >= 0 时错误偏向 primary。
+                            val choosePrimary = primaryRatio >= HAN_RATIO_PRIMARY_KEEP
                             Logger.i(
                                 TAG,
-                                "${rec.id} batch[$batchIdx] 双跑 char-ratio: $primaryLang=${"%.2f".format(primaryRatio)} " +
+                                "${rec.id} batch[$batchIdx] 双跑 hanRatio: $primaryLang=${"%.2f".format(primaryRatio)} " +
                                     "$secondaryLang=${"%.2f".format(secondaryRatio)} → ${if (choosePrimary) primaryLang else secondaryLang}"
                             )
                             if (choosePrimary) primaryRes else secondaryRes
@@ -342,7 +348,10 @@ class TranscriptionScheduler(
 
     companion object {
         private const val TAG = "TranscriptionScheduler"
-        /** detect_language 置信度阈值,低于则 fallback zh */
+        /** detect_language 置信度阈值,低于则 fallback zh(用于 recording-level detect) */
         private const val MIN_DETECT_PROB = 0.5f
+
+        /** 双跑后判定阈值:primary 输出汉字占比 ≥ 此值 → 选 primary;否则选 secondary */
+        private const val HAN_RATIO_PRIMARY_KEEP = 0.05f
     }
 }
