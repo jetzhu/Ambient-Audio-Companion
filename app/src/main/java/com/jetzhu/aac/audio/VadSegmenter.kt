@@ -31,9 +31,18 @@ import com.konovalov.vad.webrtc.config.SampleRate
  */
 class VadSegmenter(
     private val mode: Mode = Mode.NORMAL,
-    private val silenceDurationMs: Int = 800,
+    /**
+     * 句尾静音持续阈值。会议默认 500ms(中等连续度);朗读场景调小到 300ms;
+     * 自然对话用 800ms。Whisper 喜欢自然句子边界,过松会得到 20+s 长段触发
+     * repetition hallucination。
+     */
+    private val silenceDurationMs: Int = 500,
     private val speechDurationMs: Int = 200,
-    private val maxSegmentMs: Long = 28_000L,
+    /**
+     * 单段最长上限。15s 是 Whisper sweet spot — 比 28s 稳得多,避免 decoder 进入
+     * repetition 循环。
+     */
+    private val maxSegmentMs: Long = 15_000L,
 ) : AutoCloseable {
 
     private val vad: VadWebRTC = Vad.builder()

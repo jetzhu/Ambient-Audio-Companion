@@ -67,6 +67,7 @@ fun SettingsScreen() {
     var secondaryDropdownOpen by remember { mutableStateOf(false) }
     var autoStart by remember { mutableStateOf(false) }
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.TEN_MIN) }
+    var vadChoice by remember { mutableStateOf(ApiKeyStore.VadSensitivity.MEETING) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
@@ -86,6 +87,7 @@ fun SettingsScreen() {
         detectHigh = ApiKeyStore.getDetectHighThreshold(context)
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
+        vadChoice = ApiKeyStore.VadSensitivity.fromMs(ApiKeyStore.getVadSilenceMs(context))
     }
 
     Column(
@@ -167,6 +169,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setDetectHighThreshold(context, detectHigh)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
+                    ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
                     testOk = null
                     testMessage = "已保存到 Keystore"
                 },
@@ -399,6 +402,30 @@ fun SettingsScreen() {
                 )
             }
             Switch(checked = autoStart, onCheckedChange = { autoStart = it })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("VAD 灵敏度(语音切句)", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "VAD 等多久静音才认为一句话结束。朗读连贯停顿短;对话停顿长。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.VadSensitivity.entries) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = vadChoice == opt,
+                    onClick = { vadChoice = opt },
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(opt.hint, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
 
         Spacer(Modifier.height(12.dp))

@@ -28,6 +28,17 @@ object ApiKeyStore {
     private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
     private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
     private const val KEY_PAUSE_DURATION_MS = "pause_duration_ms"       // 每次暂停时长
+    private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"             // VAD 句尾静音阈值
+
+    /** VAD 句尾静音三档预设 */
+    enum class VadSensitivity(val silenceMs: Int, val label: String, val hint: String) {
+        READING(300, "朗读 / 念稿", "连贯朗读,句间停顿短(300ms)"),
+        MEETING(500, "会议 / 汇报", "默认 — 大多数场景(500ms)"),
+        CONVERSATION(800, "日常对话", "自然交流,句间停顿长(800ms)");
+        companion object {
+            fun fromMs(ms: Int): VadSensitivity = entries.find { it.silenceMs == ms } ?: MEETING
+        }
+    }
 
     /** 每次"暂停"动作的时长选项 */
     enum class PauseDuration(val ms: Long, val label: String) {
@@ -189,6 +200,14 @@ object ApiKeyStore {
 
     fun setPauseDurationMs(context: Context, ms: Long) {
         getPrefs(context).edit().putLong(KEY_PAUSE_DURATION_MS, ms).apply()
+    }
+
+    /** VAD 句尾静音阈值(ms),Scheduler 解码后切句用 */
+    fun getVadSilenceMs(context: Context): Int =
+        getPrefs(context).getInt(KEY_VAD_SILENCE_MS, VadSensitivity.MEETING.silenceMs)
+
+    fun setVadSilenceMs(context: Context, ms: Int) {
+        getPrefs(context).edit().putInt(KEY_VAD_SILENCE_MS, ms).apply()
     }
 
     fun clearAll(context: Context) {

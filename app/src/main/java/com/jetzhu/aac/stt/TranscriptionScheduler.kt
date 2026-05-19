@@ -146,7 +146,9 @@ class TranscriptionScheduler(
             val p = ensureProvider() ?: return false
 
             // 4. VAD 切句 + Batcher 累积 → 多 batch 串行 transcribe
-            val segmenter = VadSegmenter()
+            // 每片开头读最新 VAD 灵敏度
+            val vadSilenceMs = ApiKeyStore.getVadSilenceMs(appContext)
+            val segmenter = VadSegmenter(silenceDurationMs = vadSilenceMs)
             val batcher = SegmentBatcher()
             val allEntities = mutableListOf<TranscriptSegmentEntity>()
             try {
