@@ -77,6 +77,13 @@ A: Whisper 端侧模型限制,字错率 5-15% 正常。语义对就行。
 高级用户可启用 Qwen 离线重转(质量提升 ~30 倍但需要额外下载 1.35GB 模型),
 找 jet 拿模型 + 教程。
 
+**Q: 我用的是新款旗舰手机,会不会自动用 Qwen?**
+A: v0.2 起 App 启动会根据 SOC 自动推荐:
+- Pixel 8+ / Snapdragon 8 Gen 2+ / Dimensity 9300+ → 默认 Qwen 主
+- Pixel 6a / 中低端 → 默认 Whisper 主
+推 Qwen 模型到设备后,**设置 → 跑 Benchmark** 按钮会实测 11s JFK 的 RTF,
+精准告诉你这台机器该用哪个。手动选择优先级高于自动推荐。
+
 **Q: 通知栏一直占着,我能滑掉吗?**
 A: 不能,这是 Android 强制的前台 service 通知。滑掉 = 录音停止。
 

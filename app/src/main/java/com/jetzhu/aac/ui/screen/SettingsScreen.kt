@@ -422,6 +422,67 @@ fun SettingsScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        // --- 自动检测推荐 ---
+        var benchmarkResult by remember { mutableStateOf<String?>(null) }
+        var benchmarking by remember { mutableStateOf(false) }
+        val deviceRec = remember { com.jetzhu.aac.stt.DeviceCapability.recommendBySoc() }
+        val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "SOC 推荐: ${deviceRec.model.label.substringBefore('(')} — ${deviceRec.reason}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                benchmarkResult?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            primarySttChoice = deviceRec.model
+                            benchmarkResult = "已应用 SOC 推荐: ${deviceRec.model.label.substringBefore('(')}"
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("应用 SOC 推荐") }
+                    OutlinedButton(
+                        enabled = !benchmarking && qwenModelExists,
+                        onClick = {
+                            benchmarking = true
+                            benchmarkResult = "正在跑 JFK 11s benchmark..."
+                            scope.launch {
+                                val r = com.jetzhu.aac.stt.QwenBenchmark.run(context)
+                                benchmarking = false
+                                benchmarkResult = r.describe()
+                                // 自动应用 verdict 对应模型
+                                primarySttChoice = r.verdict.recommendedModel
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (benchmarking) "Benchmark 中..." else "跑 Benchmark")
+                    }
+                }
+                if (!qwenModelExists) {
+                    Text(
+                        "(Qwen 模型未就位 — benchmark 按钮禁用)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+
         for (opt in ApiKeyStore.SttModel.entries) {
             val needsQwenMissing = opt == ApiKeyStore.SttModel.QWEN_06B_Q8 && !qwenModelExists
             Row(

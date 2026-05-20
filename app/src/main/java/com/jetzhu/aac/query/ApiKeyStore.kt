@@ -263,6 +263,10 @@ object ApiKeyStore {
     fun getPrimarySttModel(context: Context): SttModel =
         SttModel.fromKey(getPrefs(context).getString(KEY_PRIMARY_STT, null))
 
+    /** 是否用户/系统已显式设过主模型 — 首启动据 SOC 自动推荐前查这个,免覆盖用户选择 */
+    fun isPrimarySttModelSet(context: Context): Boolean =
+        getPrefs(context).contains(KEY_PRIMARY_STT)
+
     fun setPrimarySttModel(context: Context, model: SttModel) {
         getPrefs(context).edit().putString(KEY_PRIMARY_STT, model.key).apply()
     }

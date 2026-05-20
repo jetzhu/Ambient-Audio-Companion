@@ -89,6 +89,25 @@ class MainActivity : ComponentActivity() {
                 // Qwen 测试要跑 1-2 分钟,不能 finish 否则进程被冻结。让 Activity UI 顶着进程。
                 return true
             }
+            "test_device_cap" -> {
+                val rec = com.jetzhu.aac.stt.DeviceCapability.recommendBySoc()
+                val summary = com.jetzhu.aac.stt.DeviceCapability.deviceSummary()
+                Logger.i(TAG, "设备摘要: $summary")
+                Logger.i(TAG, "SOC 推荐: ${rec.model.label} | 原因: ${rec.reason}")
+            }
+            "test_benchmark" -> {
+                // FGS 顶进程防 cgroup-freeze。Settings UI 路径不需要(Activity 前台),
+                // debug action 必须显式启 Service 才不被冻
+                RecordingController.start(applicationContext)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    Logger.i(TAG, "开始 Qwen benchmark...")
+                    val r = com.jetzhu.aac.stt.QwenBenchmark.run(applicationContext)
+                    Logger.i(TAG, "Benchmark 结果: ${r.describe()}")
+                    RecordingController.stop(applicationContext)
+                }
+                return true
+            }
             "qwen_reprocess" -> {
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
