@@ -21,7 +21,7 @@ class AacApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        Logger.i(TAG, "AAC Application 启动 - v0.2.0-dev")
+        Logger.i(TAG, "AAC Application 启动 - v0.1.0")
         // Step 3.2 验证 native 链路:仅 debug build 调一次
         if (BuildConfig.DEBUG) {
             try {

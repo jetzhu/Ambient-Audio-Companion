@@ -16,7 +16,7 @@ android {
         minSdk = 29              // Android 10
         targetSdk = 34           // Android 14
         versionCode = 1
-        versionName = "0.2.0-dev"
+        versionName = "0.1.0"
 
         ndk {
             // 玩具版只支持 arm64-v8a:覆盖所有测试设备(Pixel 6a / Nova 9 / S21 / S26),
