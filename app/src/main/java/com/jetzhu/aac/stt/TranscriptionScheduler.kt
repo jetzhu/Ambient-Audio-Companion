@@ -143,6 +143,10 @@ class TranscriptionScheduler(
 
     private suspend fun transcribeOne(rec: RecordingEntity): Boolean {
         Logger.i(TAG, "处理 Recording: ${rec.id} (${rec.durationMs}ms)")
+        // ML 推理线程必须 pin 到大核(X1/A76),否则 Tensor G1 上调到 A55 RTF 慢 8x
+        android.os.Process.setThreadPriority(
+            android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
+        )
 
         // 1. 解密到临时明文 .opus
         val tmpOgg = File(appContext.cacheDir, "scheduler_${rec.id}.opus")
