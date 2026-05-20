@@ -140,7 +140,7 @@ fun HomeScreen() {
             }
             item {
                 Text(
-                    text = "v0.1.0-dev · 玩具版 · Step 3",
+                    text = "v0.2.0-dev · 玩具版 · Qwen 重转 + 来电监听",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -1,9 +1,21 @@
-# 朋友测试套件(Step 5 填充)
+# AAC 朋友测试套件
 
-本目录将放置:
-- `consent-form.md` — 朋友测试用户同意书模板
-- `risk-disclosure.md` — 风险披露清单
-- `feedback-template.md` — 反馈收集模板
-- `installation-guide.md` — Sideload 指南
+发给 5-10 个朋友 sideload 用的文档包。**v0.2(2026-05-20 后)**。
 
-当前为占位。Step 5 时正式产出。
+## 给朋友看的(按顺序读)
+
+1. **[consent-form.md](consent-form.md)** — 用户同意书。**先读这个**,理解 App 会/不会做什么
+2. **[installation-guide.md](installation-guide.md)** — 一步步装机,5-10 分钟
+3. **[feedback-template.md](feedback-template.md)** — 用一阵子后填这个发回 jet
+
+## 给 jet 自己看的(内部参考)
+
+- **[risk-disclosure.md](risk-disclosure.md)** — 风险/限制清单,比同意书更技术
+
+## v0.2 新功能(v0.1 之后加的)
+
+- **来电监听**:通话开始自动暂停录音,挂断自动恢复(隐私 + 防录对方)
+- **暂停/恢复**:主屏点 ⏸ 按钮可暂停 N 分钟(默认 10),点 −N 可缩短
+- **Qwen 离线重转(可选高级)**:Whisper 转出文字后,高质量模型 Qwen3-ASR
+  可在设备 idle 时重转提升质量。需要 adb push 1.35GB 模型,不是默认。
+  低配手机 / 普通用户不用开。
