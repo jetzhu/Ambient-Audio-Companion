@@ -16,6 +16,10 @@
     <!-- 网络（Step 4 Claude API 调用）-->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- 来电监听:通话时自动暂停录音(隐私+防录对方)。
+         READ_PHONE_STATE 是 runtime permission,需要用户授权才能拿到 OFFHOOK/RINGING。 -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+
     <!-- 启动时自启（可选,玩具版先不用）-->
     <!-- <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /> -->
 

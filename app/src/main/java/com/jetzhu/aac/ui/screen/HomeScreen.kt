@@ -78,6 +78,8 @@ fun HomeScreen() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
+            // 来电监听 — 没授不影响录音,但缺了就没法在通话时自动暂停
+            add(Manifest.permission.READ_PHONE_STATE)
         }.toTypedArray()
     }
 
@@ -87,9 +89,10 @@ fun HomeScreen() {
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        val allGranted = result.values.all { it }
-        permDenied = !allGranted
-        if (allGranted && pendingStart) {
+        // RECORD_AUDIO 是硬必需,其它(POST_NOTIFICATIONS / READ_PHONE_STATE)缺了仅功能降级
+        val criticalGranted = result[Manifest.permission.RECORD_AUDIO] == true
+        permDenied = !criticalGranted
+        if (criticalGranted && pendingStart) {
             pendingStart = false
             RecordingController.start(context.applicationContext)
         }

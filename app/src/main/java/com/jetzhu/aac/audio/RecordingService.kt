@@ -82,12 +82,17 @@ class RecordingService : Service() {
     private var resumeJob: Job? = null
     @Volatile private var pausedResumeAtMs: Long = 0L
 
+    private val callListener by lazy { CallStateListener(applicationContext) }
+
     override fun onCreate() {
         super.onCreate()
         store = EncryptedFileStore(applicationContext)
         dao = AacDatabase.get(applicationContext).recordingDao()
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
+        // 来电监听:通话开始 → 自动 PAUSE,通话结束 → 自动 RESUME
+        // 没有 READ_PHONE_STATE 权限就跳过(用户没授不影响录音功能)
+        callListener.start()
         Logger.i(TAG, "RecordingService onCreate")
     }
 
@@ -592,6 +597,7 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         Logger.i(TAG, "RecordingService onDestroy")
+        try { callListener.stop() } catch (_: Throwable) {}
         try { audioEngine.stop() } catch (_: Throwable) {}
         try { vad.close() } catch (_: Throwable) {}
         currentEncoder?.let {
