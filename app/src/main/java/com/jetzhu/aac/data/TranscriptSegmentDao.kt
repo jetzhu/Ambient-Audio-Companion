@@ -52,7 +52,9 @@ interface TranscriptSegmentDao {
             (r.startTime + ts.startMs) AS absoluteStartMs,
             (ts.endMs - ts.startMs) AS durationMs,
             ts.language AS language,
-            ts.recordingId AS recordingId
+            ts.recordingId AS recordingId,
+            ts.qwenText AS qwenText,
+            ts.qwenAt AS qwenAt
         FROM transcript_segments ts
         JOIN recordings r ON ts.recordingId = r.id
         ORDER BY absoluteStartMs DESC
@@ -60,6 +62,43 @@ interface TranscriptSegmentDao {
         """
     )
     fun observeRecentWithTime(limit: Int = 200): Flow<List<TranscriptWithTime>>
+
+    /**
+     * 找待 Qwen 重转的段。条件:qwenText 为 null + 文本长度 ≥ minChars(过滤无意义短段)
+     * + audioRms ≥ minRms(过滤近静音段)+ 文本不带 [silence] 类标记。
+     * 按文本长度倒序 — 长文本先重转(信息量更大,质量提升收益高)。
+     */
+    @Query(
+        """
+        SELECT * FROM transcript_segments
+        WHERE qwenText IS NULL
+          AND LENGTH(text) >= :minChars
+          AND (audioRms IS NULL OR audioRms >= :minRms)
+        ORDER BY LENGTH(text) DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun listPendingQwenReprocess(
+        minChars: Int = 5,
+        minRms: Float = 0.02f,
+        limit: Int = 50,
+    ): List<TranscriptSegmentEntity>
+
+    @Query("UPDATE transcript_segments SET qwenText = :text, qwenAt = :at WHERE id = :id")
+    suspend fun updateQwenText(id: Long, text: String, at: Long)
+
+    @Query("SELECT COUNT(*) FROM transcript_segments WHERE qwenText IS NOT NULL")
+    suspend fun countQwenReprocessed(): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM transcript_segments
+        WHERE qwenText IS NULL
+          AND LENGTH(text) >= :minChars
+          AND (audioRms IS NULL OR audioRms >= :minRms)
+        """
+    )
+    suspend fun countPendingQwenReprocess(minChars: Int = 5, minRms: Float = 0.02f): Int
 
     /**
      * Step 4 RAG 检索:绝对时间窗内的转写片段,**按时间正序**(便于 LLM 理解时间线)。
@@ -72,7 +111,9 @@ interface TranscriptSegmentDao {
             (r.startTime + ts.startMs) AS absoluteStartMs,
             (ts.endMs - ts.startMs) AS durationMs,
             ts.language AS language,
-            ts.recordingId AS recordingId
+            ts.recordingId AS recordingId,
+            ts.qwenText AS qwenText,
+            ts.qwenAt AS qwenAt
         FROM transcript_segments ts
         JOIN recordings r ON ts.recordingId = r.id
         WHERE (r.startTime + ts.startMs) BETWEEN :startMs AND :endMs

@@ -332,6 +332,9 @@ class TranscriptionScheduler(
         batch: com.jetzhu.aac.audio.SegmentBatch,
         subs: List<com.jetzhu.aac.stt.SttSegment>,
     ) {
+        // 算 batch 内纯语音段(去 silence 填充)的 RMS,作为 audio quality 指标。
+        // < 0.02 视作背景噪声,后续 Qwen 离线重转跳过省 CPU。
+        val batchRms = batchSpeechRms(batch)
         for (sub in subs) {
             val trimmed = sub.text.trim()
             // language 字段不沿用 Whisper batch-level lang,而是按 sub-segment 文本汉字占比
@@ -348,9 +351,23 @@ class TranscriptionScheduler(
                     confidence = sub.confidence,
                     language = resolvedLang,
                     speakerId = sub.speakerId,
+                    audioRms = batchRms,
                 )
             )
         }
+    }
+
+    /** 算 batch.speechSegs 拼成的纯语音 PCM 的 RMS。 */
+    private fun batchSpeechRms(batch: com.jetzhu.aac.audio.SegmentBatch): Float {
+        var sumSq = 0.0
+        var n = 0
+        for (seg in batch.speechSegs) {
+            for (v in seg.pcm) {
+                sumSq += v * v
+                n++
+            }
+        }
+        return if (n > 0) kotlin.math.sqrt(sumSq / n).toFloat() else 0f
     }
 
     /**

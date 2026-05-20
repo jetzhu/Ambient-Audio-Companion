@@ -51,4 +51,19 @@ data class TranscriptSegmentEntity(
 
     /** 说话人 ID;v0.1 暂不支持(Step 5+ 才考虑) */
     val speakerId: String? = null,
+
+    /**
+     * 段内音频 RMS(0-1)。<0.02 视作环境噪声/silence,离线重转跳过省 CPU。
+     * Scheduler 算 batch 时同步算,写库。null = 旧数据没算过。
+     */
+    val audioRms: Float? = null,
+
+    /**
+     * Qwen 离线重转结果。null = 未重转。
+     * UI 优先显示这个(若存在),回退到 [text](Whisper 原始输出)。
+     */
+    val qwenText: String? = null,
+
+    /** Qwen 重转完成时间(epoch ms),null = 未重转 */
+    val qwenAt: Long? = null,
 )

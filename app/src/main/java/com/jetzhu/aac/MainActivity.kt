@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.SttTester
+import kotlinx.coroutines.launch
 import com.jetzhu.aac.ui.screen.ConsentScreen
 import com.jetzhu.aac.ui.screen.MainScaffold
 import com.jetzhu.aac.ui.theme.AACTheme
@@ -86,6 +87,14 @@ class MainActivity : ComponentActivity() {
             "test_qwen" -> {
                 SttTester.runQwenTest(applicationContext)
                 // Qwen 测试要跑 1-2 分钟,不能 finish 否则进程被冻结。让 Activity UI 顶着进程。
+                return true
+            }
+            "qwen_reprocess" -> {
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val r = com.jetzhu.aac.stt.QwenReprocessor(applicationContext).runOnce()
+                    Logger.i(TAG, "Qwen 重转结果: $r")
+                }
                 return true
             }
             "set_primary_qwen" -> {

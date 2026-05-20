@@ -15,4 +15,8 @@ data class TranscriptWithTime(
     val durationMs: Long,
     val language: String?,
     val recordingId: String,
+    /** Qwen 离线重转结果。null = 未重转。UI 优先显示这个 + ✨ 标记。 */
+    val qwenText: String? = null,
+    /** Qwen 重转完成时间(epoch ms),null = 未重转 */
+    val qwenAt: Long? = null,
 )

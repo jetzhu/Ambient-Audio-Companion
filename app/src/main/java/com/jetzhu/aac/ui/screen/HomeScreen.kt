@@ -6,6 +6,8 @@ import android.os.Build
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -231,16 +233,26 @@ private fun LanguageChipRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TranscriptItem(ts: TranscriptWithTime) {
+    // Qwen 重转过 → 优先显示 Qwen 文本 + ✨ 标记;长按切回查看 Whisper 原文
+    var showQwen by remember(ts.id) { mutableStateOf(true) }
+    val hasQwen = !ts.qwenText.isNullOrBlank()
+    val displayText = if (hasQwen && showQwen) ts.qwenText!! else ts.text
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {},
+                onLongClick = { if (hasQwen) showQwen = !showQwen },
+            ),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
         )
     ) {
         Column(Modifier.padding(12.dp)) {
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = relativeTime(ts.absoluteStartMs),
                     style = MaterialTheme.typography.labelSmall,
@@ -254,10 +266,18 @@ private fun TranscriptItem(ts: TranscriptWithTime) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (hasQwen) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = if (showQwen) "✨ Qwen" else "Whisper (长按切回)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = ts.text,
+                text = displayText,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }

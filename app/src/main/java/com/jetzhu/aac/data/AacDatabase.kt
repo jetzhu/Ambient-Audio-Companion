@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [RecordingEntity::class, TranscriptSegmentEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true, // 导出到 app/schemas/,用于校验 Migration SQL
 )
 abstract class AacDatabase : RoomDatabase() {
@@ -55,6 +55,18 @@ abstract class AacDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 → v3:transcript_segments 加 audioRms / qwenText / qwenAt 三列,
+         * 支撑 Qwen 离线重转 pipeline(Whisper 主 + Qwen 异步补刀)。
+         */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `transcript_segments` ADD COLUMN `audioRms` REAL")
+                db.execSQL("ALTER TABLE `transcript_segments` ADD COLUMN `qwenText` TEXT")
+                db.execSQL("ALTER TABLE `transcript_segments` ADD COLUMN `qwenAt` INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AacDatabase? = null
 
@@ -65,7 +77,7 @@ abstract class AacDatabase : RoomDatabase() {
                     AacDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     // v0.1 玩具版兜底:Migration 没匹配上时直接重建
                     .fallbackToDestructiveMigration()
                     .build()

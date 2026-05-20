@@ -95,6 +95,33 @@ Java_com_jetzhu_aac_stt_NativeQwen_nativeTranscribe(
          (long long) result.t_mel_ms, (long long) result.t_encode_ms,
          (long long) result.t_decode_ms, (long long) result.t_total_ms);
 
+    // Qwen 输出格式约定: "language <Name> <transcript text>"。
+    // 剥离前缀,把语言名(英文)映射成 ISO 639-1 code 写到 SttSegment.language。
+    std::string detected_lang;
+    std::string clean_text = result.text;
+    if (clean_text.rfind("language ", 0) == 0) {
+        size_t sp = clean_text.find(' ', 9);
+        if (sp != std::string::npos) {
+            std::string lang_name = clean_text.substr(9, sp - 9);
+            // 主要语言名 → ISO 639-1
+            if (lang_name == "English") detected_lang = "en";
+            else if (lang_name == "Chinese") detected_lang = "zh";
+            else if (lang_name == "Cantonese") detected_lang = "yue";
+            else if (lang_name == "Japanese") detected_lang = "ja";
+            else if (lang_name == "Korean") detected_lang = "ko";
+            else if (lang_name == "German") detected_lang = "de";
+            else if (lang_name == "French") detected_lang = "fr";
+            else if (lang_name == "Spanish") detected_lang = "es";
+            else detected_lang = lang_name; // 不识别就原样存
+            // 剥离前缀("language <Name> " 共 9 + lang_name.size() + 1 字符)
+            clean_text = clean_text.substr(sp + 1);
+        }
+    }
+    // 若调用方指定了 language hint(非 auto),detected 用 hint
+    if (!params.language.empty() && detected_lang.empty()) {
+        detected_lang = params.language;
+    }
+
     // 构造 SttSegment[1] — 整段输出,startMs=0, endMs = audio duration
     jclass segClass = env->FindClass("com/jetzhu/aac/stt/SttSegment");
     if (!segClass) {
@@ -109,9 +136,8 @@ Java_com_jetzhu_aac_stt_NativeQwen_nativeTranscribe(
         return nullptr;
     }
     const int64_t audio_ms = (int64_t) n_samples * 1000 / 16000;
-    jstring jText = env->NewStringUTF(result.text.c_str());
-    jstring jDetectedLang = env->NewStringUTF(
-            params.language.empty() ? "" : params.language.c_str());
+    jstring jText = env->NewStringUTF(clean_text.c_str());
+    jstring jDetectedLang = env->NewStringUTF(detected_lang.c_str());
     jobject seg = env->NewObject(
             segClass, ctor,
             jText, (jlong) 0, (jlong) audio_ms,
