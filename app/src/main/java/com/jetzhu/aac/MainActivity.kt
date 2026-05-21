@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.SttTester
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.firstOrNull
 import com.jetzhu.aac.ui.screen.ConsentScreen
 import com.jetzhu.aac.ui.screen.MainScaffold
 import com.jetzhu.aac.ui.theme.AACTheme
@@ -87,6 +88,30 @@ class MainActivity : ComponentActivity() {
             "test_qwen" -> {
                 SttTester.runQwenTest(applicationContext)
                 // Qwen 测试要跑 1-2 分钟,不能 finish 否则进程被冻结。让 Activity UI 顶着进程。
+                return true
+            }
+            "dump_overnight" -> {
+                // dump 过去 N 小时的转写到 logcat 便于 hallucination 诊断
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val hours = intent.getIntExtra("hours", 8)
+                    val cutoff = System.currentTimeMillis() - hours * 3600_000L
+                    val db = com.jetzhu.aac.data.AacDatabase.get(applicationContext)
+                    val segs = db.transcriptDao().observeRecentWithTime(limit = 1000)
+                        .firstOrNull() ?: emptyList()
+                    val recent = segs.filter { it.absoluteStartMs >= cutoff }
+                    Logger.i(TAG, "=== overnight dump: 过去 ${hours}h, ${recent.size} 段 ===")
+                    // 找重复 token-loop hallucination
+                    val loopRegex = Regex("(.{2,8})\\1{3,}")
+                    var loopCount = 0
+                    for (s in recent) {
+                        val loopHit = loopRegex.containsMatchIn(s.text)
+                        if (loopHit) loopCount++
+                        val flag = if (loopHit) " ⚠LOOP" else ""
+                        Logger.i(TAG, "${s.absoluteStartMs} (${s.durationMs}ms ${s.language})$flag ${s.text.take(100)}")
+                    }
+                    Logger.i(TAG, "=== 含 token-loop 段: $loopCount / ${recent.size} ===")
+                }
                 return true
             }
             "test_device_cap" -> {

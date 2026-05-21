@@ -50,6 +50,8 @@ class TranscriptionScheduler(
     private var provider: SttProvider? = null
     private var providerModelKey: String? = null  // 当前 provider 对应的 SttModel.key,settings 切换时触发重建
     private val providerMutex = Mutex()
+    /** Hallucination 过滤器 — 全 Scheduler 共享一个,跨 recording 跨 batch 滚动去重 */
+    private val hallucinationFilter = HallucinationFilter()
 
     /** 失败过的 recording id(内存记忆) */
     private val failedIds = mutableSetOf<String>()
@@ -211,6 +213,16 @@ class TranscriptionScheduler(
                 val high = ApiKeyStore.getDetectHighThreshold(appContext)
 
                 for ((batchIdx, batch) in batches.withIndex()) {
+                    // 第一层防 hallucination:batch 纯语音 RMS 太低(背景噪声)直接跳,
+                    // 不浪费 Whisper CPU,也避免它在 silence 上编内容。
+                    val batchRmsGate = batchSpeechRms(batch)
+                    if (batchRmsGate < HallucinationFilter.AUDIO_RMS_GATE) {
+                        Logger.i(
+                            TAG,
+                            "${rec.id} batch[$batchIdx] RMS=${"%.4f".format(batchRmsGate)} < gate ${HallucinationFilter.AUDIO_RMS_GATE} → 跳过 transcribe(防 silence hallucination)"
+                        )
+                        continue
+                    }
                     if (!isAuto) {
                         // explicit:直接转
                         val explicit = langConfig.whisperHint ?: primaryLang
@@ -332,14 +344,14 @@ class TranscriptionScheduler(
         batch: com.jetzhu.aac.audio.SegmentBatch,
         subs: List<com.jetzhu.aac.stt.SttSegment>,
     ) {
-        // 算 batch 内纯语音段(去 silence 填充)的 RMS,作为 audio quality 指标。
-        // < 0.02 视作背景噪声,后续 Qwen 离线重转跳过省 CPU。
         val batchRms = batchSpeechRms(batch)
+        var dropped = 0
         for (sub in subs) {
             val trimmed = sub.text.trim()
-            // language 字段不沿用 Whisper batch-level lang,而是按 sub-segment 文本汉字占比
-            // 重判 — zh prior 转写英文 mel 时仍输出英文字母,batch tag zh 但内容是英文,
-            // 让 UI 显示一致只能看实际字符。
+            if (!hallucinationFilter.accept(trimmed)) {
+                dropped++
+                continue
+            }
             val hanRatio = chineseCharRatio(trimmed)
             val resolvedLang = if (hanRatio >= HAN_RATIO_PRIMARY_KEEP) "zh" else "en"
             out.add(
@@ -354,6 +366,9 @@ class TranscriptionScheduler(
                     audioRms = batchRms,
                 )
             )
+        }
+        if (dropped > 0) {
+            Logger.i(TAG, "$recordingId hallucination 过滤 $dropped/${subs.size} 段 (batch ${batch.startMs}-${batch.endMs}ms)")
         }
     }
 
