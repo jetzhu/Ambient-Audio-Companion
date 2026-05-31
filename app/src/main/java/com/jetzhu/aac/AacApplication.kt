@@ -4,7 +4,6 @@ import android.app.Application
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.stt.NativeWhisper
-import com.jetzhu.aac.stt.TranscriptionScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,10 +49,5 @@ class AacApplication : Application() {
 
     companion object {
         private const val TAG = "AacApplication"
-
-        /** 给 debug 工具(SttTester / benchmark)暂时关闭 Scheduler 用 */
-        @Volatile
-        var schedulerSingleton: TranscriptionScheduler? = null
-            internal set
     }
 }

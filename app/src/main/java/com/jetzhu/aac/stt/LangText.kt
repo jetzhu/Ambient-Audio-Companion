@@ -2,9 +2,7 @@ package com.jetzhu.aac.stt
 
 /**
  * 文本语言判定的共享小工具。
- *
- * [TranscriptionScheduler](给入库段定 language)与 [LanguageRouter](双跑择优)
- * 共用,避免两份重复的汉字占比实现各自漂移。
+ * 当前由 [com.jetzhu.aac.audio.RecordingService] 给实时转写段定 language 用。
  */
 object LangText {
 

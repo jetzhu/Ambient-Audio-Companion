@@ -396,7 +396,7 @@ object SttTester {
             try {
                 Logger.i(TAG, "===== 模型选型 BENCHMARK 开始 =====")
                 // 暂停 Scheduler 避免抢 CPU
-                com.jetzhu.aac.AacApplication.schedulerSingleton?.stop()
+                // TranscriptionScheduler 已退役(实时转写改 RecordingService 直连 sherpa),无需暂停
                 Logger.i(TAG, "已暂停 TranscriptionScheduler")
 
                 val db = AacDatabase.get(context)
@@ -489,7 +489,7 @@ object SttTester {
         scope.launch {
             try {
                 Logger.i(TAG, "===== VAD + Whisper POC 开始 =====")
-                com.jetzhu.aac.AacApplication.schedulerSingleton?.stop()
+                // TranscriptionScheduler 已退役(实时转写改 RecordingService 直连 sherpa),无需暂停
                 Logger.i(TAG, "已暂停 TranscriptionScheduler")
 
                 val db = AacDatabase.get(context)
@@ -581,7 +581,7 @@ object SttTester {
         scope.launch {
             try {
                 Logger.i(TAG, "===== Qwen 端到端测试开始 =====")
-                com.jetzhu.aac.AacApplication.schedulerSingleton?.stop()
+                // TranscriptionScheduler 已退役(实时转写改 RecordingService 直连 sherpa),无需暂停
                 // 也停掉 RecordingService 释放大核(否则 Qwen 推理被调到 A55 小核,RTF 慢 8x)
                 com.jetzhu.aac.audio.RecordingController.stop(context)
                 Logger.i(TAG, "已暂停 TranscriptionScheduler + RecordingService")
