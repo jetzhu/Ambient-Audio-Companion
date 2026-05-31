@@ -578,11 +578,13 @@ class RecordingService : Service() {
     /** 懒加载 sherpa(整进程一次,跨 start/stop 复用,避免每次重载 ~几百 MB)。 */
     private suspend fun ensureSherpa(): SherpaOnnxProvider? {
         sherpaProvider?.let { return it }
-        val dir = File(getExternalFilesDir("models"), "sherpa-stream-zh-en")
-        if (!dir.isDirectory) {
-            Logger.w(TAG, "sherpa 模型目录不存在: ${dir.absolutePath}")
+        // 模型没就位就触发首启下载(Wi-Fi);下载/等 Wi-Fi/失败时返回 null,
+        // 录音照常进行(音频已加密落盘),转写等模型到位后的下一次录音再补。
+        if (!com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(applicationContext)) {
+            Logger.w(TAG, "sherpa 模型未就位(下载中/等 Wi-Fi/失败),本次跳过实时转写")
             return null
         }
+        val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(applicationContext)
         val p = SherpaOnnxProvider(dir.absolutePath)
         return when (val r = p.initialize()) {
             is AacResult.Success -> { sherpaProvider = p; p }

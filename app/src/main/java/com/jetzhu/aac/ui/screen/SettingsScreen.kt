@@ -32,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -430,6 +431,35 @@ fun SettingsScreen() {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
+
+                // --- 模型下载状态 ---
+                val dlStatus by com.jetzhu.aac.stt.ModelDownloader.sherpa.collectAsState()
+                Spacer(Modifier.height(8.dp))
+                val statusText = when (val s = dlStatus) {
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> "✓ 模型已就位"
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Pending -> "模型未下载(~168MB)"
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi -> "等 Wi-Fi 自动下载,或手动下载"
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> "下载中 ${s.pct}% · ${s.source}"
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> "解压中…"
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> "下载失败:${s.msg}"
+                }
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                val showDownloadBtn = dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Pending ||
+                    dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi ||
+                    dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Failed
+                if (showDownloadBtn) {
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(context, userInitiated = true)
+                        }
+                    }) { Text("立即下载模型 (~168MB)") }
+                }
             }
         }
 

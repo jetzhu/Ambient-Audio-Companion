@@ -1,0 +1,195 @@
+package com.jetzhu.aac.stt
+
+import android.content.Context
+import android.net.ConnectivityManager
+import com.jetzhu.aac.core.Logger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+/**
+ * 端侧模型首启下载 — 让朋友 sideload 装完即用,不用 adb push。
+ *
+ * 多源 fallback(ADR-012):主源 = AAC GitHub Release 裁剪 zip(~168MB,小);
+ * fallback = k2-fsa 公开 tarball(511MB,.tar.bz2)。源列表可配(Settings 可塞自定义 URL)。
+ * 默认仅在非计费网络(Wi-Fi)自动下;Settings 手动触发不限网络。
+ *
+ * 下到 externalFilesDir/models/<dir>/(跟 adb push 同一位置,Provider 无需改)。
+ */
+object ModelDownloader {
+    private const val TAG = "ModelDownloader"
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    sealed class Status {
+        object Ready : Status()                  // 文件齐了
+        object Pending : Status()                // 还没开始
+        object WaitingWifi : Status()            // 计费网络,等 Wi-Fi(或手动触发)
+        data class Downloading(val pct: Int, val source: String) : Status()
+        object Extracting : Status()
+        data class Failed(val msg: String) : Status()
+    }
+
+    enum class Format { ZIP, TAR_BZ2 }
+    data class Source(val url: String, val format: Format)
+
+    private val _sherpa = MutableStateFlow<Status>(Status.Pending)
+    val sherpa: StateFlow<Status> = _sherpa
+    private val sherpaMutex = Mutex()
+
+    private const val SHERPA_DIR = "sherpa-stream-zh-en"
+    private val SHERPA_FILES = listOf(
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "decoder-epoch-99-avg-1.onnx",
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "tokens.txt",
+    )
+    private val SHERPA_SOURCES = listOf(
+        Source(
+            // 公开 models 仓(代码仓私有,asset 不可匿名下);裁剪 int8 zip,~168MB
+            "https://github.com/jetzhu/aac-models/releases/download/models-v1/sherpa-stream-zh-en-int8.zip",
+            Format.ZIP,
+        ),
+        Source(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2",
+            Format.TAR_BZ2,
+        ),
+    )
+
+    fun sherpaDir(context: Context): File =
+        File(context.getExternalFilesDir("models"), SHERPA_DIR)
+
+    fun isSherpaReady(context: Context): Boolean {
+        val dir = sherpaDir(context)
+        return SHERPA_FILES.all { File(dir, it).let { f -> f.exists() && f.length() > 0 } }
+    }
+
+    /**
+     * 确保 sherpa 模型就位。已就位→true。否则按源顺序下载+解压+校验。
+     * @param userInitiated true=Settings 手动点(不限网络);false=首启自动(仅 Wi-Fi)
+     * @param overrideUrl 可选自定义源(zip),排在最前
+     */
+    suspend fun ensureSherpa(
+        context: Context,
+        userInitiated: Boolean = false,
+        overrideUrl: String? = null,
+    ): Boolean = sherpaMutex.withLock {
+        if (isSherpaReady(context)) { _sherpa.value = Status.Ready; return@withLock true }
+        if (!userInitiated && isMetered(context)) {
+            Logger.i(TAG, "计费网络,首启不自动下 sherpa,等 Wi-Fi 或手动触发")
+            _sherpa.value = Status.WaitingWifi
+            return@withLock false
+        }
+        val sources = buildList {
+            overrideUrl?.takeIf { it.isNotBlank() }?.let { add(Source(it, guessFormat(it))) }
+            addAll(SHERPA_SOURCES)
+        }
+        val dir = sherpaDir(context).apply { mkdirs() }
+        for (src in sources) {
+            try {
+                Logger.i(TAG, "下载 sherpa 模型: ${src.url}")
+                val tmp = File(context.cacheDir, "sherpa_dl.${if (src.format == Format.ZIP) "zip" else "tar.bz2"}")
+                downloadTo(src, tmp) { pct -> _sherpa.value = Status.Downloading(pct, shortHost(src.url)) }
+                _sherpa.value = Status.Extracting
+                extract(src.format, tmp, dir, SHERPA_FILES)
+                tmp.delete()
+                if (isSherpaReady(context)) {
+                    Logger.i(TAG, "sherpa 模型就位 ← ${shortHost(src.url)}")
+                    _sherpa.value = Status.Ready
+                    return@withLock true
+                }
+                Logger.w(TAG, "解压后文件不齐,试下一源")
+            } catch (e: Throwable) {
+                Logger.w(TAG, "源失败 ${src.url}: ${e.message}")
+            }
+        }
+        _sherpa.value = Status.Failed("所有源下载失败")
+        false
+    }
+
+    // ---------------- 下载 + 解压 ----------------
+
+    private suspend fun downloadTo(src: Source, dest: File, onPct: (Int) -> Unit) =
+        withContext(Dispatchers.IO) {
+            dest.delete()
+            val req = Request.Builder().url(src.url).build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val body = resp.body ?: error("空 body")
+                val total = body.contentLength()
+                var read = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    dest.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            read += n
+                            if (total > 0) {
+                                val pct = (read * 100 / total).toInt()
+                                if (pct != lastPct) { lastPct = pct; onPct(pct) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+    /** 把归档里 basename ∈ wanted 的文件抽到 destDir(扁平)。 */
+    private fun extract(format: Format, archive: File, destDir: File, wanted: List<String>) {
+        when (format) {
+            Format.ZIP -> ZipInputStream(archive.inputStream().buffered()).use { zin ->
+                var e = zin.nextEntry
+                while (e != null) {
+                    val base = e.name.substringAfterLast('/')
+                    if (!e.isDirectory && base in wanted) {
+                        File(destDir, base).outputStream().use { zin.copyTo(it) }
+                    }
+                    zin.closeEntry()
+                    e = zin.nextEntry
+                }
+            }
+            Format.TAR_BZ2 -> TarArchiveInputStream(
+                BZip2CompressorInputStream(archive.inputStream().buffered())
+            ).use { tin ->
+                var e = tin.nextEntry
+                while (e != null) {
+                    val base = e.name.substringAfterLast('/')
+                    if (!e.isDirectory && base in wanted) {
+                        File(destDir, base).outputStream().use { tin.copyTo(it) }
+                    }
+                    e = tin.nextEntry
+                }
+            }
+        }
+    }
+
+    private fun guessFormat(url: String): Format =
+        if (url.endsWith(".tar.bz2") || url.endsWith(".tbz2")) Format.TAR_BZ2 else Format.ZIP
+
+    private fun shortHost(url: String): String =
+        Regex("https?://([^/]+)").find(url)?.groupValues?.get(1) ?: url.take(20)
+
+    private fun isMetered(context: Context): Boolean = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        cm?.isActiveNetworkMetered ?: false
+    } catch (e: Throwable) {
+        Logger.w(TAG, "isMetered 读取失败,当作非计费: ${e.message}")
+        false  // 拿不到就别挡下载
+    }
+}

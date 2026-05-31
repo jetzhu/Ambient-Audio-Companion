@@ -37,6 +37,8 @@ app/src/main/jniLibs/**/*.so
 # 临时下载目录
 .sherpa_tmp/
 .sherpa_model_tmp/
+.sherpa_pf_tmp/
+.model_zip/
 
 # 录音和转写测试数据
 test-recordings/

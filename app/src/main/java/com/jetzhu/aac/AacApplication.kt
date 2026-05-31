@@ -35,6 +35,10 @@ class AacApplication : Application() {
             val segCount = db.transcriptDao().count()
             Logger.i(TAG, "数据库预热完成 — recordings=$recCount, transcript_segments=$segCount")
         }
+        // 首启自动下 sherpa 模型(仅 Wi-Fi;计费网络等手动)。装完即用,无需 adb push。
+        appScope.launch {
+            com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(this@AacApplication, userInitiated = false)
+        }
         // Stage D 起:实时转写改由 RecordingService 直连 sherpa-onnx 流式完成。
         // TranscriptionScheduler(Whisper 批量 + RMS gate)已退役,不再启动 —
         // 否则会对实时已转写的切片重复跑 Whisper。Qwen 离线重转(QwenReprocessor)独立保留。

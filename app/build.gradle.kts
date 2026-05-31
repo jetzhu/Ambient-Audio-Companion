@@ -110,6 +110,9 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
 
+    // 模型首启下载 — k2-fsa fallback 是 .tar.bz2,需 commons-compress 解压(纯 Java)
+    implementation("org.apache.commons:commons-compress:1.26.2")
+
     // VAD — Step 6 实时转写切句
     implementation(libs.vad.webrtc)
 }
