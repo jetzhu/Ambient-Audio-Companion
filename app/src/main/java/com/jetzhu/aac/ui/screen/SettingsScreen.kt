@@ -68,7 +68,6 @@ fun SettingsScreen() {
     var autoStart by remember { mutableStateOf(false) }
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.TEN_MIN) }
     var vadChoice by remember { mutableStateOf(ApiKeyStore.VadSensitivity.MEETING) }
-    var primarySttChoice by remember { mutableStateOf(ApiKeyStore.SttModel.WHISPER_BASE_Q5) }
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
     var qwenModelExists by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
@@ -91,7 +90,6 @@ fun SettingsScreen() {
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
         vadChoice = ApiKeyStore.VadSensitivity.fromMs(ApiKeyStore.getVadSilenceMs(context))
-        primarySttChoice = ApiKeyStore.getPrimarySttModel(context)
         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
         qwenModelExists = com.jetzhu.aac.stt.ModelManager.findLargeModel(
             context, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
@@ -178,7 +176,6 @@ fun SettingsScreen() {
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
                     ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
-                    ApiKeyStore.setPrimarySttModel(context, primarySttChoice)
                     ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
                     testOk = null
                     testMessage = "已保存到 Keystore"
@@ -415,18 +412,7 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("主 STT 模型(实时转写)", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "决定录完一段后立即转写用哪个模型。Whisper 快但错字多;Qwen 质量高但慢, " +
-                "Pixel 6a 上 90s 音频约 95s 推理。高配手机可尝试 Qwen 做主模型。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        // --- 自动检测推荐 ---
-        var benchmarkResult by remember { mutableStateOf<String?>(null) }
-        var benchmarking by remember { mutableStateOf(false) }
-        val deviceRec = remember { com.jetzhu.aac.stt.DeviceCapability.recommendBySoc() }
+        Text("实时转写引擎", style = MaterialTheme.typography.titleSmall)
         val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
         Card(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -435,84 +421,23 @@ fun SettingsScreen() {
             ),
         ) {
             Column(Modifier.padding(12.dp)) {
-                Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
+                Text("sherpa-onnx 中英双语(端侧流式 RNN-T)", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "SOC 推荐: ${deviceRec.model.label.substringBefore('(')} — ${deviceRec.reason}",
+                    "录音时近实时出文,中英原生,全平台离线(含无 GMS 设备)。自动选用,无需手动切换。",
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                benchmarkResult?.let {
-                    Spacer(Modifier.height(4.dp))
-                    Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            primarySttChoice = deviceRec.model
-                            benchmarkResult = "已应用 SOC 推荐: ${deviceRec.model.label.substringBefore('(')}"
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("应用 SOC 推荐") }
-                    OutlinedButton(
-                        enabled = !benchmarking && qwenModelExists,
-                        onClick = {
-                            benchmarking = true
-                            benchmarkResult = "正在跑 JFK 11s benchmark..."
-                            scope.launch {
-                                val r = com.jetzhu.aac.stt.QwenBenchmark.run(context)
-                                benchmarking = false
-                                benchmarkResult = r.describe()
-                                // 自动应用 verdict 对应模型
-                                primarySttChoice = r.verdict.recommendedModel
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(if (benchmarking) "Benchmark 中..." else "跑 Benchmark")
-                    }
-                }
-                if (!qwenModelExists) {
-                    Text(
-                        "(Qwen 模型未就位 — benchmark 按钮禁用)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        }
-
-        for (opt in ApiKeyStore.SttModel.entries) {
-            val needsQwenMissing = opt == ApiKeyStore.SttModel.QWEN_06B_Q8 && !qwenModelExists
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = primarySttChoice == opt,
-                    onClick = { if (!needsQwenMissing) primarySttChoice = opt },
-                    enabled = !needsQwenMissing,
-                )
-                Column(Modifier.padding(start = 4.dp)) {
-                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        if (needsQwenMissing)
-                            "${opt.hint} — ⚠ 模型未就位,先 adb push 到 externalFilesDir/models/"
-                        else opt.hint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (needsQwenMissing) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Spacer(Modifier.height(4.dp))
+                Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
             }
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("高质量离线重转(v0.2 backlog)", style = MaterialTheme.typography.titleSmall)
+        Text("高质量离线重转", style = MaterialTheme.typography.titleSmall)
         Text(
-            "录音空闲时用更强模型把 Whisper 的转写重新跑一遍,显著提升质量。 " +
-                "需要主模型先出文,后台触发,不影响实时录音。",
+            "录音空闲时用更强模型(Qwen)把实时转写重新跑一遍,提升质量(尤其难句)。 " +
+                "后台触发,不影响实时录音。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

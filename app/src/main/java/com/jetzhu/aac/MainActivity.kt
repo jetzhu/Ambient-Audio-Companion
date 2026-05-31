@@ -88,6 +88,11 @@ class MainActivity : ComponentActivity() {
                 SttTester.runSherpaProviderTest(applicationContext)
                 return true
             }
+            "benchmark_compare" -> {
+                // 多模型对比(TTS 受控测试集):RTF + CER/WER。跑 2-3 分钟,留 Activity 顶进程。
+                com.jetzhu.aac.stt.SttBenchmark.run(applicationContext)
+                return true
+            }
             "set_primary_sherpa" -> {
                 com.jetzhu.aac.query.ApiKeyStore.setPrimarySttModel(
                     applicationContext,

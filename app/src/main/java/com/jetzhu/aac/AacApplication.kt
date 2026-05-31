@@ -28,13 +28,6 @@ class AacApplication : Application() {
                 Logger.e(TAG, "Native check 失败", e)
             }
         }
-        // 首启动据 SOC 推荐主 STT 模型(用户从未在 Settings 改过的话)。
-        // benchmark 是精准版,留给 Settings 里手动触发。
-        if (!com.jetzhu.aac.query.ApiKeyStore.isPrimarySttModelSet(this)) {
-            val rec = com.jetzhu.aac.stt.DeviceCapability.recommendBySoc()
-            com.jetzhu.aac.query.ApiKeyStore.setPrimarySttModel(this, rec.model)
-            Logger.i(TAG, "首启动 SOC 推荐:${rec.model.label.substringBefore('(')} (${rec.reason})")
-        }
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
             val db = AacDatabase.get(this@AacApplication)

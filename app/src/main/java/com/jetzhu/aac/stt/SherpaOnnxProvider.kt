@@ -6,6 +6,7 @@ import com.jetzhu.aac.core.Logger
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineParaformerModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
@@ -33,9 +34,13 @@ import java.io.File
 class SherpaOnnxProvider(
     private val modelDir: String,
     private val nThreads: Int = 2,
+    private val kind: Kind = Kind.ZIPFORMER_TRANSDUCER,
 ) : SttProvider {
 
-    override val name: String = "sherpa-zh-en"
+    /** 模型架构 — 不同架构文件名 + modelConfig 不同。 */
+    enum class Kind { ZIPFORMER_TRANSDUCER, PARAFORMER }
+
+    override val name: String = "sherpa-${if (kind == Kind.PARAFORMER) "pf" else "zip"}-zh-en"
     override val isOffline: Boolean = true
     override val supportedLanguages: List<String> = listOf("auto", "zh", "en")
     /** 双语模型原生处理中英,languageHint 忽略。 */
@@ -47,37 +52,40 @@ class SherpaOnnxProvider(
     override suspend fun initialize(): AacResult<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (recognizer != null) return@withLock AacResult.Success(Unit)
-            val encoder = File(modelDir, "encoder-epoch-99-avg-1.int8.onnx")
-            val decoder = File(modelDir, "decoder-epoch-99-avg-1.onnx")
-            val joiner = File(modelDir, "joiner-epoch-99-avg-1.int8.onnx")
             val tokens = File(modelDir, "tokens.txt")
-            for (f in listOf(encoder, decoder, joiner, tokens)) {
-                if (!f.exists()) {
-                    return@withLock AacResult.Failure(
-                        AacError.SttError("sherpa 模型缺文件: ${f.absolutePath}")
+            val modelConfig = when (kind) {
+                Kind.ZIPFORMER_TRANSDUCER -> {
+                    val enc = File(modelDir, "encoder-epoch-99-avg-1.int8.onnx")
+                    val dec = File(modelDir, "decoder-epoch-99-avg-1.onnx")
+                    val joi = File(modelDir, "joiner-epoch-99-avg-1.int8.onnx")
+                    for (f in listOf(enc, dec, joi, tokens)) if (!f.exists())
+                        return@withLock AacResult.Failure(AacError.SttError("sherpa 模型缺文件: ${f.absolutePath}"))
+                    OnlineModelConfig(
+                        transducer = OnlineTransducerModelConfig(enc.absolutePath, dec.absolutePath, joi.absolutePath),
+                        tokens = tokens.absolutePath, numThreads = nThreads, modelType = "zipformer", provider = "cpu",
+                    )
+                }
+                Kind.PARAFORMER -> {
+                    val enc = File(modelDir, "encoder.int8.onnx")
+                    val dec = File(modelDir, "decoder.onnx")  // 该 release 无 int8 decoder
+                    for (f in listOf(enc, dec, tokens)) if (!f.exists())
+                        return@withLock AacResult.Failure(AacError.SttError("sherpa 模型缺文件: ${f.absolutePath}"))
+                    OnlineModelConfig(
+                        paraformer = OnlineParaformerModelConfig(enc.absolutePath, dec.absolutePath),
+                        tokens = tokens.absolutePath, numThreads = nThreads, modelType = "paraformer", provider = "cpu",
                     )
                 }
             }
             try {
                 val config = OnlineRecognizerConfig(
                     featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-                    modelConfig = OnlineModelConfig(
-                        transducer = OnlineTransducerModelConfig(
-                            encoder = encoder.absolutePath,
-                            decoder = decoder.absolutePath,
-                            joiner = joiner.absolutePath,
-                        ),
-                        tokens = tokens.absolutePath,
-                        numThreads = nThreads,
-                        modelType = "zipformer",
-                        provider = "cpu",
-                    ),
+                    modelConfig = modelConfig,
                     endpointConfig = EndpointConfig(),
                     enableEndpoint = true,
                     decodingMethod = "greedy_search",
                 )
                 recognizer = OnlineRecognizer(assetManager = null, config = config)
-                Logger.i(TAG, "sherpa-onnx 初始化完成: $modelDir")
+                Logger.i(TAG, "sherpa-onnx 初始化完成 ($kind): $modelDir")
                 AacResult.Success(Unit)
             } catch (e: Throwable) {
                 Logger.e(TAG, "sherpa-onnx 初始化异常", e)
