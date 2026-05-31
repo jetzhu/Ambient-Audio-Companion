@@ -95,6 +95,7 @@ fun SettingsScreen() {
         qwenModelExists = com.jetzhu.aac.stt.ModelManager.findLargeModel(
             context, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
         ) != null
+        com.jetzhu.aac.stt.ModelDownloader.refreshStatus(context)
     }
 
     Column(
@@ -460,6 +461,21 @@ fun SettingsScreen() {
                         }
                     }) { Text("立即下载模型 (~168MB)") }
                 }
+
+                // --- Google SODA bootstrap/fallback ---
+                Spacer(Modifier.height(8.dp))
+                val googleAvail = remember { com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(context) }
+                Text(
+                    if (googleAvail) "Google 端侧(SODA):可用 — sherpa 下载期间临时顶上(仅 GMS 设备)"
+                    else "Google 端侧(SODA):不可用(需 GMS + Android 13+)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (googleAvail) {
+                    OutlinedButton(onClick = {
+                        com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(context, "zh-CN")
+                    }) { Text("下载 Google 中文语音包") }
+                }
             }
         }
 
@@ -483,10 +499,27 @@ fun SettingsScreen() {
                     enabled = !needsQwenMissing,
                 )
                 Text(
-                    if (needsQwenMissing) "${opt.label} (⚠ 模型未就位)" else opt.label,
+                    if (needsQwenMissing) "${opt.label} (未下载)" else opt.label,
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }
+        }
+        // --- Qwen 模型下载(opt-in,1.35GB)---
+        val qwenDl by com.jetzhu.aac.stt.ModelDownloader.qwen.collectAsState()
+        val qwenText = when (val s = qwenDl) {
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> "✓ Qwen 模型已就位"
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> "下载中 ${s.pct}% · ${s.source}"
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> "下载失败:${s.msg}"
+            else -> "Qwen 模型未下载(1.35GB,仅手动)"
+        }
+        Text(qwenText, style = MaterialTheme.typography.bodySmall,
+            color = if (qwenDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
+                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        if (qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Ready &&
+            qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading) {
+            OutlinedButton(onClick = {
+                scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureQwen(context) }
+            }) { Text("下载 Qwen (1.35GB)") }
         }
 
         Spacer(Modifier.height(12.dp))

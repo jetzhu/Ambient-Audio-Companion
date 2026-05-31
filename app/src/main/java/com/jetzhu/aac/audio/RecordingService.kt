@@ -22,6 +22,8 @@ import com.jetzhu.aac.data.TranscriptSegmentDao
 import com.jetzhu.aac.data.TranscriptSegmentEntity
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.LangText
+import com.jetzhu.aac.stt.LiveTranscriber
+import com.jetzhu.aac.stt.SherpaLiveTranscriber
 import com.jetzhu.aac.stt.SherpaOnnxProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -537,33 +539,69 @@ class RecordingService : Service() {
 
     // ---------------- 实时转写(sherpa-onnx 流式)----------------
 
-    /** 开一路实时转写:独立 Channel + 协程,绝不阻塞录音主路。 */
+    /** 开一路实时转写:独立 Channel + 协程,绝不阻塞录音主路。引擎按可用性选(见 selectTranscriber)。 */
     private fun startTranscription(sessionStartMs: Long) {
         streamSessionStartMs = sessionStartMs
         val ch = Channel<FloatArray>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         transcriptChannel = ch
         transcriptJob = serviceScope.launch(Dispatchers.Default) {
-            val provider = ensureSherpa() ?: run {
-                Logger.w(TAG, "实时转写跳过 — sherpa 不可用(模型未 push?)")
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+            // 段回调:从任意线程(sherpa 同步 / Google 主线程回调)都安全地异步写库
+            val onSeg: (LiveTranscriber.Seg) -> Unit = { seg ->
+                serviceScope.launch { writeLiveSegment(seg) }
+            }
+            val transcriber = selectTranscriber(onSeg) ?: run {
+                Logger.w(TAG, "实时转写跳过 — 无可用引擎(sherpa 下载中 / 无 Google SODA)")
                 return@launch
             }
-            val session = provider.newStreamSession() ?: return@launch
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-            Logger.i(TAG, "实时转写会话启动")
+            Logger.i(TAG, "实时转写会话启动: ${transcriber.javaClass.simpleName}")
             try {
                 for (pcm in ch) {
-                    val segs = try {
-                        session.feed(pcm)
-                    } catch (e: Throwable) {
-                        Logger.w(TAG, "sherpa feed 异常", e); emptyList()
-                    }
-                    for (seg in segs) writeLiveSegment(seg)
+                    try { transcriber.feed(pcm) } catch (e: Throwable) { Logger.w(TAG, "feed 异常", e) }
                 }
-                session.finish()?.let { writeLiveSegment(it) } // channel 关闭 → 收尾残段
+                transcriber.finish()  // channel 关闭 → 收尾残段
             } catch (e: Throwable) {
                 Logger.e(TAG, "实时转写协程异常", e)
+            } finally {
+                transcriber.release()
             }
             Logger.i(TAG, "实时转写会话结束")
+        }
+    }
+
+    /**
+     * 选实时引擎:
+     * 1. sherpa 模型已就位 → sherpa(默认,后台稳)。
+     * 2. 否则 GMS 设备 → Google SODA bootstrap 顶上,同时后台下 sherpa + 拉 zh 语音包;
+     *    下次录音 sherpa 就绪后自动切回。
+     * 3. 否则(非 GMS / 旧系统)→ 等 sherpa 下完(Wi-Fi)再转;期间跳过。
+     */
+    private suspend fun selectTranscriber(onSeg: (LiveTranscriber.Seg) -> Unit): LiveTranscriber? {
+        val ctx = applicationContext
+        if (com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(ctx)) {
+            getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg) }
+        }
+        if (com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(ctx)) {
+            Logger.i(TAG, "sherpa 未就位 → Google SODA bootstrap(后台下 sherpa)")
+            serviceScope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx) } // 后台下载
+            com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(ctx, "zh-CN")   // 拉中文包备用
+            return com.jetzhu.aac.stt.GoogleLiveTranscriber(ctx, "en-US", onSeg)         // 英文主语言 bootstrap
+        }
+        // 无 Google:等 sherpa 下完
+        if (com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx)) {
+            getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg) }
+        }
+        return null
+    }
+
+    /** 懒加载 sherpa provider(整进程一次,跨 start/stop 复用,避免每次重载 ~几百 MB)。 */
+    private suspend fun getSherpaProvider(): SherpaOnnxProvider? {
+        sherpaProvider?.let { return it }
+        val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(applicationContext)
+        val p = SherpaOnnxProvider(dir.absolutePath)
+        return when (val r = p.initialize()) {
+            is AacResult.Success -> { sherpaProvider = p; p }
+            is AacResult.Failure -> { Logger.e(TAG, "sherpa 初始化失败: ${r.error.message}"); null }
         }
     }
 
@@ -575,25 +613,8 @@ class RecordingService : Service() {
         transcriptJob = null
     }
 
-    /** 懒加载 sherpa(整进程一次,跨 start/stop 复用,避免每次重载 ~几百 MB)。 */
-    private suspend fun ensureSherpa(): SherpaOnnxProvider? {
-        sherpaProvider?.let { return it }
-        // 模型没就位就触发首启下载(Wi-Fi);下载/等 Wi-Fi/失败时返回 null,
-        // 录音照常进行(音频已加密落盘),转写等模型到位后的下一次录音再补。
-        if (!com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(applicationContext)) {
-            Logger.w(TAG, "sherpa 模型未就位(下载中/等 Wi-Fi/失败),本次跳过实时转写")
-            return null
-        }
-        val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(applicationContext)
-        val p = SherpaOnnxProvider(dir.absolutePath)
-        return when (val r = p.initialize()) {
-            is AacResult.Success -> { sherpaProvider = p; p }
-            is AacResult.Failure -> { Logger.e(TAG, "sherpa 初始化失败: ${r.error.message}"); null }
-        }
-    }
-
     /** 把一段实时转写写库:绝对时间 → 当前切片的相对时间,挂当前切片 recordingId。 */
-    private suspend fun writeLiveSegment(seg: SherpaOnnxProvider.StreamSession.Seg) {
+    private suspend fun writeLiveSegment(seg: LiveTranscriber.Seg) {
         val recId = currentRecordingId ?: return
         val sliceStart = currentSliceStartMs
         val relStart = (streamSessionStartMs + seg.startMs - sliceStart).coerceAtLeast(0L)

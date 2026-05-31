@@ -174,6 +174,14 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "download_qwen" -> {
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val ok = com.jetzhu.aac.stt.ModelDownloader.ensureQwen(applicationContext)
+                    Logger.i(TAG, "Qwen 下载结果: $ok")
+                }
+                return true
+            }
             "qwen_reprocess" -> {
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {

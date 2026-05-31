@@ -43,7 +43,7 @@ object ModelDownloader {
         data class Failed(val msg: String) : Status()
     }
 
-    enum class Format { ZIP, TAR_BZ2 }
+    enum class Format { ZIP, TAR_BZ2, RAW }  // RAW = 单文件直存,不解压
     data class Source(val url: String, val format: Format)
 
     private val _sherpa = MutableStateFlow<Status>(Status.Pending)
@@ -68,6 +68,47 @@ object ModelDownloader {
             Format.TAR_BZ2,
         ),
     )
+
+    // ---- Qwen 离线重转模型(1.35GB,opt-in,默认不下)----
+    private val _qwen = MutableStateFlow<Status>(Status.Pending)
+    val qwen: StateFlow<Status> = _qwen
+    private val qwenMutex = Mutex()
+    private const val QWEN_FILE = "qwen3-asr-0.6b-q8_0.gguf"
+    private val QWEN_SOURCES = listOf(
+        Source("https://github.com/jetzhu/aac-models/releases/download/models-v1/$QWEN_FILE", Format.RAW),
+    )
+
+    fun isQwenReady(context: Context): Boolean =
+        File(context.getExternalFilesDir("models"), QWEN_FILE).let { it.exists() && it.length() > 0 }
+
+    /** Qwen 是 opt-in:只在用户手动点时下(1.35GB,不限网络由用户决定)。 */
+    suspend fun ensureQwen(context: Context): Boolean = qwenMutex.withLock {
+        if (isQwenReady(context)) { _qwen.value = Status.Ready; return@withLock true }
+        val dest = File(context.getExternalFilesDir("models"), QWEN_FILE)
+        for (src in QWEN_SOURCES) {
+            try {
+                Logger.i(TAG, "下载 Qwen 模型: ${src.url}")
+                val part = File(dest.parentFile, "$QWEN_FILE.part").also { it.delete() }
+                downloadTo(src, part) { pct -> _qwen.value = Status.Downloading(pct, shortHost(src.url)) }
+                if (part.renameTo(dest) && isQwenReady(context)) {
+                    Logger.i(TAG, "Qwen 模型就位 ← ${shortHost(src.url)}")
+                    _qwen.value = Status.Ready
+                    return@withLock true
+                }
+            } catch (e: Throwable) {
+                Logger.w(TAG, "Qwen 源失败 ${src.url}: ${e.message}")
+            }
+        }
+        _qwen.value = Status.Failed("Qwen 下载失败")
+        false
+    }
+
+    /** UI 打开时刷新状态:文件已在但状态还停在 Pending 的情况(如 Qwen 之前手动 push 过)。 */
+    fun refreshStatus(context: Context) {
+        val s = _sherpa.value
+        if (isSherpaReady(context) && s !is Status.Downloading && s !is Status.Extracting) _sherpa.value = Status.Ready
+        if (isQwenReady(context) && _qwen.value !is Status.Downloading) _qwen.value = Status.Ready
+    }
 
     fun sherpaDir(context: Context): File =
         File(context.getExternalFilesDir("models"), SHERPA_DIR)
@@ -176,6 +217,7 @@ object ModelDownloader {
                     e = tin.nextEntry
                 }
             }
+            Format.RAW -> error("RAW 单文件不走 extract(直接 rename)")
         }
     }
 
