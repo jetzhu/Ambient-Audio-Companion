@@ -6,11 +6,12 @@
 - **理由**:现代 Android 标准;AI 辅助生成代码时 Kotlin/Compose 表达力更强
 - **替代方案**:React Native(被否,性能 + 后台服务复杂度高)
 
-## ADR-002:录音用 MediaRecorder + Opus
+## ADR-002:录音用 MediaRecorder + Opus  ⚠️ 已被 ADR-006 取代
 - **日期**:2026-05-17
 - **决策**:直接用系统 MediaRecorder API + Opus 编码
 - **理由**:省电、原生支持、压缩率好(~64kbps 即可)
 - **替代方案**:AudioRecord + 自己编码(更灵活但工作量大 3 倍)
+- **后续**:见 ADR-006 — 为拿到 raw PCM 喂 VAD,最终切到 AudioRecord 自编码方案。
 
 ## ADR-003:STT 用端侧 Whisper.cpp
 - **日期**:2026-05-17
@@ -30,3 +31,44 @@
 - **决策**:标准 Android 架构
 - **理由**:v0.1 范围简单,过度架构(DI/Clean Architecture/MVI)反而拖慢
 - **复杂度上限**:当代码量超过 5000 行时重新评估
+- **2026-05-30 复盘**:代码量已 ~7100 行,触发了这条 trigger。结论:object 单例 +
+  FGS 结构仍合适,**不上 DI**;真正的债是 STT 调度层耦合,已由 ADR-009 处理。
+
+## ADR-006:录音改 AudioRecord + 自编码 Opus + VAD-driven 切片(取代 ADR-002)
+- **日期**:2026-05-19(commit `0cb5fb1` "H 方案")
+- **决策**:弃用 MediaRecorder,改 `AudioRecorderEngine`(AudioRecord 出 raw PCM)
+  → 一路 `OpusEncoder` 编码落盘,一路 `VadFrameChecker` 决策切片
+- **理由**:MediaRecorder 只给编码后文件,拿不到 PCM。端侧 STT 要 PCM 喂 VAD /
+  Whisper,且切片边界要落在自然停顿处(避免切断句子触发 Whisper 幻觉)。
+- **切片策略**:软目标时长到了后等 VAD 静音 ≥ 2s 才切;最多多录 30s 强切。
+- **代价**:自己管 AudioRecord 生命周期 + Opus 编解码 + 优雅停止(NonCancellable 收尾)。
+
+## ADR-007:双模型 STT — Whisper 主(实时)+ Qwen 离线重转
+- **日期**:2026-05-19(Qwen 集成)
+- **决策**:Whisper base-q5_1 做实时主转写;Qwen3-ASR-0.6B 在设备空闲 + 充电时
+  静默重转,把高质量文本写回 `qwenText`,UI / 查询优先用它。
+- **理由**:Qwen 质量碾压 Whisper(中文 WER ~30%→~0%)但长会议 RTF 1.55 跟不上录音
+  (热限频);Whisper RTF 稳但错字多。两者互补。
+- **设备选主**:首启动按 SOC 白名单推荐主模型(`DeviceCapability`),Settings 里
+  可跑 JIT benchmark 精确确认。详见 [[device-capability-auto-select]] 记忆。
+- **现状**:Qwen 重转 pipeline MVP 完成,但**仅手动 / adb 触发**;自动触发 +
+  thermal-aware 调度是 v0.3 #57。
+
+## ADR-008:查询用全量 context,不做 FTS5 / 向量 RAG
+- **日期**:2026-05-(Step 4)
+- **决策**:`QueryEngine` 把时间窗内所有转写段直接拼进 system prompt 喂 Claude,
+  不建 FTS5 索引、不做 embedding。
+- **理由**:Claude 有 200K context,日常 24h 转写 ~50K tokens 内,够用。提前上
+  检索是过早优化。
+- **退出条件**:当某时间窗转写量逼近 context 上限再上 FTS5 / 向量(backlog)。
+
+## ADR-009:STT 语言路由抽到 LanguageRouter
+- **日期**:2026-05-30
+- **决策**:把 "一个 batch 用什么语言转" 的逻辑从 `TranscriptionScheduler` 抽到
+  独立的 `LanguageRouter`;按 provider 能力(`handlesAutoLanguage` /
+  `detectLanguage`)分派,不再 `p !is WhisperCppProvider` 认具体类。
+- **理由**:Scheduler 之前 435 行,把解密 / 解码 / VAD / 4 分支语言决策 / 双跑 /
+  落盘全揽了,且对具体 provider 类型硬编码,破坏 SttProvider 抽象。
+- **附带**:删 SttProvider 里没人用的 `transcribeFile` / `transcribeStream`;
+  汉字占比工具提到共享的 `LangText`;修了 `RecordingService.completedSlices` 的并发
+  自增竞态(改 AtomicInteger)。

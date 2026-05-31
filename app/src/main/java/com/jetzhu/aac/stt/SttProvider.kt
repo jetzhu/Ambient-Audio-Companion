@@ -1,23 +1,21 @@
 package com.jetzhu.aac.stt
 
 import com.jetzhu.aac.core.AacResult
-import kotlinx.coroutines.flow.Flow
-import java.io.File
 
 /**
  * STT 提供者接口。
  *
- * 主实现(v0.1):WhisperCppProvider — 端侧 Whisper.cpp
+ * 当前实现:[WhisperCppProvider](端侧 Whisper.cpp)、[QwenAsrProvider](端侧 Qwen3-ASR)。
  * 后续可扩展实现:
  * - SherpaOnnxProvider(端侧 ONNX,更轻量)
  * - SenseVoiceProvider(端侧中文优化)
  * - GoogleCloudSttProvider(云端,Huawei Nova 9 上不可用)
- * - AzureSttProvider(云端)
  *
  * 设计要点:
  * - 所有方法返回 AacResult,错误用 AacError.SttError 包装
- * - 流式转写返回 Flow<SttSegment>,离线转写返回 List<SttSegment>
+ * - 业务入口只有 [transcribePcm](Opus 解码由 Kotlin 层做);离线返回 List<SttSegment>
  * - 由 Provider 自行管理模型加载与生命周期
+ * - 语言路由由 [LanguageRouter] 统一处理,按 [handlesAutoLanguage] / [detectLanguage] 能力分派
  */
 interface SttProvider {
 
@@ -29,6 +27,13 @@ interface SttProvider {
 
     /** 支持的语言列表(ISO 639-1)*/
     val supportedLanguages: List<String>
+
+    /**
+     * 传 "auto" 时 provider 能否自己搞定语言判定。
+     * - true(如 Qwen):[LanguageRouter] 直接传 "auto" 给它。
+     * - false(如 Whisper):[LanguageRouter] 用 [detectLanguage] 做外部路由 + 双跑。
+     */
+    val handlesAutoLanguage: Boolean
 
     /**
      * 初始化模型。
@@ -49,25 +54,11 @@ interface SttProvider {
     ): AacResult<List<SttSegment>>
 
     /**
-     * 对完整音频文件做转写(离线/批处理模式)。
-     * @param audioFile 音频文件(Opus / WAV / FLAC)
-     * @param languageHint 语言提示("zh", "en", "auto")
+     * 主导语言检测,返回 (lang_code, prob) 或 null(失败 / 不支持)。
+     * 仅 [handlesAutoLanguage]=false 的 provider 需要实现(给 [LanguageRouter] 做外部路由);
+     * 自带检测的 provider 用默认实现返回 null 即可。
      */
-    suspend fun transcribeFile(
-        audioFile: File,
-        languageHint: String = "auto"
-    ): AacResult<List<SttSegment>>
-
-    /**
-     * 流式转写(实时)。
-     * @param audioStream 流式音频块(PCM 16kHz 16bit mono)
-     * @param languageHint 语言提示
-     * @return 流式输出转写片段
-     */
-    fun transcribeStream(
-        audioStream: Flow<ByteArray>,
-        languageHint: String = "auto"
-    ): Flow<SttSegment>
+    suspend fun detectLanguage(samples: FloatArray): Pair<String, Float>? = null
 
     /** 释放资源 */
     suspend fun release()
@@ -81,6 +72,10 @@ interface SttProvider {
  * @param confidence 置信度 0.0-1.0(部分实现可能不提供)
  * @param language 检测到的语言
  * @param speakerId 说话人 ID(v0.1 暂不支持,留接口)
+ *
+ * ⚠️ 主构造器签名被 native(NativeWhisper/NativeQwen JNI)硬编码 GetMethodID 调用:
+ * `(String,long,long,float,String,String)`。**不要往主构造器加参数**,否则 JNI 找不到
+ * 构造器,所有转写都会抛 NoSuchMethodError。新增字段一律放类体里(如 [needsReprocess])。
  */
 data class SttSegment(
     val text: String,
@@ -89,4 +84,10 @@ data class SttSegment(
     val confidence: Float = 0f,
     val language: String? = null,
     val speakerId: String? = null,
-)
+) {
+    /**
+     * 非英文占位标记。true = [LanguageRouter] 探到的非英文段,未做实时转写(text 为空),
+     * 应标 needsQwen 入库等 Qwen 原生语言重转。放类体而非主构造器以保 JNI 构造器签名不变。
+     */
+    var needsReprocess: Boolean = false
+}

@@ -63,8 +63,15 @@ class HallucinationFilter {
     companion object {
         private const val TAG = "HallucinationFilter"
 
-        /** 音量 gate(纯语音段 RMS),夜里实测正常说话 0.05+,环境噪声 0.005-0.02 */
-        const val AUDIO_RMS_GATE = 0.025f
+        /**
+         * 音量 gate(纯语音段 RMS)。夜里实测:正常近距离说话 0.05+,环境噪声 0.005-0.02。
+         *
+         * 2026-05-30 由 0.025 下调到 0.012:0.025 会把"隔空播放的媒体/远距离人声"
+         * (实测 YouTube 经扬声器跨房间到麦克风 RMS 0.004-0.02)整段当噪声丢掉。
+         * 代价:夜间静默幻觉防御变弱,更依赖 L2 黑名单 + L3 跨段去重兜底。
+         * TODO(v0.3):改成相对滚动噪声底的自适应 gate,或 Settings 可调。
+         */
+        const val AUDIO_RMS_GATE = 0.012f
 
         /** 跨段去重窗口 — 看最近这么多段是否出现过相同文本 */
         const val DEDUP_WINDOW = 20

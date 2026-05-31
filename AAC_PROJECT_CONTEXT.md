@@ -45,10 +45,10 @@ AAC = Ambient Audio Companion（全天候音频助手）
 | 平台 | Android only | jet 的所有测试设备都是 Android |
 | 语言 | Kotlin | 一等公民 |
 | UI | Jetpack Compose | 现代 Android 标准 |
-| 录音 | MediaRecorder API + Opus | 系统原生省电 |
-| STT | 端侧 Whisper.cpp(通过 SttProvider 接口) | jet 要求隐私一致性 |
+| 录音 | **AudioRecord + 自编码 Opus + VAD-driven 切片**(原 MediaRecorder,见 ADR-006) | 端侧 STT 要 raw PCM 喂 VAD |
+| STT | 端侧 **双模型**:Whisper.cpp 主 + Qwen3-ASR 离线重转(SttProvider 接口,见 ADR-007) | Whisper 实时稳、Qwen 质量高,互补 |
 | 存储 | Room + AndroidX Security EncryptedFile | 不手搓 AES |
-| 查询 | Anthropic API (Claude) | jet 已有账号 |
+| 查询 | Anthropic API (Claude),全量 context 无 FTS5(ADR-008) | jet 已有账号;200K context 够用 |
 | 后台 | ForegroundService + MediaSessionCompat | Android 标准做法 |
 | 最低 SDK | API 29 (Android 10) | 覆盖 95%+ 设备 |
 | 目标 SDK | API 34 (Android 14) | 应付最新权限模型 |
@@ -76,12 +76,17 @@ AAC = Ambient Audio Companion（全天候音频助手）
 - 注释中文优先(用户母语,省脑力)
 - 日志用 `Logger` 单例(不要直接 `Log.d`)
 
-## 当前进度
-- [x] Step 1:项目骨架(**当前**)
-- [ ] Step 2:录音 ForegroundService + 本地加密存储
-- [ ] Step 3:端侧 Whisper.cpp STT 管线
-- [ ] Step 4:Claude API 查询管线 + 简易 RAG
-- [ ] Step 5:朋友测试套件(告知书 + 同意屏 + 风险清单)
+## 当前进度(截至 2026-05-30)
+- [x] Step 1:项目骨架
+- [x] Step 2:录音 ForegroundService + 本地加密存储(已演进成 AudioRecord+VAD,ADR-006)
+- [x] Step 3:端侧 STT 管线(Whisper 主 + Qwen 重转,ADR-007)
+- [x] Step 4:Claude API 查询管线(全量 context,ADR-008)
+- [x] Step 5:朋友测试套件(告知书 + 同意屏 + 风险清单)
+- [x] 额外:来电自动暂停、设备能力自动选主模型、Whisper 幻觉三层防御、语言路由抽离(ADR-009)
+- [ ] v0.3 backlog:Qwen 重转自动触发 + thermal-aware(#57)、自适应 VAD 阈值、FTS5(按需)
+
+> 已发 v0.1 release tag。代码量 ~7100 行。设计现状以 `docs/v0.1-design.md` 数据流图 +
+> `docs/decisions.md` ADR-006~009 为准(初版草案部分已过时,相应处已标注)。
 
 ## 禁止做的事(Claude 你不要主动做)
 1. ❌ 不要建议把 App 发到 Google Play

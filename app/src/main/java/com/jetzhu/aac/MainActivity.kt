@@ -80,7 +80,43 @@ class MainActivity : ComponentActivity() {
         when (action) {
             "start" -> RecordingController.start(applicationContext)
             "stop" -> RecordingController.stop(applicationContext)
-            "test_stt" -> SttTester.runJfkTest(applicationContext)
+            "test_google_provider" -> {
+                SttTester.runGoogleProviderTest(applicationContext)
+                return true
+            }
+            "test_sherpa_provider" -> {
+                SttTester.runSherpaProviderTest(applicationContext)
+                return true
+            }
+            "set_primary_sherpa" -> {
+                com.jetzhu.aac.query.ApiKeyStore.setPrimarySttModel(
+                    applicationContext,
+                    com.jetzhu.aac.query.ApiKeyStore.SttModel.SHERPA_ZH_EN
+                )
+                Logger.i(TAG, "主 STT 模型已切到 sherpa-onnx 流式中英 (ensureProvider 会自动重建)")
+                return true
+            }
+            "set_primary_google" -> {
+                com.jetzhu.aac.query.ApiKeyStore.setPrimarySttModel(
+                    applicationContext,
+                    com.jetzhu.aac.query.ApiKeyStore.SttModel.GOOGLE_ONDEVICE
+                )
+                Logger.i(TAG, "主 STT 模型已切到 Google 端侧 (ensureProvider 会自动重建)")
+                return true
+            }
+            "probe_google_stt" -> {
+                // Stage 0:Google 端侧 STT 可行性探针(可用性 + EXTRA_AUDIO_SOURCE 文件喂入)。
+                // 异步 + 主线程回调,留 Activity 顶进程,看完日志手动返回。
+                SttTester.runGoogleOnDeviceProbe(applicationContext)
+                return true
+            }
+            "test_stt" -> {
+                SttTester.runJfkTest(applicationContext)
+                // 转写在协程里异步跑(~6s)。不能 finish — 否则 Activity 没了又没 FGS,
+                // 进程 ~10s 后被 cgroup-freeze,推理卡死(见 [[android-bg-process-freeze]])。
+                // 留空白 Activity 顶住进程,跟 test_qwen 同理。看完日志手动返回即可。
+                return true
+            }
             "test_stt_real" -> SttTester.runRealRecordingTest(applicationContext)
             "benchmark" -> SttTester.runModelBenchmark(applicationContext)
             "vad_poc" -> SttTester.runVadPoc(applicationContext)

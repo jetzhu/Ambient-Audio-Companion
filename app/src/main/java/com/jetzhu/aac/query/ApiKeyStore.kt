@@ -53,7 +53,7 @@ object ApiKeyStore {
         }
     }
 
-    const val DEFAULT_PRIMARY_LANG = "zh"
+    const val DEFAULT_PRIMARY_LANG = "en"   // 主工作语言:英文(非英文段标记给 Qwen)
     const val DEFAULT_SECONDARY_LANG = "en"
     // 真英文段 detect prob 常在 0.55-0.65,low=0.5 让灰色区扩大到 0.5-0.8 都走双跑
     const val DEFAULT_DETECT_LOW = 0.50f
@@ -76,8 +76,9 @@ object ApiKeyStore {
         AUTO(null, "自动检测", "推荐双语用户;每段独立判断 zh/en");
 
         companion object {
+            // 默认 AUTO:英文主语言实时转,非英文自动标记给 Qwen 离线重转(见 LanguageRouter)。
             fun fromKey(key: String?): TranscriptionLanguage =
-                entries.find { it.name == key } ?: CHINESE
+                entries.find { it.name == key } ?: AUTO
         }
     }
 
@@ -110,6 +111,20 @@ object ApiKeyStore {
             "Qwen3-ASR-0.6B Q8_0(高质量)",
             "1.35GB,Pixel 6a RTF 1.05,中英 WER 接近 0",
             "qwen3-asr-0.6b-q8_0.gguf",
+            true,
+        ),
+        GOOGLE_ONDEVICE(
+            "google_ondevice",
+            "Google 端侧(SODA)",
+            "0 体积(模型在系统),Pixel RTF ~0.85,质量高;需 GMS + API 33+,华为不可用",
+            "",
+            false,
+        ),
+        SHERPA_ZH_EN(
+            "sherpa_stream_zh_en",
+            "sherpa-onnx 流式(中英双语)",
+            "~141MB,RNN-T 流式无幻觉,全平台离线(含华为),原生中英",
+            "sherpa-stream-zh-en",  // externalFilesDir/models 下的子目录名
             true,
         );
 

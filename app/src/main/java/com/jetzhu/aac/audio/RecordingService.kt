@@ -18,7 +18,11 @@ import com.jetzhu.aac.crypto.EncryptedFileStore
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.RecordingDao
 import com.jetzhu.aac.data.RecordingEntity
+import com.jetzhu.aac.data.TranscriptSegmentDao
+import com.jetzhu.aac.data.TranscriptSegmentEntity
 import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.stt.LangText
+import com.jetzhu.aac.stt.SherpaOnnxProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +30,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,6 +40,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 后台录音前台服务(Step 6 重构版)。
@@ -55,7 +62,19 @@ class RecordingService : Service() {
 
     private lateinit var store: EncryptedFileStore
     private lateinit var dao: RecordingDao
+    private lateinit var transcriptDao: TranscriptSegmentDao
     private lateinit var notificationManager: NotificationManager
+
+    // ---- 实时转写(Stage D):sherpa-onnx 流式,直连 live PCM ----
+    // 录音的加密切片照旧;额外开一路把 PCM 喂 sherpa 流,endpoint 即时出段写库。
+    // 解耦:转写走独立 Channel + 协程,慢了只丢转写、绝不拖累录音/编码主路。
+    private var sherpaProvider: SherpaOnnxProvider? = null
+    private var transcriptChannel: Channel<FloatArray>? = null
+    private var transcriptJob: Job? = null
+    /** 流式会话开始的绝对时间(epoch ms);段绝对时间 = 此值 + seg 相对 ms */
+    @Volatile private var streamSessionStartMs: Long = 0L
+    /** 当前切片的 recordingId(段写库要 FK);openNewSlice 时生成 + 落占位行 */
+    @Volatile private var currentRecordingId: String? = null
 
     // 录音引擎(SharedFlow 出 PCM)
     private val audioEngine = AudioRecorderEngine()
@@ -74,7 +93,8 @@ class RecordingService : Service() {
     private val rotateMutex = Mutex()
 
     private var sessionStartMs: Long = 0L
-    private var completedSlices: Int = 0
+    // persistOldSlice 在多个并发协程里 ++,必须原子;collector / 通知线程也读它
+    private val completedSlices = AtomicInteger(0)
 
     private var collectJob: Job? = null
 
@@ -87,7 +107,10 @@ class RecordingService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = EncryptedFileStore(applicationContext)
-        dao = AacDatabase.get(applicationContext).recordingDao()
+        AacDatabase.get(applicationContext).let {
+            dao = it.recordingDao()
+            transcriptDao = it.transcriptDao()
+        }
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
         // 来电监听:通话开始 → 自动 PAUSE,通话结束 → 自动 RESUME
@@ -121,7 +144,7 @@ class RecordingService : Service() {
         }
 
         sessionStartMs = System.currentTimeMillis()
-        completedSlices = 0
+        completedSlices.set(0)
         startForegroundCompat(buildNotification())
 
         // 开第一片
@@ -137,6 +160,7 @@ class RecordingService : Service() {
 
         // 启录音 + 启 PCM 消费
         audioEngine.start(serviceScope)
+        startTranscription(sessionStartMs)
         publishRecordingState()
 
         collectJob = serviceScope.launch {
@@ -178,6 +202,7 @@ class RecordingService : Service() {
             // 3. 收尾当前切片(NonCancellable 保证落盘)
             withContext(NonCancellable) {
                 closeCurrentSlice(reason = "stop")
+                stopTranscription()
             }
             RecordingController.updateState(RecordingState.Idle)
             stopForegroundCompat()
@@ -205,6 +230,7 @@ class RecordingService : Service() {
                 collectJob = null
                 withContext(NonCancellable) {
                     closeCurrentSlice(reason = "pause")
+                    stopTranscription()
                 }
             }
             pausedResumeAtMs = newResumeAt
@@ -217,7 +243,7 @@ class RecordingService : Service() {
             RecordingController.updateState(
                 RecordingState.Paused(
                     sessionStartMs = sessionStartMs,
-                    completedSlices = completedSlices,
+                    completedSlices = completedSlices.get(),
                     resumeAtMs = newResumeAt,
                 )
             )
@@ -284,6 +310,7 @@ class RecordingService : Service() {
             return
         }
         audioEngine.start(serviceScope)
+        startTranscription(now)
         publishRecordingState()
 
         collectJob = serviceScope.launch {
@@ -318,6 +345,9 @@ class RecordingService : Service() {
     private suspend fun processFrame(pcm: FloatArray) {
         // 1. 喂 encoder
         currentEncoder?.encode(pcm)
+
+        // 1.5 喂实时转写(非阻塞;满了丢旧帧,只影响转写不拖累录音/编码)
+        transcriptChannel?.trySend(pcm)
 
         // 2. VAD 子帧分析
         // 拼接到 accum,按 480 samples 切
@@ -383,6 +413,7 @@ class RecordingService : Service() {
         val oldEncoder = currentEncoder
         val oldFile = currentTmpFile
         val oldStartMs = currentSliceStartMs
+        val oldRecordingId = currentRecordingId
         val newStartMs = System.currentTimeMillis()
         try {
             openNewSlice(newStartMs)
@@ -392,9 +423,9 @@ class RecordingService : Service() {
             return@withLock
         }
         // 异步收尾老切片
-        if (oldEncoder != null && oldFile != null) {
+        if (oldEncoder != null && oldFile != null && oldRecordingId != null) {
             serviceScope.launch {
-                persistOldSlice(oldEncoder, oldFile, oldStartMs, newStartMs)
+                persistOldSlice(oldRecordingId, oldEncoder, oldFile, oldStartMs, newStartMs)
             }
         }
     }
@@ -410,11 +441,34 @@ class RecordingService : Service() {
         currentSliceStartMs = startMs
         inSilenceMs = 0L
         vadAccum = FloatArray(0)
-        Logger.i(TAG, "切片开始: ${tmp.name}")
+        // 切片一开始就生成 id + 落占位行 — 实时转写段要靠它做 FK(切片要等旋转才持久化,
+        // 但段在录音过程中就产出了)。持久化时 insert REPLACE 同 id 把占位行补全。
+        val recId = UUID.randomUUID().toString()
+        currentRecordingId = recId
+        serviceScope.launch {
+            try {
+                dao.insert(
+                    RecordingEntity(
+                        id = recId,
+                        startTime = startMs,
+                        endTime = startMs,
+                        durationMs = 0L,
+                        filePath = "",                 // 占位,持久化时补
+                        fileSizeBytes = 0L,
+                        sampleRate = RecorderConfig.SAMPLE_RATE,
+                        bitrateBps = RecorderConfig.BITRATE_BPS,
+                    )
+                )
+            } catch (e: Throwable) {
+                Logger.w(TAG, "占位 recording 行插入失败", e)
+            }
+        }
+        Logger.i(TAG, "切片开始: ${tmp.name} (rec=$recId)")
     }
 
-    /** finish encoder + 加密 + 入库 + 删明文 */
+    /** finish encoder + 加密 + 更新占位行(同 id REPLACE)+ 删明文 */
     private suspend fun persistOldSlice(
+        recordingId: String,
         encoder: OpusEncoder,
         tmp: File,
         sliceStartMs: Long,
@@ -429,19 +483,19 @@ class RecordingService : Service() {
         }
 
         if (!tmp.exists() || tmp.length() == 0L) {
-            Logger.w(TAG, "切片文件为空,丢弃: ${tmp.name}")
+            Logger.w(TAG, "切片文件为空: ${tmp.name}(保留占位行 + 已出的实时转写段)")
             tmp.delete()
             return
         }
 
-        val id = UUID.randomUUID().toString()
-        val relPath = "recordings/$id.opus.enc"
+        val relPath = "recordings/$recordingId.opus.enc"
         when (val result = store.encryptInto(tmp, relPath)) {
             is AacResult.Success -> {
                 val enc = result.value
+                // 同 id REPLACE:把 openNewSlice 落的占位行补全(filePath/endTime/size)
                 dao.insert(
                     RecordingEntity(
-                        id = id,
+                        id = recordingId,
                         startTime = sliceStartMs,
                         endTime = endMs,
                         durationMs = endMs - sliceStartMs,
@@ -451,7 +505,7 @@ class RecordingService : Service() {
                         bitrateBps = RecorderConfig.BITRATE_BPS,
                     )
                 )
-                completedSlices++
+                completedSlices.incrementAndGet()
                 Logger.i(
                     TAG,
                     "切片入库: $relPath (${endMs - sliceStartMs}ms, ${enc.length()}B)"
@@ -460,7 +514,8 @@ class RecordingService : Service() {
                 refreshNotification()
             }
             is AacResult.Failure -> {
-                Logger.e(TAG, "加密失败,丢弃切片: ${result.error.message}")
+                // 加密失败:留着占位行 + 实时转写段(文本才是价值),只是没音频可重转
+                Logger.e(TAG, "加密失败,切片无音频(转写保留): ${result.error.message}")
             }
         }
         tmp.delete()
@@ -471,11 +526,90 @@ class RecordingService : Service() {
         val encoder = currentEncoder
         val tmp = currentTmpFile
         val startMs = currentSliceStartMs
+        val recId = currentRecordingId
         currentEncoder = null
         currentTmpFile = null
-        if (encoder != null && tmp != null) {
+        if (encoder != null && tmp != null && recId != null) {
             Logger.i(TAG, "closeCurrentSlice($reason): persisting ${tmp.name}")
-            persistOldSlice(encoder, tmp, startMs, System.currentTimeMillis())
+            persistOldSlice(recId, encoder, tmp, startMs, System.currentTimeMillis())
+        }
+    }
+
+    // ---------------- 实时转写(sherpa-onnx 流式)----------------
+
+    /** 开一路实时转写:独立 Channel + 协程,绝不阻塞录音主路。 */
+    private fun startTranscription(sessionStartMs: Long) {
+        streamSessionStartMs = sessionStartMs
+        val ch = Channel<FloatArray>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        transcriptChannel = ch
+        transcriptJob = serviceScope.launch(Dispatchers.Default) {
+            val provider = ensureSherpa() ?: run {
+                Logger.w(TAG, "实时转写跳过 — sherpa 不可用(模型未 push?)")
+                return@launch
+            }
+            val session = provider.newStreamSession() ?: return@launch
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+            Logger.i(TAG, "实时转写会话启动")
+            try {
+                for (pcm in ch) {
+                    val segs = try {
+                        session.feed(pcm)
+                    } catch (e: Throwable) {
+                        Logger.w(TAG, "sherpa feed 异常", e); emptyList()
+                    }
+                    for (seg in segs) writeLiveSegment(seg)
+                }
+                session.finish()?.let { writeLiveSegment(it) } // channel 关闭 → 收尾残段
+            } catch (e: Throwable) {
+                Logger.e(TAG, "实时转写协程异常", e)
+            }
+            Logger.i(TAG, "实时转写会话结束")
+        }
+    }
+
+    /** 关闭转写 channel(协程 drain 完 + flush 残段后自然结束),join。 */
+    private suspend fun stopTranscription() {
+        transcriptChannel?.close()
+        transcriptChannel = null
+        transcriptJob?.join()
+        transcriptJob = null
+    }
+
+    /** 懒加载 sherpa(整进程一次,跨 start/stop 复用,避免每次重载 ~几百 MB)。 */
+    private suspend fun ensureSherpa(): SherpaOnnxProvider? {
+        sherpaProvider?.let { return it }
+        val dir = File(getExternalFilesDir("models"), "sherpa-stream-zh-en")
+        if (!dir.isDirectory) {
+            Logger.w(TAG, "sherpa 模型目录不存在: ${dir.absolutePath}")
+            return null
+        }
+        val p = SherpaOnnxProvider(dir.absolutePath)
+        return when (val r = p.initialize()) {
+            is AacResult.Success -> { sherpaProvider = p; p }
+            is AacResult.Failure -> { Logger.e(TAG, "sherpa 初始化失败: ${r.error.message}"); null }
+        }
+    }
+
+    /** 把一段实时转写写库:绝对时间 → 当前切片的相对时间,挂当前切片 recordingId。 */
+    private suspend fun writeLiveSegment(seg: SherpaOnnxProvider.StreamSession.Seg) {
+        val recId = currentRecordingId ?: return
+        val sliceStart = currentSliceStartMs
+        val relStart = (streamSessionStartMs + seg.startMs - sliceStart).coerceAtLeast(0L)
+        val relEnd = (streamSessionStartMs + seg.endMs - sliceStart).coerceAtLeast(relStart)
+        val lang = if (LangText.chineseCharRatio(seg.text) >= LangText.HAN_RATIO_PRIMARY_KEEP) "zh" else "en"
+        try {
+            transcriptDao.insert(
+                TranscriptSegmentEntity(
+                    recordingId = recId,
+                    text = seg.text,
+                    startMs = relStart,
+                    endMs = relEnd,
+                    language = lang,
+                )
+            )
+            Logger.i(TAG, "实时段[+${relStart}ms]: ${seg.text.take(60)}")
+        } catch (e: Throwable) {
+            Logger.w(TAG, "写实时转写段失败(FK?): ${e.message}")
         }
     }
 
@@ -484,7 +618,7 @@ class RecordingService : Service() {
             RecordingState.Recording(
                 sessionStartMs = sessionStartMs,
                 currentSliceStartMs = currentSliceStartMs,
-                completedSlices = completedSlices,
+                completedSlices = completedSlices.get(),
             )
         )
     }
@@ -539,7 +673,7 @@ class RecordingService : Service() {
                 val elapsed = if (sessionStartMs > 0) System.currentTimeMillis() - sessionStartMs else 0
                 Quad(
                     "AAC 正在录音",
-                    "已录 ${formatElapsed(elapsed)} · $completedSlices 段",
+                    "已录 ${formatElapsed(elapsed)} · ${completedSlices.get()} 段",
                     stopPi,
                     "停止"
                 )
@@ -599,6 +733,7 @@ class RecordingService : Service() {
         Logger.i(TAG, "RecordingService onDestroy")
         try { callListener.stop() } catch (_: Throwable) {}
         try { audioEngine.stop() } catch (_: Throwable) {}
+        try { transcriptChannel?.close(); transcriptJob?.cancel() } catch (_: Throwable) {}
         try { vad.close() } catch (_: Throwable) {}
         currentEncoder?.let {
             try { it.finish() } catch (_: Throwable) {}

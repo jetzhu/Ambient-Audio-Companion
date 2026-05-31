@@ -19,4 +19,6 @@ data class TranscriptWithTime(
     val qwenText: String? = null,
     /** Qwen 重转完成时间(epoch ms),null = 未重转 */
     val qwenAt: Long? = null,
+    /** 非英文待 Qwen 标记。true 且 qwenText 为空 → UI 显示占位 marker。 */
+    val needsQwen: Boolean? = null,
 )

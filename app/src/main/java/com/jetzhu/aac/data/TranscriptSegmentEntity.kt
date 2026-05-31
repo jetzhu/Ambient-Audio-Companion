@@ -66,4 +66,12 @@ data class TranscriptSegmentEntity(
 
     /** Qwen 重转完成时间(epoch ms),null = 未重转 */
     val qwenAt: Long? = null,
+
+    /**
+     * 非英文标记。true = 实时 Whisper 探测到这段不是英文(主工作语言),
+     * 没用英文 prior 硬转(会出乱码),只存了个占位 marker(text 为空),
+     * 等 Qwen 离线用原生语言转。[language] 记探测到的语言码。
+     * null/false = 正常英文段(或旧数据)。Reprocessor 优先处理 needsQwen 段。
+     */
+    val needsQwen: Boolean? = null,
 )

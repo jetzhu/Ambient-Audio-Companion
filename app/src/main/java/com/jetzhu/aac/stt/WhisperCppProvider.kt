@@ -4,12 +4,9 @@ import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
  * Whisper.cpp 端侧实现。
@@ -40,6 +37,8 @@ class WhisperCppProvider(
     override val supportedLanguages: List<String> = listOf(
         "auto", "en", "zh", "ja", "es", "fr", "de", "ru", "ko"
     )
+    /** Whisper 的 "auto" 检测在嘈杂 / 双语场景不稳,改由 [LanguageRouter] 外部路由。 */
+    override val handlesAutoLanguage: Boolean = false
 
     private var ctxPtr: Long = 0L
     private val mutex = Mutex()
@@ -102,30 +101,12 @@ class WhisperCppProvider(
         }
     }
 
-    override suspend fun transcribeFile(
-        audioFile: File,
-        languageHint: String,
-    ): AacResult<List<SttSegment>> {
-        return AacResult.Failure(
-            AacError.SttError(
-                "WhisperCppProvider 不实现 transcribeFile — 用 transcribePcm 直接传 PCM"
-            )
-        )
-    }
-
-    override fun transcribeStream(
-        audioStream: Flow<ByteArray>,
-        languageHint: String,
-    ): Flow<SttSegment> = flow {
-        throw UnsupportedOperationException("WhisperCppProvider 不支持流式(v0.1)")
-    }
-
     /**
      * 主导语言检测。返回 (lang_code, prob) 或 null(失败)。
      * 比转写便宜得多 — 只跑 encoder 一次。
      * 低 prob(<0.5)通常是 silence 主导音频,调用方应该 fallback。
      */
-    suspend fun detectLanguage(samples: FloatArray): Pair<String, Float>? = withContext(Dispatchers.IO) {
+    override suspend fun detectLanguage(samples: FloatArray): Pair<String, Float>? = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (ctxPtr == 0L) {
                 Logger.w(TAG, "detectLanguage: Whisper 未初始化")

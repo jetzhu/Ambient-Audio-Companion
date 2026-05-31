@@ -44,6 +44,9 @@ object QueryEngine {
         windowLabel: String,
     ): String {
         val df = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+        // 跳过"非英文待 Qwen"占位段(text 空且未重转)— 别给 Claude 喂空行。
+        // Qwen 转完后 qwenText 有值,这些段会自动重新纳入。
+        val usable = segments.filter { !it.qwenText.isNullOrBlank() || it.text.isNotBlank() }
         return buildString {
             appendLine("你是用户的私人音频回顾助手。用户打开了一个 App,后台持续录音 + 端侧 Whisper 转写,")
             appendLine("你的任务是基于这些转写记录如实回答用户的问题。")
@@ -55,14 +58,16 @@ object QueryEngine {
             appendLine("3. 回答用中文,简洁,直接给结论,需要时附上时间戳引用。")
             appendLine("4. 如果转写记录里找不到与问题相关的内容,坦白说\"没找到\"。")
             appendLine()
-            appendLine("以下是【$windowLabel】的转写记录(共 ${segments.size} 段,按时间正序):")
+            appendLine("以下是【$windowLabel】的转写记录(共 ${usable.size} 段,按时间正序):")
             appendLine("---")
-            for (s in segments) {
+            for (s in usable) {
                 val time = df.format(Date(s.absoluteStartMs))
                 append("[")
                 append(time)
                 append("] ")
-                appendLine(s.text)
+                // 优先用 Qwen 离线重转的文本(错字率远低于 Whisper base-q5_1);
+                // 未重转的段回退到 Whisper 原文。
+                appendLine(s.qwenText ?: s.text)
             }
             appendLine("---")
         }

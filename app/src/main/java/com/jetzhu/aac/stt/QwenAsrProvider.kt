@@ -4,8 +4,6 @@ import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,6 +33,8 @@ class QwenAsrProvider(
         "auto", "zh", "en", "yue", "ja", "ko", "de", "fr", "es",
         "it", "pt", "ru", "ar", "hi", "th", "vi", "id", "ms",
     )
+    /** Qwen 自带语言检测,"auto" 直接传给它即可。 */
+    override val handlesAutoLanguage: Boolean = true
 
     private var ctxPtr: Long = 0L
     private val mutex = Mutex()
@@ -97,22 +97,6 @@ class QwenAsrProvider(
                 AacResult.Failure(AacError.SttError("转写异常: ${e.message}", e))
             }
         }
-    }
-
-    override suspend fun transcribeFile(
-        audioFile: File,
-        languageHint: String,
-    ): AacResult<List<SttSegment>> {
-        return AacResult.Failure(
-            AacError.SttError("QwenAsrProvider 不实现 transcribeFile — 用 transcribePcm 直接传 PCM")
-        )
-    }
-
-    override fun transcribeStream(
-        audioStream: Flow<ByteArray>,
-        languageHint: String,
-    ): Flow<SttSegment> = flow {
-        throw UnsupportedOperationException("QwenAsrProvider 不支持流式(v0.1)")
     }
 
     override suspend fun release() {

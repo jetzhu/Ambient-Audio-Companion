@@ -10,6 +10,7 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.crypto.EncryptedFileStore
 import com.jetzhu.aac.data.AacDatabase
+import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,9 +55,11 @@ object SttTester {
                 )
 
                 // 3. 初始化 Whisper
+                // nThreads=2:Tensor G1 等异构 SoC 上 2 比 4 快 ~11x(见 [[whisper-thread-pin]]),
+                // 跟 WhisperCppProvider 默认一致,避免测出来的 RTF 误导。
                 val provider = WhisperCppProvider(
                     modelPath = modelFile.absolutePath,
-                    nThreads = 4
+                    nThreads = 2
                 )
                 when (val r = provider.initialize()) {
                     is AacResult.Failure -> {
@@ -89,6 +92,165 @@ object SttTester {
             } catch (e: Throwable) {
                 Logger.e(TAG, "测试异常", e)
             }
+        }
+    }
+
+    /**
+     * Stage 0 探针(Google 端侧 STT 可行性,见 ADR-011 / SODA 调研)。
+     *
+     * 回答三个 make-or-break 问题:
+     * 1. 这台设备有没有 Google 端侧识别引擎?(isOnDeviceRecognitionAvailable)
+     * 2. 它认不认 EXTRA_AUDIO_SOURCE — 能不能喂我们存好的 PCM(而不是只能开麦克风)?
+     * 3. 喂 jfk.wav(已知英文)能不能转出正确文本?
+     *
+     * SpeechRecognizer 必须在带 Looper 的线程(主线程)创建 + 调用,回调也在主线程。
+     * 喂音频走 ParcelFileDescriptor pipe:读端给识别器,写端后台线程写 16-bit PCM。
+     */
+    fun runGoogleOnDeviceProbe(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            Logger.e(TAG, "Google 端侧探针:需要 API 33+,当前 ${android.os.Build.VERSION.SDK_INT}")
+            return
+        }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        handler.post {
+            val available = android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            Logger.i(TAG, "=== Google 端侧探针 ===")
+            Logger.i(TAG, "isOnDeviceRecognitionAvailable = $available")
+            if (!available) {
+                Logger.e(TAG, "本机无 Google 端侧识别引擎(无 GMS / 未装语言包 / 不支持)→ 端侧 fast-path 不可用")
+                return@post
+            }
+            val recognizer = try {
+                android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } catch (e: Throwable) {
+                Logger.e(TAG, "createOnDeviceSpeechRecognizer 失败", e)
+                return@post
+            }
+
+            // 读 jfk.wav → 16-bit PCM 字节
+            val pcmBytes = try {
+                val floats = context.assets.open(WAV_ASSET).use { WavReader.readPcm16Mono(it) }
+                val bb = ByteBuffer.allocate(floats.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (v in floats) bb.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+                bb.array()
+            } catch (e: Throwable) {
+                Logger.e(TAG, "读 jfk.wav 失败", e); recognizer.destroy(); return@post
+            }
+
+            val pipe = ParcelFileDescriptor.createPipe()
+            val readFd = pipe[0]
+            val writeFd = pipe[1]
+
+            val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+                putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                // 关键:喂存好的 PCM,而不是麦克风
+                putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+                putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT)
+                putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
+                putExtra(android.speech.RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            }
+
+            recognizer.setRecognitionListener(object : android.speech.RecognitionListener {
+                override fun onReadyForSpeech(params: android.os.Bundle?) = Logger.i(TAG, "probe onReadyForSpeech")
+                override fun onBeginningOfSpeech() = Logger.i(TAG, "probe onBeginningOfSpeech")
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() = Logger.i(TAG, "probe onEndOfSpeech")
+                override fun onError(error: Int) {
+                    Logger.e(TAG, "probe onError code=$error (${errName(error)}) — 若 EXTRA_AUDIO_SOURCE 不被支持通常报这里")
+                    recognizer.destroy()
+                }
+                override fun onResults(results: android.os.Bundle?) {
+                    val txt = results?.getStringArrayList(
+                        android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    Logger.i(TAG, "✅ probe onResults: \"$txt\"")
+                    Logger.i(TAG, "=== 端侧探针结束:文件喂入可用 ===")
+                    recognizer.destroy()
+                }
+                override fun onPartialResults(partialResults: android.os.Bundle?) {
+                    val txt = partialResults?.getStringArrayList(
+                        android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!txt.isNullOrBlank()) Logger.i(TAG, "probe partial: \"$txt\"")
+                }
+                override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
+            })
+
+            // 后台线程把 PCM 写进 pipe 写端,写完关闭(关闭 = 音频结束,识别器出 onResults)
+            scope.launch {
+                try {
+                    ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { os ->
+                        os.write(pcmBytes); os.flush()
+                    }
+                    Logger.i(TAG, "probe: 已写入 ${pcmBytes.size}B PCM 到 pipe 并关闭写端")
+                } catch (e: Throwable) {
+                    Logger.e(TAG, "probe: 写 PCM 失败", e)
+                }
+            }
+
+            recognizer.startListening(intent)
+            Logger.i(TAG, "probe: startListening 已调用,等回调…")
+        }
+    }
+
+    private fun errName(code: Int): String = when (code) {
+        android.speech.SpeechRecognizer.ERROR_NO_MATCH -> "NO_MATCH"
+        android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "SPEECH_TIMEOUT"
+        android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "RECOGNIZER_BUSY"
+        android.speech.SpeechRecognizer.ERROR_CLIENT -> "CLIENT"
+        android.speech.SpeechRecognizer.ERROR_AUDIO -> "AUDIO"
+        android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "INSUFFICIENT_PERMISSIONS"
+        android.speech.SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT -> "CANNOT_CHECK_SUPPORT"
+        android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "LANGUAGE_NOT_SUPPORTED"
+        android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "LANGUAGE_UNAVAILABLE"
+        else -> "code $code"
+    }
+
+    /** 端到端测试 SherpaOnnxProvider(流式 transducer)跑 jfk.wav。 */
+    fun runSherpaProviderTest(context: Context) {
+        scope.launch {
+            Logger.i(TAG, "=== SherpaOnnxProvider 测试 ===")
+            val dir = File(context.getExternalFilesDir("models"), "sherpa-stream-zh-en")
+            val provider = SherpaOnnxProvider(dir.absolutePath)
+            when (val r = provider.initialize()) {
+                is AacResult.Failure -> { Logger.e(TAG, "init 失败: ${r.error.message}"); return@launch }
+                is AacResult.Success -> Logger.i(TAG, "init OK")
+            }
+            val pcm = context.assets.open(WAV_ASSET).use { WavReader.readPcm16Mono(it) }
+            when (val r = provider.transcribePcm(pcm, "auto")) {
+                is AacResult.Success -> {
+                    Logger.i(TAG, "✅ 结果(${r.value.size} 段):")
+                    r.value.forEach { Logger.i(TAG, "   [${it.startMs}→${it.endMs}ms] ${it.text}") }
+                }
+                is AacResult.Failure -> Logger.e(TAG, "转写失败: ${r.error.message}")
+            }
+            provider.release()
+            Logger.i(TAG, "=== SherpaOnnxProvider 测试结束 ===")
+        }
+    }
+
+    /** 端到端测试 GoogleOnDeviceProvider(分段会话 + 结果累积)跑 jfk.wav。 */
+    fun runGoogleProviderTest(context: Context) {
+        scope.launch {
+            Logger.i(TAG, "=== GoogleOnDeviceProvider 测试 ===")
+            val provider = GoogleOnDeviceProvider(context)
+            when (val r = provider.initialize()) {
+                is AacResult.Failure -> { Logger.e(TAG, "init 失败: ${r.error.message}"); return@launch }
+                is AacResult.Success -> Logger.i(TAG, "init OK")
+            }
+            val pcm = context.assets.open(WAV_ASSET).use { WavReader.readPcm16Mono(it) }
+            when (val r = provider.transcribePcm(pcm, "en")) {
+                is AacResult.Success -> {
+                    Logger.i(TAG, "✅ 结果(${r.value.size} 段):")
+                    r.value.forEach { Logger.i(TAG, "   [${it.startMs}→${it.endMs}ms] ${it.text}") }
+                }
+                is AacResult.Failure -> Logger.e(TAG, "转写失败: ${r.error.message}")
+            }
+            provider.release()
+            Logger.i(TAG, "=== GoogleOnDeviceProvider 测试结束 ===")
         }
     }
 

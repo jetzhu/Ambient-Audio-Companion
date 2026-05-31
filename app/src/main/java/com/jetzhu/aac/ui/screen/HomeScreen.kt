@@ -242,7 +242,13 @@ private fun TranscriptItem(ts: TranscriptWithTime) {
     // Qwen 重转过 → 优先显示 Qwen 文本 + ✨ 标记;长按切回查看 Whisper 原文
     var showQwen by remember(ts.id) { mutableStateOf(true) }
     val hasQwen = !ts.qwenText.isNullOrBlank()
-    val displayText = if (hasQwen && showQwen) ts.qwenText!! else ts.text
+    // 非英文段:实时没转(text 空),等 Qwen 离线原生语言重转 → 显示占位 marker
+    val foreignPending = ts.needsQwen == true && !hasQwen
+    val displayText = when {
+        hasQwen && showQwen -> ts.qwenText!!
+        foreignPending -> "🌐 ${ts.language ?: "非英文"} · 待 Qwen 转写"
+        else -> ts.text
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()

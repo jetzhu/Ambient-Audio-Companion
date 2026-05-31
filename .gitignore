@@ -30,6 +30,14 @@ api-keys.properties
 # Whisper 模型(几十 MB 大文件,每个 dev 用 scripts/fetch-models 自取)
 app/src/main/assets/models/
 
+# sherpa-onnx 预编译 native 库(~34MB 二进制,不进 git;用 scripts/fetch-sherpa.sh 自取)
+# 注意:com/k2fsa/**/*.kt 是源码,照常提交;只忽略 .so
+app/src/main/jniLibs/**/*.so
+
+# 临时下载目录
+.sherpa_tmp/
+.sherpa_model_tmp/
+
 # 录音和转写测试数据
 test-recordings/
 test-transcripts/

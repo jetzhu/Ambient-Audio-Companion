@@ -17,7 +17,6 @@ import kotlinx.coroutines.launch
 class AacApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private lateinit var scheduler: TranscriptionScheduler
 
     override fun onCreate() {
         super.onCreate()
@@ -44,10 +43,9 @@ class AacApplication : Application() {
             val segCount = db.transcriptDao().count()
             Logger.i(TAG, "数据库预热完成 — recordings=$recCount, transcript_segments=$segCount")
         }
-        // 启动转写调度器 — 自动消费未转写的 Recording
-        scheduler = TranscriptionScheduler(this, appScope, defaultLanguage = "zh")
-        schedulerSingleton = scheduler
-        scheduler.start()
+        // Stage D 起:实时转写改由 RecordingService 直连 sherpa-onnx 流式完成。
+        // TranscriptionScheduler(Whisper 批量 + RMS gate)已退役,不再启动 —
+        // 否则会对实时已转写的切片重复跑 Whisper。Qwen 离线重转(QwenReprocessor)独立保留。
     }
 
     companion object {
