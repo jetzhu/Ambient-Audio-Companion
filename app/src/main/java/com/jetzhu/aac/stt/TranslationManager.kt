@@ -7,8 +7,10 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.query.ClaudeProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +40,11 @@ object TranslationManager {
     private val _mode = MutableStateFlow(ApiKeyStore.TransMode.ORIGINAL)
     val mode: StateFlow<ApiKeyStore.TransMode> = _mode.asStateFlow()
 
+    private val _backend = MutableStateFlow(ApiKeyStore.TransBackend.MLKIT)
+    val backend: StateFlow<ApiKeyStore.TransBackend> = _backend.asStateFlow()
+
+    @Volatile private var appContext: Context? = null
+
     /** zh、en 语言模型是否就位(共享,任一方向下完即全有)。 */
     private val _model = MutableStateFlow(ModelStatus.UNKNOWN)
     val model: StateFlow<ModelStatus> = _model.asStateFlow()
@@ -47,8 +54,10 @@ object TranslationManager {
     private val cache = ConcurrentHashMap<String, String>()  // key "$target:$text"
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         _enabled.value = ApiKeyStore.isTranslationEnabled(context)
         _mode.value = ApiKeyStore.getTransMode(context)
+        _backend.value = ApiKeyStore.getTransBackend(context)
     }
 
     fun setEnabled(context: Context, b: Boolean) {
@@ -59,6 +68,11 @@ object TranslationManager {
     fun setMode(context: Context, m: ApiKeyStore.TransMode) {
         ApiKeyStore.setTransMode(context, m)
         _mode.value = m
+    }
+
+    fun setBackend(context: Context, b: ApiKeyStore.TransBackend) {
+        ApiKeyStore.setTransBackend(context, b)
+        _backend.value = b
     }
 
     private fun mlLang(code: String) =
@@ -100,20 +114,43 @@ object TranslationManager {
      */
     suspend fun translate(text: String, sourceLang: String, target: String): String? {
         if (text.isBlank() || sourceLang == target) return null
-        val key = "$target:$text"
+        val backend = _backend.value
+        val key = "${backend.name}:$target:$text"
         cache[key]?.let { return it }
-        return try {
-            val t = getTranslator(target)
-            if (_model.value != ModelStatus.READY) {
-                t.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
-                _model.value = ModelStatus.READY
-            }
-            val out = t.translate(text).await()
-            cache[key] = out
-            out
-        } catch (e: Throwable) {
-            Logger.w(TAG, "翻译失败: ${e.message}")
-            null
+        val out = when (backend) {
+            ApiKeyStore.TransBackend.CLAUDE -> claudeTranslate(text, target) ?: mlkitTranslate(text, target)
+            // MLKIT 直接走;QWEN_LOCAL 端侧 LLM 未实现 → 暂回退 ML Kit
+            else -> mlkitTranslate(text, target)
+        }
+        if (out != null) cache[key] = out
+        return out
+    }
+
+    /** ML Kit 端侧 NMT(快,质量中)。 */
+    private suspend fun mlkitTranslate(text: String, target: String): String? = try {
+        val t = getTranslator(target)
+        if (_model.value != ModelStatus.READY) {
+            t.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+            _model.value = ModelStatus.READY
+        }
+        t.translate(text).await()
+    } catch (e: Throwable) {
+        Logger.w(TAG, "ML Kit 翻译失败: ${e.message}")
+        null
+    }
+
+    /** Claude 云端翻译(质量最佳,需 API key;逐段调用)。无 key 返回 null → 调用方回退 ML Kit。 */
+    private suspend fun claudeTranslate(text: String, target: String): String? {
+        val ctx = appContext ?: return null
+        val apiKey = ApiKeyStore.getApiKey(ctx) ?: return null
+        val model = ApiKeyStore.getModel(ctx)
+        val tgtName = if (target == "zh") "Simplified Chinese" else "English"
+        val sys = "You are a professional translator. Translate the user's text to $tgtName. " +
+            "The input may be noisy speech-to-text; infer the intended meaning and produce a natural, fluent translation. " +
+            "Output ONLY the translation — no quotes, no notes, no original text."
+        return when (val r = ClaudeProvider(apiKey, model).ask(sys, text, model)) {
+            is AacResult.Success -> r.value.trim().ifBlank { null }
+            is AacResult.Failure -> { Logger.w(TAG, "Claude 翻译失败: ${r.error.message}"); null }
         }
     }
 

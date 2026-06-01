@@ -35,6 +35,7 @@ object ApiKeyStore {
     private const val KEY_STT_INPUT_LOCALE = "stt_input_locale"         // Google SODA 输入识别语言(仅 Google 用)
     private const val KEY_TRANSLATION_ENABLED = "translation_enabled"   // 输出翻译总开关(默认关)
     private const val KEY_TRANSLATION_MODE = "translation_mode"         // 扁平 5 选项(含目标语言)
+    private const val KEY_TRANSLATION_BACKEND = "translation_backend"   // 翻译后端 ML Kit/Claude/Qwen
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -83,6 +84,16 @@ object ApiKeyStore {
 
         companion object {
             fun fromKey(key: String?): TransMode = entries.find { it.name == key } ?: ORIGINAL
+        }
+    }
+
+    /** 翻译后端(三档,默认 ML Kit)。 */
+    enum class TransBackend(val labelRes: Int) {
+        MLKIT(R.string.backend_mlkit),
+        CLAUDE(R.string.backend_claude),
+        QWEN_LOCAL(R.string.backend_qwen);
+        companion object {
+            fun fromKey(key: String?): TransBackend = entries.find { it.name == key } ?: MLKIT
         }
     }
 
@@ -324,6 +335,14 @@ object ApiKeyStore {
 
     fun setTransMode(context: Context, mode: TransMode) {
         getPrefs(context).edit().putString(KEY_TRANSLATION_MODE, mode.name).apply()
+    }
+
+    /** 翻译后端(默认 ML Kit) */
+    fun getTransBackend(context: Context): TransBackend =
+        TransBackend.fromKey(getPrefs(context).getString(KEY_TRANSLATION_BACKEND, null))
+
+    fun setTransBackend(context: Context, b: TransBackend) {
+        getPrefs(context).edit().putString(KEY_TRANSLATION_BACKEND, b.name).apply()
     }
 
     /** VAD 句尾静音阈值(ms),Scheduler 解码后切句用 */

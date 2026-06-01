@@ -60,6 +60,13 @@
     <string name="set_clear">Clear API credentials</string>
 
     <!-- Settings: app language -->
+    <!-- Translation backend (3 tiers) -->
+    <string name="set_trans_backend">Translation backend</string>
+    <string name="backend_mlkit">ML Kit (on-device, fast, default)</string>
+    <string name="backend_claude">Claude (cloud, best quality, needs API key)</string>
+    <string name="backend_qwen">Qwen on-device LLM (experimental — falls back to ML Kit)</string>
+    <string name="set_trans_claude_note">Uses your Claude API key above; no model download. Per-segment calls — mind usage.</string>
+
     <!-- Translation display modes (flat 5) -->
     <string name="trans_mode_original">Original</string>
     <string name="trans_mode_zh">To 中文</string>

@@ -60,6 +60,13 @@
     <string name="set_clear">清除 API 凭据</string>
 
     <!-- 设置:界面语言 -->
+    <!-- 翻译后端(三档) -->
+    <string name="set_trans_backend">翻译后端</string>
+    <string name="backend_mlkit">ML Kit(端侧,快,默认)</string>
+    <string name="backend_claude">Claude(云端,质量最佳,需 API key)</string>
+    <string name="backend_qwen">Qwen 端侧 LLM(实验·开发中,暂回退 ML Kit)</string>
+    <string name="set_trans_claude_note">用上面的 Claude API key,无需下载模型。逐段调用,注意用量。</string>
+
     <!-- 翻译显示模式(扁平 5 选项) -->
     <string name="trans_mode_original">原文</string>
     <string name="trans_mode_zh">译·中文</string>

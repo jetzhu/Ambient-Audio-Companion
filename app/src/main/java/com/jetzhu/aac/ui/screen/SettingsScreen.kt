@@ -438,21 +438,44 @@ fun SettingsScreen() {
         }
         if (transEnabled) {
             // 目标语言已并入时间线顶栏的「显示」模式选择(原文/译·中/译·英/双语·中/双语·英)
-            val mStatus = transModel
-            val msg = when (mStatus) {
-                TranslationManager.ModelStatus.READY -> stringResource(R.string.trans_mdl_ready)
-                TranslationManager.ModelStatus.DOWNLOADING -> stringResource(R.string.trans_mdl_downloading)
-                TranslationManager.ModelStatus.FAILED -> stringResource(R.string.trans_mdl_failed)
-                TranslationManager.ModelStatus.UNKNOWN -> stringResource(R.string.trans_mdl_unknown)
+            val transBackend by TranslationManager.backend.collectAsState()
+            Text(stringResource(R.string.set_trans_backend), style = MaterialTheme.typography.labelMedium)
+            for (b in ApiKeyStore.TransBackend.entries) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = transBackend == b,
+                        onClick = { TranslationManager.setBackend(context, b) },
+                    )
+                    Text(stringResource(b.labelRes), modifier = Modifier.padding(start = 4.dp))
+                }
             }
-            Text(
-                msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (mStatus == TranslationManager.ModelStatus.FAILED)
-                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-            )
-            OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
-                Text(stringResource(R.string.set_trans_dl))
+            if (transBackend == ApiKeyStore.TransBackend.CLAUDE) {
+                Text(
+                    stringResource(R.string.set_trans_claude_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                // ML Kit(及暂回退到它的 Qwen)需要端侧语言模型
+                val mStatus = transModel
+                val msg = when (mStatus) {
+                    TranslationManager.ModelStatus.READY -> stringResource(R.string.trans_mdl_ready)
+                    TranslationManager.ModelStatus.DOWNLOADING -> stringResource(R.string.trans_mdl_downloading)
+                    TranslationManager.ModelStatus.FAILED -> stringResource(R.string.trans_mdl_failed)
+                    TranslationManager.ModelStatus.UNKNOWN -> stringResource(R.string.trans_mdl_unknown)
+                }
+                Text(
+                    msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (mStatus == TranslationManager.ModelStatus.FAILED)
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
+                    Text(stringResource(R.string.set_trans_dl))
+                }
             }
         }
 

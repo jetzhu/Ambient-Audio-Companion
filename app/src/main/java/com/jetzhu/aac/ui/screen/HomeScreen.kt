@@ -163,9 +163,10 @@ private fun SegmentRow(ts: TranscriptWithTime) {
 
     val transEnabled by TranslationManager.enabled.collectAsState()
     val mode by TranslationManager.mode.collectAsState()
+    val backend by TranslationManager.backend.collectAsState()
     val needTranslate = transEnabled && !foreignPending && mode.translate
     val srcLang = remember(ts.id, baseText) { ts.language ?: if (hasCjk(baseText)) "zh" else "en" }
-    val translated by produceState<String?>(null, ts.id, baseText, mode, transEnabled) {
+    val translated by produceState<String?>(null, ts.id, baseText, mode, backend, transEnabled) {
         val tgt = mode.target
         value = if (needTranslate && tgt != null) TranslationManager.translate(baseText, srcLang, tgt) else null
     }
