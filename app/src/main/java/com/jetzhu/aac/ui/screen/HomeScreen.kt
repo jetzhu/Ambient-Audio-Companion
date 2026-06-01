@@ -24,11 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
+import com.jetzhu.aac.R
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.TranscriptWithTime
 import com.jetzhu.aac.query.ApiKeyStore
@@ -84,7 +86,7 @@ fun HomeScreen() {
         if (rows.isEmpty() && interim.isBlank()) {
             item {
                 Text(
-                    text = "还没有转写片段。点右下角「开始录音」— 边说边出文。",
+                    text = stringResource(R.string.home_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

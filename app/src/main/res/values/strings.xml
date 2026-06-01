@@ -2,11 +2,67 @@
 <resources>
     <string name="app_name">AAC</string>
 
-    <!-- 录音控制 -->
+    <!-- 导航 / 标题 -->
+    <string name="app_title">全天候音频助手</string>
+    <string name="nav_timeline">时间线</string>
+    <string name="nav_query">问答</string>
+    <string name="nav_settings">设置</string>
+
+    <!-- 首屏 -->
+    <string name="home_empty">还没有转写片段。点右下角「开始录音」— 边说边出文。</string>
+    <string name="perm_mic_needed">需要麦克风权限才能录音 — 请到系统设置开启后重试</string>
+
+    <!-- 顶栏菜单 -->
+    <string name="menu_more">更多</string>
+    <string name="google_input_lang">Google 输入识别语言</string>
+    <string name="lang_en">英文</string>
+    <string name="lang_zh">中文</string>
+
+    <!-- 录音胶囊 -->
     <string name="rec_start">开始录音</string>
-    <string name="rec_stop">停止录音</string>
-    <string name="rec_idle">未在录音</string>
-    <string name="rec_recording">录音中</string>
-    <string name="rec_perm_required">需要麦克风权限和通知权限</string>
-    <string name="rec_grant">授予权限</string>
+    <string name="cap_pause_min">☕ 暂停 %1$dmin</string>
+    <string name="cap_stop">停止</string>
+    <string name="cap_resume">继续录音</string>
+    <string name="cap_stop_full">停止录音</string>
+    <string name="cap_paused">⏸ 暂停中 · 还剩 %1$s</string>
+    <string name="cap_voice_hint">长按语音设时长</string>
+    <string name="cap_voice_btn">语音设暂停时长</string>
+    <string name="voice_listening">🎤 听着呢… 说\"十分钟 / half an hour\"</string>
+    <string name="voice_heard">✓ 听到「%1$s」</string>
+    <string name="voice_failed">没听清,再说一次,或用下方手动</string>
+    <string name="voice_failed_heard">没听清「%1$s」,再说一次或手动</string>
+
+    <!-- 停止确认 -->
+    <string name="dlg_stop_title">停止录音?</string>
+    <string name="dlg_stop_msg">将结束本次录音会话并保存已录内容。确定停止?</string>
+    <string name="dlg_stop_confirm">停止</string>
+    <string name="dlg_cancel">取消</string>
+
+    <!-- 设置:段标题与按钮 -->
+    <string name="set_intro">Claude API 凭据加密保存在本机 Keystore,不上传任何服务器。</string>
+    <string name="set_api_key">Anthropic API Key</string>
+    <string name="set_model">模型</string>
+    <string name="set_save">保存</string>
+    <string name="set_test">测试连接</string>
+    <string name="set_testing">测试中…</string>
+    <string name="set_slice">录音切片时长</string>
+    <string name="set_rec_behavior">录音行为</string>
+    <string name="set_engine">实时转写引擎</string>
+    <string name="set_offline">高质量离线重转</string>
+    <string name="set_trans">翻译显示(实验)</string>
+    <string name="set_trans_enable">启用翻译显示</string>
+    <string name="set_trans_target">翻译目标语言</string>
+    <string name="set_trans_dl">下载 / 检查翻译模型</string>
+    <string name="set_vad">VAD 灵敏度(语音切句)</string>
+    <string name="set_pause_unit">暂停单位</string>
+    <string name="set_data">数据</string>
+    <string name="set_export">导出转写(发邮件/微信给 jet 反馈)</string>
+    <string name="set_clear">清除 API 凭据</string>
+
+    <!-- 设置:界面语言 -->
+    <string name="set_ui_lang">界面语言</string>
+    <string name="set_ui_lang_desc">改后界面立即重载。</string>
+    <string name="lang_system">跟随系统</string>
+    <string name="lang_chinese">中文</string>
+    <string name="lang_english">English</string>
 </resources>

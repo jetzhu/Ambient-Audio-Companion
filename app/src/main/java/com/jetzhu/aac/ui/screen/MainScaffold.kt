@@ -40,10 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import com.jetzhu.aac.R
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -58,12 +60,12 @@ import kotlinx.coroutines.launch
 
 private enum class Tab(
     val route: String,
-    val label: String,
+    val labelRes: Int,
     val icon: ImageVector,
 ) {
-    TIMELINE("timeline", "时间线", Icons.Default.Mic),
-    QUERY("query", "问答", Icons.Default.QuestionAnswer),
-    SETTINGS("settings", "设置", Icons.Default.Settings),
+    TIMELINE("timeline", R.string.nav_timeline, Icons.Default.Mic),
+    QUERY("query", R.string.nav_query, Icons.Default.QuestionAnswer),
+    SETTINGS("settings", R.string.nav_settings, Icons.Default.Settings),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,9 +101,8 @@ fun MainScaffold() {
             RecordingController.start(app)
         } else if (!granted) {
             pendingStart = false
-            scope.launch {
-                snackbarHostState.showSnackbar("需要麦克风权限才能录音 — 请到系统设置开启后重试")
-            }
+            val msg = context.getString(R.string.perm_mic_needed)
+            scope.launch { snackbarHostState.showSnackbar(msg) }
         }
     }
     val onStart: () -> Unit = onStart@{
@@ -126,9 +127,9 @@ fun MainScaffold() {
                 title = {
                     Text(
                         text = when (currentRoute) {
-                            Tab.TIMELINE.route -> "全天候音频助手"
-                            Tab.QUERY.route -> "问答"
-                            else -> "设置"
+                            Tab.TIMELINE.route -> stringResource(R.string.app_title)
+                            Tab.QUERY.route -> stringResource(R.string.nav_query)
+                            else -> stringResource(R.string.nav_settings)
                         },
                         fontWeight = FontWeight.Bold,
                     )
@@ -170,8 +171,8 @@ fun MainScaffold() {
                                     }
                                 }
                             },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
+                            icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
+                            label = { Text(stringResource(tab.labelRes)) },
                         )
                     }
                 }
@@ -182,7 +183,7 @@ fun MainScaffold() {
                 ExtendedFloatingActionButton(
                     onClick = onStart,
                     icon = { Icon(Icons.Default.Mic, contentDescription = null) },
-                    text = { Text("开始录音") },
+                    text = { Text(stringResource(R.string.rec_start)) },
                 )
             }
         },
@@ -238,16 +239,17 @@ private fun TimelineTopBarActions(context: android.content.Context) {
         var open by remember { mutableStateOf(false) }
         var locale by remember { mutableStateOf(ApiKeyStore.getSttInputLocale(context)) }
         IconButton(onClick = { open = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "更多")
+            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu_more))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Text(
-                "Google 输入识别语言",
+                stringResource(R.string.google_input_lang),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            INPUT_LOCALES.forEach { (code, label) ->
+            INPUT_LOCALES.forEach { (code, labelRes) ->
+                val label = stringResource(labelRes)
                 DropdownMenuItem(
                     text = { Text(if (locale == code) "$label ✓" else label) },
                     onClick = {
@@ -263,6 +265,6 @@ private fun TimelineTopBarActions(context: android.content.Context) {
 }
 
 private val INPUT_LOCALES = listOf(
-    "en-US" to "英文",
-    "zh-CN" to "中文",
+    "en-US" to R.string.lang_en,
+    "zh-CN" to R.string.lang_zh,
 )

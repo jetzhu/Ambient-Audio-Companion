@@ -40,11 +40,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.jetzhu.aac.R
 import com.jetzhu.aac.core.AacResult
+import com.jetzhu.aac.core.LocaleManager
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.ClaudeProvider
 import com.jetzhu.aac.stt.TranslationManager
@@ -93,15 +96,47 @@ fun SettingsScreen() {
             .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+        // --- 界面语言 ---
+        Text(stringResource(R.string.set_ui_lang), style = MaterialTheme.typography.titleSmall)
         Text(
-            "Claude API 凭据加密保存在本机 Keystore,不上传任何服务器。",
+            stringResource(R.string.set_ui_lang_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val curLang = remember { LocaleManager.getLang(context) }
+        for ((code, labelRes) in listOf(
+            LocaleManager.SYSTEM to R.string.lang_system,
+            "zh" to R.string.lang_chinese,
+            "en" to R.string.lang_english,
+        )) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = curLang == code,
+                    onClick = {
+                        if (curLang != code) {
+                            LocaleManager.setLang(context, code)
+                            (context as? android.app.Activity)?.recreate()
+                        }
+                    },
+                )
+                Text(stringResource(labelRes), modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.set_intro),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         // --- API key ---
-        Text("Anthropic API Key", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_api_key), style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(
             value = apiKey,
             onValueChange = { apiKey = it },
@@ -120,7 +155,7 @@ fun SettingsScreen() {
         )
 
         // --- 模型 ---
-        Text("模型", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_model), style = MaterialTheme.typography.titleSmall)
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = { modelDropdownOpen = true },
@@ -166,7 +201,7 @@ fun SettingsScreen() {
                     testMessage = "已保存到 Keystore"
                 },
                 modifier = Modifier.weight(1f),
-            ) { Text("保存") }
+            ) { Text(stringResource(R.string.set_save)) }
 
             OutlinedButton(
                 onClick = {
@@ -199,7 +234,7 @@ fun SettingsScreen() {
                 },
                 enabled = !testing,
                 modifier = Modifier.weight(1f),
-            ) { Text(if (testing) "测试中…" else "测试连接") }
+            ) { Text(if (testing) stringResource(R.string.set_testing) else stringResource(R.string.set_test)) }
         }
 
         testMessage?.let { msg ->
@@ -223,7 +258,7 @@ fun SettingsScreen() {
         Spacer(Modifier.height(16.dp))
 
         // --- 录音切片时长 ---
-        Text("录音切片时长", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_slice), style = MaterialTheme.typography.titleSmall)
         Text(
             "切片越短转写越早出,但磁盘 IO + 转写次数高。改后下一片生效。",
             style = MaterialTheme.typography.bodySmall,
@@ -254,7 +289,7 @@ fun SettingsScreen() {
         Spacer(Modifier.height(16.dp))
 
         // --- 录音行为 ---
-        Text("录音行为", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_rec_behavior), style = MaterialTheme.typography.titleSmall)
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -272,7 +307,7 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("实时转写引擎", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_engine), style = MaterialTheme.typography.titleSmall)
         val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
         Card(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -338,7 +373,7 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("高质量离线重转", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_offline), style = MaterialTheme.typography.titleSmall)
         Text(
             "录音空闲时用更强模型(Qwen)把实时转写重新跑一遍,提升质量(尤其难句)。 " +
                 "后台触发,不影响实时录音。",
@@ -381,7 +416,7 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("翻译显示(实验)", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_trans), style = MaterialTheme.typography.titleSmall)
         Text(
             "把转写译成所选语言显示(ML Kit 端侧,离线)。默认关;开启后时间线顶栏出现「原文 / 译文 / 双行」切换。",
             style = MaterialTheme.typography.bodySmall,
@@ -395,7 +430,7 @@ fun SettingsScreen() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("启用翻译显示", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.set_trans_enable), style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "zh↔en 语言包各 ~30MB,首次按需下;无 GMS 设备可能不支持。",
                     style = MaterialTheme.typography.labelSmall,
@@ -405,7 +440,7 @@ fun SettingsScreen() {
             Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it) })
         }
         if (transEnabled) {
-            Text("翻译目标语言", style = MaterialTheme.typography.labelMedium)
+            Text(stringResource(R.string.set_trans_target), style = MaterialTheme.typography.labelMedium)
             for ((code, label) in listOf("en" to "英文", "zh" to "中文")) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -432,12 +467,12 @@ fun SettingsScreen() {
                     MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
             OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
-                Text("下载 / 检查翻译模型")
+                Text(stringResource(R.string.set_trans_dl))
             }
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("VAD 灵敏度(语音切句)", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_vad), style = MaterialTheme.typography.titleSmall)
         Text(
             "VAD 等多久静音才认为一句话结束。朗读连贯停顿短;对话停顿长。",
             style = MaterialTheme.typography.bodySmall,
@@ -461,7 +496,7 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("暂停单位", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_pause_unit), style = MaterialTheme.typography.titleSmall)
         Text(
             "录音胶囊点 ☕ 暂停一次的时长,也是暂停态 ±1 步进的单位。到点自动恢复。" +
                 "默认 1 分钟(临时听一下);暂停态里可用预设和比例快调跳到更长。",
@@ -482,7 +517,7 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(24.dp))
-        Text("数据", style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.set_data), style = MaterialTheme.typography.titleSmall)
 
         OutlinedButton(
             onClick = {
@@ -499,7 +534,7 @@ fun SettingsScreen() {
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("导出转写(发邮件/微信给 jet 反馈)")
+            Text(stringResource(R.string.set_export))
         }
 
         OutlinedButton(
@@ -512,7 +547,7 @@ fun SettingsScreen() {
             },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("清除 API 凭据")
+            Text(stringResource(R.string.set_clear))
         }
     }
 }

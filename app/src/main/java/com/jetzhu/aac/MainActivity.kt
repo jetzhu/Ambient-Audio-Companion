@@ -20,6 +20,11 @@ import com.jetzhu.aac.ui.screen.MainScaffold
 import com.jetzhu.aac.ui.theme.AACTheme
 
 class MainActivity : ComponentActivity() {
+    // ①界面语言:用所选 locale 包 context(改语言后 recreate 生效)
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.jetzhu.aac.core.LocaleManager.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Logger.i(TAG, "MainActivity onCreate")

@@ -44,10 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.jetzhu.aac.R
 import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
 import kotlinx.coroutines.delay
@@ -106,10 +108,11 @@ private fun CapsuleSurface(content: @Composable ColumnScope.() -> Unit) {
 private fun VoiceFeedback() {
     val v by RecordingController.voice.collectAsState()
     val msg = when (val s = v) {
-        is RecordingController.VoiceState.Listening -> "🎤 听着呢… 说\"十分钟 / half an hour\""
-        is RecordingController.VoiceState.Heard -> "✓ 听到「${s.text}」"
+        is RecordingController.VoiceState.Listening -> stringResource(R.string.voice_listening)
+        is RecordingController.VoiceState.Heard -> stringResource(R.string.voice_heard, s.text)
         is RecordingController.VoiceState.Failed ->
-            if (s.heard.isBlank()) "没听清,再说一次,或用下方手动" else "没听清「${s.heard}」,再说一次或手动"
+            if (s.heard.isBlank()) stringResource(R.string.voice_failed)
+            else stringResource(R.string.voice_failed_heard, s.heard)
         is RecordingController.VoiceState.Idle -> null
     }
     if (msg != null) {
@@ -160,9 +163,13 @@ private fun RecordingCapsule(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("☕ 暂停 ${entryMin}min")
+                    Text(stringResource(R.string.cap_pause_min, entryMin.toInt()))
                     Spacer(Modifier.size(6.dp))
-                    Icon(Icons.Default.Mic, contentDescription = "长按语音设时长", modifier = Modifier.size(15.dp))
+                    Icon(
+                        Icons.Default.Mic,
+                        contentDescription = stringResource(R.string.cap_voice_hint),
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
             Spacer(Modifier.size(8.dp))
@@ -172,7 +179,7 @@ private fun RecordingCapsule(
             ) {
                 Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(4.dp))
-                Text("停止")
+                Text(stringResource(R.string.cap_stop))
             }
         }
     }
@@ -205,13 +212,13 @@ private fun PausedCapsule(
         // 倒计时 + 🎤 语音设时长
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "⏸ 暂停中 · 还剩 ${formatElapsed(remainMs)}",
+                stringResource(R.string.cap_paused, formatElapsed(remainMs)),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = onVoice) {
-                Icon(Icons.Default.Mic, contentDescription = "语音设暂停时长")
+                Icon(Icons.Default.Mic, contentDescription = stringResource(R.string.cap_voice_btn))
             }
         }
         Spacer(Modifier.size(8.dp))
@@ -266,7 +273,7 @@ private fun PausedCapsule(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                    Text("继续录音", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.cap_resume), style = MaterialTheme.typography.labelLarge)
                 }
             }
             Button(
@@ -276,7 +283,7 @@ private fun PausedCapsule(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(22.dp))
-                    Text("停止录音", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.cap_stop_full), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -288,10 +295,10 @@ private fun PausedCapsule(
 private fun StopConfirmDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("停止录音?") },
-        text = { Text("将结束本次录音会话并保存已录内容。确定停止?") },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("停止") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        title = { Text(stringResource(R.string.dlg_stop_title)) },
+        text = { Text(stringResource(R.string.dlg_stop_msg)) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.dlg_stop_confirm)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.dlg_cancel)) } },
     )
 }
 

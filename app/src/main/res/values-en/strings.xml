@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AAC</string>
+
+    <!-- Nav / titles -->
+    <string name="app_title">Ambient Audio Companion</string>
+    <string name="nav_timeline">Timeline</string>
+    <string name="nav_query">Ask</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home -->
+    <string name="home_empty">No transcript yet. Tap “Start recording” (bottom-right) — text appears as you speak.</string>
+    <string name="perm_mic_needed">Microphone permission is required — enable it in system settings and retry.</string>
+
+    <!-- Top bar menu -->
+    <string name="menu_more">More</string>
+    <string name="google_input_lang">Google input language</string>
+    <string name="lang_en">English</string>
+    <string name="lang_zh">Chinese</string>
+
+    <!-- Recording capsule -->
+    <string name="rec_start">Start recording</string>
+    <string name="cap_pause_min">☕ Pause %1$d min</string>
+    <string name="cap_stop">Stop</string>
+    <string name="cap_resume">Resume</string>
+    <string name="cap_stop_full">Stop recording</string>
+    <string name="cap_paused">⏸ Paused · %1$s left</string>
+    <string name="cap_voice_hint">Long-press to set by voice</string>
+    <string name="cap_voice_btn">Set pause duration by voice</string>
+    <string name="voice_listening">🎤 Listening… say “ten minutes / half an hour”</string>
+    <string name="voice_heard">✓ Heard “%1$s”</string>
+    <string name="voice_failed">Didn’t catch that — try again or use the controls below</string>
+    <string name="voice_failed_heard">Didn’t catch “%1$s” — try again or use the controls</string>
+
+    <!-- Stop confirm -->
+    <string name="dlg_stop_title">Stop recording?</string>
+    <string name="dlg_stop_msg">This ends the current session and saves what’s recorded. Stop?</string>
+    <string name="dlg_stop_confirm">Stop</string>
+    <string name="dlg_cancel">Cancel</string>
+
+    <!-- Settings: section titles & buttons -->
+    <string name="set_intro">Claude API credentials are encrypted in the device Keystore and never uploaded.</string>
+    <string name="set_api_key">Anthropic API Key</string>
+    <string name="set_model">Model</string>
+    <string name="set_save">Save</string>
+    <string name="set_test">Test connection</string>
+    <string name="set_testing">Testing…</string>
+    <string name="set_slice">Recording slice length</string>
+    <string name="set_rec_behavior">Recording behavior</string>
+    <string name="set_engine">Realtime transcription engine</string>
+    <string name="set_offline">High-quality offline re-pass</string>
+    <string name="set_trans">Translation (experimental)</string>
+    <string name="set_trans_enable">Enable translation</string>
+    <string name="set_trans_target">Translate into</string>
+    <string name="set_trans_dl">Download / check translation model</string>
+    <string name="set_vad">VAD sensitivity (sentence splitting)</string>
+    <string name="set_pause_unit">Pause unit</string>
+    <string name="set_data">Data</string>
+    <string name="set_export">Export transcripts (email/WeChat to jet)</string>
+    <string name="set_clear">Clear API credentials</string>
+
+    <!-- Settings: app language -->
+    <string name="set_ui_lang">App language</string>
+    <string name="set_ui_lang_desc">Applies immediately.</string>
+    <string name="lang_system">Follow system</string>
+    <string name="lang_chinese">中文</string>
+    <string name="lang_english">English</string>
+</resources>
