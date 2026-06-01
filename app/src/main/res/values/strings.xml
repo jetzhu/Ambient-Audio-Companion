@@ -65,4 +65,123 @@
     <string name="lang_system">跟随系统</string>
     <string name="lang_chinese">中文</string>
     <string name="lang_english">English</string>
+
+    <!-- 设置:描述 / 状态 -->
+    <string name="set_slice_desc">切片越短转写越早出,但磁盘 IO + 转写次数高。改后下一片生效。</string>
+    <string name="set_autostart">App 启动后自动开始录音</string>
+    <string name="set_autostart_desc">默认关。开启后,每次冷启动 App(同意屏过、权限已授)自动开始录音。手动停止后切后台再回来不会重启。</string>
+    <string name="set_engine_sherpa">sherpa-onnx 中英双语(端侧流式 RNN-T)</string>
+    <string name="set_engine_desc">录音时近实时出文,中英原生,全平台离线(含无 GMS 设备)。自动选用,无需手动切换。</string>
+    <string name="mdl_ready">✓ 模型已就位</string>
+    <string name="mdl_pending">模型未下载(~168MB)</string>
+    <string name="mdl_waitwifi">等 Wi-Fi 自动下载,或手动下载</string>
+    <string name="mdl_downloading">下载中 %1$d%% · %2$s</string>
+    <string name="mdl_extracting">解压中…</string>
+    <string name="mdl_failed">下载失败:%1$s</string>
+    <string name="set_dl_model">立即下载模型 (~168MB)</string>
+    <string name="google_avail">Google 端侧(SODA):可用 — sherpa 下载期间临时顶上(仅 GMS 设备)。输入语言在时间线右上 ⋮ 选。</string>
+    <string name="google_unavail">Google 端侧(SODA):不可用(需 GMS + Android 13+)</string>
+    <string name="google_zh_pack">下载 Google 中文语音包</string>
+    <string name="set_offline_desc">录音空闲时用更强模型(Qwen)把实时转写重新跑一遍,提升质量(尤其难句)。 后台触发,不影响实时录音。</string>
+    <string name="set_not_downloaded">(未下载)</string>
+    <string name="qwen_ready">✓ Qwen 模型已就位</string>
+    <string name="qwen_downloading">下载中 %1$d%% · %2$s</string>
+    <string name="qwen_failed">下载失败:%1$s</string>
+    <string name="qwen_pending">Qwen 模型未下载(1.35GB,仅手动)</string>
+    <string name="set_dl_qwen">下载 Qwen (1.35GB)</string>
+    <string name="set_trans_desc">把转写译成所选语言显示(ML Kit 端侧,离线)。默认关;开启后时间线顶栏出现「原文 / 译文 / 双行」切换。</string>
+    <string name="set_trans_enable_desc">zh↔en 语言包各 ~30MB,首次按需下;无 GMS 设备可能不支持。</string>
+    <string name="trans_mdl_ready">✓ 翻译模型已就位</string>
+    <string name="trans_mdl_downloading">下载中…</string>
+    <string name="trans_mdl_failed">下载失败(无网?或设备无 GMS 不支持)</string>
+    <string name="trans_mdl_unknown">模型未确认(点下方按钮下载/检查)</string>
+    <string name="set_vad_desc">VAD 等多久静音才认为一句话结束。朗读连贯停顿短;对话停顿长。</string>
+    <string name="set_pause_unit_desc">录音胶囊点 ☕ 暂停一次的时长,也是暂停态 ±1 步进的单位。到点自动恢复。默认 1 分钟(临时听一下);暂停态里可用预设和比例快调跳到更长。</string>
+    <string name="set_saved">已保存到 Keystore</string>
+    <string name="set_need_key">请先填 API key</string>
+    <string name="set_test_ok">✓ 连通: %1$s</string>
+    <string name="set_export_fail">导出失败: %1$s</string>
+    <string name="set_cleared">凭据已清除</string>
+
+    <!-- 枚举:切片 / VAD / 暂停 / 离线模型 -->
+    <string name="slice_short_label">短(1 分钟)</string>
+    <string name="slice_short_hint">更早看到转写,但磁盘 IO 频率高</string>
+    <string name="slice_medium_label">中(3 分钟)</string>
+    <string name="slice_medium_hint">推荐 — 平衡延时和性能</string>
+    <string name="slice_long_label">长(15 分钟)</string>
+    <string name="slice_long_hint">省电,适合稳态长跑</string>
+    <string name="vad_reading_label">朗读 / 念稿</string>
+    <string name="vad_reading_hint">连贯朗读,句间停顿短(300ms)</string>
+    <string name="vad_meeting_label">会议 / 汇报</string>
+    <string name="vad_meeting_hint">默认 — 大多数场景(500ms)</string>
+    <string name="vad_conv_label">日常对话</string>
+    <string name="vad_conv_hint">自然交流,句间停顿长(800ms)</string>
+    <string name="pause_minutes">%1$d 分钟</string>
+    <string name="offline_none">不做离线重转</string>
+    <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0</string>
+
+    <!-- 问答 -->
+    <string name="query_desc">选时间窗 → 输入问题 → Claude 基于转写记录回答。v0.1 没上 FTS5,整段时间窗喂给 Claude;200K context 应付一天没问题。</string>
+    <string name="query_placeholder">例:今天我说了什么关于 AAC 测试的事?</string>
+    <string name="query_no_key">请先到「设置」配置 Anthropic API key</string>
+    <string name="query_no_segments">选中时间窗(%1$s)没有转写片段。先去时间线录一段?</string>
+    <string name="query_meta">时间窗 %1$s:%2$d 段转写,%3$d 字喂给 Claude</string>
+    <string name="query_thinking">  Claude 思考中…</string>
+    <string name="query_ask">问 Claude</string>
+    <string name="query_answer">回答</string>
+    <string name="tw_today">今天</string>
+    <string name="tw_yesterday">昨天</string>
+    <string name="tw_week">最近 7 天</string>
+    <string name="tw_all">全部</string>
+
+    <!-- 转写段 -->
+    <string name="seg_foreign">非英文</string>
+    <string name="seg_qwen_pending">🌐 %1$s · 待 Qwen 转写</string>
+
+    <!-- 暂停步进无障碍 -->
+    <string name="a11y_minus_quarter">减四分之一</string>
+    <string name="a11y_minus_one">减一分钟</string>
+    <string name="a11y_plus_one">加一分钟</string>
+    <string name="a11y_plus_quarter">加四分之一</string>
+
+    <!-- 通知 -->
+    <string name="notif_channel">录音服务</string>
+    <string name="notif_channel_desc">AAC 后台录音状态</string>
+    <string name="notif_paused_title">AAC 暂停中</string>
+    <string name="notif_paused_text">%1$d 段 · %2$s 自动恢复 (%3$s)</string>
+    <string name="notif_recording_title">AAC 正在录音</string>
+    <string name="notif_recording_text">已录 %1$s · %2$d 段</string>
+    <string name="notif_resume">立即恢复</string>
+    <string name="notif_stop">停止</string>
+
+    <!-- 同意屏 -->
+    <string name="consent_title">在你开始用 AAC 之前</string>
+    <string name="consent_intro">AAC 是 jet 做的玩具版录音/转写/AI 问答 App。请读完下面所有内容,理解它会做什么、不会做什么,再决定是否使用。</string>
+    <string name="consent_do_title">App 会做什么</string>
+    <string name="consent_do_1">1. 后台连续录音(前台通知不可消失)</string>
+    <string name="consent_do_2">2. 每段录音用 AES-256-GCM 加密本地保存,密钥在 Android Keystore</string>
+    <string name="consent_do_3">3. 端侧离线把语音转成文字</string>
+    <string name="consent_do_4">4. 你主动点\"问 Claude\"时,选中时段的转写文本经 Anthropic 服务器</string>
+    <string name="consent_data_title">数据去向</string>
+    <string name="consent_data_1">✓ 录音文件 — 仅本地加密,不联网</string>
+    <string name="consent_data_2">✓ 转写文本 — 仅本地数据库,不联网</string>
+    <string name="consent_data_3">⚠ Claude 问答 — 转写文本发到 Anthropic(ZDR 默认 30 天删除,但确实经过其服务器)</string>
+    <string name="consent_data_4">✗ 不进 Google 备份</string>
+    <string name="consent_data_5">✗ 卸载 App = 加密密钥销毁 = 所有数据永久无法恢复</string>
+    <string name="consent_ethics_title">重要伦理 + 法律提醒</string>
+    <string name="consent_ethics_1">你周围的人会被录进去,他们没机会同意。这是 AAC 这类技术的根本伦理问题。</string>
+    <string name="consent_ethics_2">- 中国 PIPL、欧盟 GDPR、美国某些州的双方同意法可能不允许未经同意录他人。</string>
+    <string name="consent_ethics_3">- 任何法律责任在使用者(你)。</string>
+    <string name="consent_ethics_4">- 建议:开录前告知身边人;敏感场合关掉。</string>
+    <string name="consent_ethics_5">- Android 7+ 不会、不允许 App 录通话。</string>
+    <string name="consent_limit_title">玩具版限制</string>
+    <string name="consent_limit_1">• 未通过任何安全/隐私认证</string>
+    <string name="consent_limit_2">• 国产 ROM(华为/小米/Oppo)可能熄屏后杀后台,需要手动加电池白名单</string>
+    <string name="consent_limit_3">• 端侧识别有错字率(同音字、口音);可在设置开高质量离线重转</string>
+    <string name="consent_limit_4">• 可能丢数据(App 崩溃 / 切片中)</string>
+    <string name="consent_limit_5">• 通话期间录音会变 silence/garbage(已知 bug)</string>
+    <string name="consent_ack_risks">我读完了上面所有内容,理解 AAC 是玩具版,可能丢数据、识别有错。</string>
+    <string name="consent_ack_others">我会自己判断何时开录;不会未经允许录别人不该被录的对话。如出现法律问题,责任在我。</string>
+    <string name="consent_decline">不同意,退出</string>
+    <string name="consent_accept">同意,开始使用</string>
 </resources>

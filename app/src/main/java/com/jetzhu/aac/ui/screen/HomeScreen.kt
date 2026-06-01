@@ -157,7 +157,7 @@ private fun SegmentRow(ts: TranscriptWithTime) {
     val foreignPending = ts.needsQwen == true && !hasQwen
     val baseText = when {
         hasQwen && showQwen -> ts.qwenText!!
-        foreignPending -> "🌐 ${ts.language ?: "非英文"} · 待 Qwen 转写"
+        foreignPending -> stringResource(R.string.seg_qwen_pending, ts.language ?: stringResource(R.string.seg_foreign))
         else -> ts.text
     }
 

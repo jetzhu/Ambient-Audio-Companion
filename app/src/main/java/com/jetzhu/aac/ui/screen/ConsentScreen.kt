@@ -26,8 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.jetzhu.aac.R
 
 /**
  * 首次启动同意屏。
@@ -57,57 +59,57 @@ fun ConsentScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    "在你开始用 AAC 之前",
+                    stringResource(R.string.consent_title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "AAC 是 jet 做的玩具版录音/转写/AI 问答 App。请读完下面所有内容,理解它会做什么、不会做什么,再决定是否使用。",
+                    stringResource(R.string.consent_intro),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Spacer(Modifier.height(8.dp))
                 SectionCard(
-                    title = "App 会做什么",
+                    title = stringResource(R.string.consent_do_title),
                     lines = listOf(
-                        "1. 后台连续录音(前台通知不可消失)" to false,
-                        "2. 每段录音用 AES-256-GCM 加密本地保存,密钥在 Android Keystore" to false,
-                        "3. 端侧 Whisper.cpp 离线转成文字" to false,
-                        "4. 你主动点\"问 Claude\"时,选中时段的转写文本经 Anthropic 服务器" to false,
+                        stringResource(R.string.consent_do_1) to false,
+                        stringResource(R.string.consent_do_2) to false,
+                        stringResource(R.string.consent_do_3) to false,
+                        stringResource(R.string.consent_do_4) to false,
                     )
                 )
 
                 SectionCard(
-                    title = "数据去向",
+                    title = stringResource(R.string.consent_data_title),
                     lines = listOf(
-                        "✓ 录音文件 — 仅本地加密,不联网" to false,
-                        "✓ 转写文本 — 仅本地数据库,不联网" to false,
-                        "⚠ Claude 问答 — 转写文本发到 Anthropic(ZDR 默认 30 天删除,但确实经过其服务器)" to false,
-                        "✗ 不进 Google 备份" to false,
-                        "✗ 卸载 App = 加密密钥销毁 = 所有数据永久无法恢复" to false,
+                        stringResource(R.string.consent_data_1) to false,
+                        stringResource(R.string.consent_data_2) to false,
+                        stringResource(R.string.consent_data_3) to false,
+                        stringResource(R.string.consent_data_4) to false,
+                        stringResource(R.string.consent_data_5) to false,
                     )
                 )
 
                 SectionCard(
-                    title = "重要伦理 + 法律提醒",
+                    title = stringResource(R.string.consent_ethics_title),
                     lines = listOf(
-                        "你周围的人会被录进去,他们没机会同意。这是 AAC 这类技术的根本伦理问题。" to true,
-                        "- 中国 PIPL、欧盟 GDPR、美国某些州的双方同意法可能不允许未经同意录他人。" to false,
-                        "- 任何法律责任在使用者(你)。" to false,
-                        "- 建议:开录前告知身边人;敏感场合关掉。" to false,
-                        "- Android 7+ 不会、不允许 App 录通话。" to false,
+                        stringResource(R.string.consent_ethics_1) to true,
+                        stringResource(R.string.consent_ethics_2) to false,
+                        stringResource(R.string.consent_ethics_3) to false,
+                        stringResource(R.string.consent_ethics_4) to false,
+                        stringResource(R.string.consent_ethics_5) to false,
                     )
                 )
 
                 SectionCard(
-                    title = "玩具版限制",
+                    title = stringResource(R.string.consent_limit_title),
                     lines = listOf(
-                        "• 未通过任何安全/隐私认证" to false,
-                        "• 国产 ROM(华为/小米/Oppo)可能熄屏后杀后台,需要手动加电池白名单" to false,
-                        "• Whisper 中文字错率 5-15%(同音字、错音),英文 1-5%" to false,
-                        "• 可能丢数据(App 崩溃 / 切片中)" to false,
-                        "• 通话期间录音会变 silence/garbage(已知 bug)" to false,
+                        stringResource(R.string.consent_limit_1) to false,
+                        stringResource(R.string.consent_limit_2) to false,
+                        stringResource(R.string.consent_limit_3) to false,
+                        stringResource(R.string.consent_limit_4) to false,
+                        stringResource(R.string.consent_limit_5) to false,
                     )
                 )
 
@@ -115,12 +117,12 @@ fun ConsentScreen(
                 CheckRow(
                     checked = ackRisks,
                     onCheckedChange = { ackRisks = it },
-                    text = "我读完了上面所有内容,理解 AAC 是玩具版,可能丢数据、识别有错。",
+                    text = stringResource(R.string.consent_ack_risks),
                 )
                 CheckRow(
                     checked = ackOthers,
                     onCheckedChange = { ackOthers = it },
-                    text = "我会自己判断何时开录;不会未经允许录别人不该被录的对话。如出现法律问题,责任在我。",
+                    text = stringResource(R.string.consent_ack_others),
                 )
             }
 
@@ -142,14 +144,14 @@ fun ConsentScreen(
                         onClick = onDecline,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("不同意,退出")
+                        Text(stringResource(R.string.consent_decline))
                     }
                     Button(
                         onClick = onAccept,
                         enabled = ackRisks && ackOthers,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("同意,开始使用")
+                        Text(stringResource(R.string.consent_accept))
                     }
                 }
             }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.jetzhu.aac.R
 
 /**
  * Anthropic API key + 模型选择的加密存储。
@@ -37,10 +38,10 @@ object ApiKeyStore {
     private const val KEY_TRANSLATION_TARGET = "translation_target"     // 翻译目标语言 en/zh
 
     /** VAD 句尾静音三档预设 */
-    enum class VadSensitivity(val silenceMs: Int, val label: String, val hint: String) {
-        READING(300, "朗读 / 念稿", "连贯朗读,句间停顿短(300ms)"),
-        MEETING(500, "会议 / 汇报", "默认 — 大多数场景(500ms)"),
-        CONVERSATION(800, "日常对话", "自然交流,句间停顿长(800ms)");
+    enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
+        READING(300, R.string.vad_reading_label, R.string.vad_reading_hint),
+        MEETING(500, R.string.vad_meeting_label, R.string.vad_meeting_hint),
+        CONVERSATION(800, R.string.vad_conv_label, R.string.vad_conv_hint);
         companion object {
             fun fromMs(ms: Int): VadSensitivity = entries.find { it.silenceMs == ms } ?: MEETING
         }
@@ -155,9 +156,9 @@ object ApiKeyStore {
     }
 
     /** 离线重转可选项,多了一个 NONE 表示不重转 */
-    enum class OfflineSttModel(val key: String, val label: String, val backingModel: SttModel?) {
-        NONE("none", "不做离线重转", null),
-        QWEN_06B("qwen3_asr_0.6b_q8_0", "Qwen3-ASR-0.6B Q8_0", SttModel.QWEN_06B_Q8);
+    enum class OfflineSttModel(val key: String, val labelRes: Int, val backingModel: SttModel?) {
+        NONE("none", R.string.offline_none, null),
+        QWEN_06B("qwen3_asr_0.6b_q8_0", R.string.offline_qwen, SttModel.QWEN_06B_Q8);
 
         companion object {
             fun fromKey(key: String?): OfflineSttModel = entries.find { it.key == key } ?: NONE
@@ -165,10 +166,10 @@ object ApiKeyStore {
     }
 
     /** 录音切片时长选项 */
-    enum class SliceDuration(val ms: Long, val label: String, val hint: String) {
-        SHORT(60_000L, "短(1 分钟)", "更早看到转写,但磁盘 IO 频率高"),
-        MEDIUM(3 * 60_000L, "中(3 分钟)", "推荐 — 平衡延时和性能"),
-        LONG(15 * 60_000L, "长(15 分钟)", "省电,适合稳态长跑");
+    enum class SliceDuration(val ms: Long, val labelRes: Int, val hintRes: Int) {
+        SHORT(60_000L, R.string.slice_short_label, R.string.slice_short_hint),
+        MEDIUM(3 * 60_000L, R.string.slice_medium_label, R.string.slice_medium_hint),
+        LONG(15 * 60_000L, R.string.slice_long_label, R.string.slice_long_hint);
 
         companion object {
             fun fromMs(ms: Long): SliceDuration = entries.find { it.ms == ms } ?: MEDIUM

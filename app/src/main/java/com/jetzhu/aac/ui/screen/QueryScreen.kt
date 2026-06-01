@@ -28,8 +28,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.jetzhu.aac.R
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
@@ -59,10 +61,9 @@ fun QueryScreen() {
             .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("问答", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.nav_query), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(
-            "选时间窗 → 输入问题 → Claude 基于转写记录回答。" +
-                "v0.1 没上 FTS5,整段时间窗喂给 Claude;200K context 应付一天没问题。",
+            stringResource(R.string.query_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -73,7 +74,7 @@ fun QueryScreen() {
                 FilterChip(
                     selected = window == tw,
                     onClick = { window = tw },
-                    label = { Text(tw.label) },
+                    label = { Text(stringResource(tw.labelRes)) },
                 )
             }
         }
@@ -82,7 +83,7 @@ fun QueryScreen() {
             value = question,
             onValueChange = { question = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("例:今天我说了什么关于 AAC 测试的事?") },
+            placeholder = { Text(stringResource(R.string.query_placeholder)) },
             minLines = 3,
             maxLines = 6,
         )
@@ -98,19 +99,19 @@ fun QueryScreen() {
                 scope.launch {
                     val apiKey = ApiKeyStore.getApiKey(context)
                     if (apiKey == null) {
-                        error = "请先到「设置」配置 Anthropic API key"
+                        error = context.getString(R.string.query_no_key)
                         loading = false
                         return@launch
                     }
                     val (start, end) = QueryEngine.computeWindow(window)
                     val segments = db.transcriptDao().listBetween(start, end)
                     if (segments.isEmpty()) {
-                        error = "选中时间窗(${window.label})没有转写片段。先去时间线录一段?"
+                        error = context.getString(R.string.query_no_segments, context.getString(window.labelRes))
                         loading = false
                         return@launch
                     }
                     val totalChars = segments.sumOf { it.text.length }
-                    meta = "时间窗 ${window.label}:${segments.size} 段转写,${totalChars} 字喂给 Claude"
+                    meta = context.getString(R.string.query_meta, context.getString(window.labelRes), segments.size, totalChars)
                     val systemPrompt = QueryEngine.buildSystemPrompt(segments, window.label)
                     val model = ApiKeyStore.getModel(context)
                     val provider = ClaudeProvider(apiKey, model)
@@ -130,9 +131,9 @@ fun QueryScreen() {
                     strokeWidth = 2.dp,
                 )
                 Spacer(Modifier.height(0.dp))
-                Text("  Claude 思考中…", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.query_thinking), style = MaterialTheme.typography.titleMedium)
             } else {
-                Text("问 Claude", style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.query_ask), style = MaterialTheme.typography.titleMedium)
             }
         }
 
@@ -167,7 +168,7 @@ fun QueryScreen() {
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
-                        "回答",
+                        stringResource(R.string.query_answer),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )

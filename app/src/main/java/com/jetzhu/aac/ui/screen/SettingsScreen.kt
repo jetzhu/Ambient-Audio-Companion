@@ -198,7 +198,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
                     ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
                     testOk = null
-                    testMessage = "已保存到 Keystore"
+                    testMessage = context.getString(R.string.set_saved)
                 },
                 modifier = Modifier.weight(1f),
             ) { Text(stringResource(R.string.set_save)) }
@@ -207,7 +207,7 @@ fun SettingsScreen() {
                 onClick = {
                     if (apiKey.isBlank()) {
                         testOk = false
-                        testMessage = "请先填 API key"
+                        testMessage = context.getString(R.string.set_need_key)
                         return@OutlinedButton
                     }
                     testing = true
@@ -222,7 +222,7 @@ fun SettingsScreen() {
                         )) {
                             is AacResult.Success -> {
                                 testOk = true
-                                testMessage = "✓ 连通: ${r.value.trim().take(60)}"
+                                testMessage = context.getString(R.string.set_test_ok, r.value.trim().take(60))
                             }
                             is AacResult.Failure -> {
                                 testOk = false
@@ -260,7 +260,7 @@ fun SettingsScreen() {
         // --- 录音切片时长 ---
         Text(stringResource(R.string.set_slice), style = MaterialTheme.typography.titleSmall)
         Text(
-            "切片越短转写越早出,但磁盘 IO + 转写次数高。改后下一片生效。",
+            stringResource(R.string.set_slice_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -276,9 +276,9 @@ fun SettingsScreen() {
                     onClick = { sliceChoice = opt },
                 )
                 Column(Modifier.padding(start = 4.dp)) {
-                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        opt.hint,
+                        stringResource(opt.hintRes),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -295,10 +295,9 @@ fun SettingsScreen() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("App 启动后自动开始录音", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.set_autostart), style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "默认关。开启后,每次冷启动 App(同意屏过、权限已授)自动开始录音。" +
-                        "手动停止后切后台再回来不会重启。",
+                    stringResource(R.string.set_autostart_desc),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -316,10 +315,10 @@ fun SettingsScreen() {
             ),
         ) {
             Column(Modifier.padding(12.dp)) {
-                Text("sherpa-onnx 中英双语(端侧流式 RNN-T)", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.set_engine_sherpa), style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "录音时近实时出文,中英原生,全平台离线(含无 GMS 设备)。自动选用,无需手动切换。",
+                    stringResource(R.string.set_engine_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -330,12 +329,12 @@ fun SettingsScreen() {
                 val dlStatus by com.jetzhu.aac.stt.ModelDownloader.sherpa.collectAsState()
                 Spacer(Modifier.height(8.dp))
                 val statusText = when (val s = dlStatus) {
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> "✓ 模型已就位"
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Pending -> "模型未下载(~168MB)"
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi -> "等 Wi-Fi 自动下载,或手动下载"
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> "下载中 ${s.pct}% · ${s.source}"
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> "解压中…"
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> "下载失败:${s.msg}"
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.mdl_ready)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Pending -> stringResource(R.string.mdl_pending)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi -> stringResource(R.string.mdl_waitwifi)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.mdl_downloading, s.pct, s.source)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> stringResource(R.string.mdl_extracting)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.mdl_failed, s.msg)
                 }
                 Text(
                     statusText,
@@ -352,22 +351,21 @@ fun SettingsScreen() {
                         scope.launch {
                             com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(context, userInitiated = true)
                         }
-                    }) { Text("立即下载模型 (~168MB)") }
+                    }) { Text(stringResource(R.string.set_dl_model)) }
                 }
 
                 // --- Google SODA bootstrap/fallback ---
                 Spacer(Modifier.height(8.dp))
                 val googleAvail = remember { com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(context) }
                 Text(
-                    if (googleAvail) "Google 端侧(SODA):可用 — sherpa 下载期间临时顶上(仅 GMS 设备)。输入语言在时间线右上 ⋮ 选。"
-                    else "Google 端侧(SODA):不可用(需 GMS + Android 13+)",
+                    if (googleAvail) stringResource(R.string.google_avail) else stringResource(R.string.google_unavail),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (googleAvail) {
                     OutlinedButton(onClick = {
                         com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(context, "zh-CN")
-                    }) { Text("下载 Google 中文语音包") }
+                    }) { Text(stringResource(R.string.google_zh_pack)) }
                 }
             }
         }
@@ -375,8 +373,7 @@ fun SettingsScreen() {
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_offline), style = MaterialTheme.typography.titleSmall)
         Text(
-            "录音空闲时用更强模型(Qwen)把实时转写重新跑一遍,提升质量(尤其难句)。 " +
-                "后台触发,不影响实时录音。",
+            stringResource(R.string.set_offline_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -392,7 +389,8 @@ fun SettingsScreen() {
                     enabled = !needsQwenMissing,
                 )
                 Text(
-                    if (needsQwenMissing) "${opt.label} (未下载)" else opt.label,
+                    if (needsQwenMissing) "${stringResource(opt.labelRes)} ${stringResource(R.string.set_not_downloaded)}"
+                    else stringResource(opt.labelRes),
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }
@@ -400,10 +398,10 @@ fun SettingsScreen() {
         // --- Qwen 模型下载(opt-in,1.35GB)---
         val qwenDl by com.jetzhu.aac.stt.ModelDownloader.qwen.collectAsState()
         val qwenText = when (val s = qwenDl) {
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> "✓ Qwen 模型已就位"
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> "下载中 ${s.pct}% · ${s.source}"
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> "下载失败:${s.msg}"
-            else -> "Qwen 模型未下载(1.35GB,仅手动)"
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.qwen_ready)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.qwen_downloading, s.pct, s.source)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.qwen_failed, s.msg)
+            else -> stringResource(R.string.qwen_pending)
         }
         Text(qwenText, style = MaterialTheme.typography.bodySmall,
             color = if (qwenDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
@@ -412,13 +410,13 @@ fun SettingsScreen() {
             qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading) {
             OutlinedButton(onClick = {
                 scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureQwen(context) }
-            }) { Text("下载 Qwen (1.35GB)") }
+            }) { Text(stringResource(R.string.set_dl_qwen)) }
         }
 
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_trans), style = MaterialTheme.typography.titleSmall)
         Text(
-            "把转写译成所选语言显示(ML Kit 端侧,离线)。默认关;开启后时间线顶栏出现「原文 / 译文 / 双行」切换。",
+            stringResource(R.string.set_trans_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -432,7 +430,7 @@ fun SettingsScreen() {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.set_trans_enable), style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "zh↔en 语言包各 ~30MB,首次按需下;无 GMS 设备可能不支持。",
+                    stringResource(R.string.set_trans_enable_desc),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -455,10 +453,10 @@ fun SettingsScreen() {
             }
             val mStatus = transModel
             val msg = when (mStatus) {
-                TranslationManager.ModelStatus.READY -> "✓ 翻译模型已就位"
-                TranslationManager.ModelStatus.DOWNLOADING -> "下载中…"
-                TranslationManager.ModelStatus.FAILED -> "下载失败(无网?或设备无 GMS 不支持)"
-                TranslationManager.ModelStatus.UNKNOWN -> "模型未确认(点下方按钮下载/检查)"
+                TranslationManager.ModelStatus.READY -> stringResource(R.string.trans_mdl_ready)
+                TranslationManager.ModelStatus.DOWNLOADING -> stringResource(R.string.trans_mdl_downloading)
+                TranslationManager.ModelStatus.FAILED -> stringResource(R.string.trans_mdl_failed)
+                TranslationManager.ModelStatus.UNKNOWN -> stringResource(R.string.trans_mdl_unknown)
             }
             Text(
                 msg,
@@ -474,7 +472,7 @@ fun SettingsScreen() {
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_vad), style = MaterialTheme.typography.titleSmall)
         Text(
-            "VAD 等多久静音才认为一句话结束。朗读连贯停顿短;对话停顿长。",
+            stringResource(R.string.set_vad_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -488,8 +486,8 @@ fun SettingsScreen() {
                     onClick = { vadChoice = opt },
                 )
                 Column(Modifier.padding(start = 4.dp)) {
-                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(opt.hint, style = MaterialTheme.typography.labelSmall,
+                    Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(opt.hintRes), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -498,8 +496,7 @@ fun SettingsScreen() {
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_pause_unit), style = MaterialTheme.typography.titleSmall)
         Text(
-            "录音胶囊点 ☕ 暂停一次的时长,也是暂停态 ±1 步进的单位。到点自动恢复。" +
-                "默认 1 分钟(临时听一下);暂停态里可用预设和比例快调跳到更长。",
+            stringResource(R.string.set_pause_unit_desc),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -512,7 +509,10 @@ fun SettingsScreen() {
                     selected = pauseChoice == opt,
                     onClick = { pauseChoice = opt },
                 )
-                Text(opt.label, modifier = Modifier.padding(start = 4.dp))
+                Text(
+                    stringResource(R.string.pause_minutes, (opt.ms / 60_000L).toInt()),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
             }
         }
 
@@ -528,7 +528,7 @@ fun SettingsScreen() {
                         context.startActivity(intent)
                     } catch (e: Throwable) {
                         testOk = false
-                        testMessage = "导出失败: ${e.message}"
+                        testMessage = context.getString(R.string.set_export_fail, e.message ?: "")
                     }
                 }
             },
@@ -542,7 +542,7 @@ fun SettingsScreen() {
                 ApiKeyStore.clearAll(context)
                 apiKey = ""
                 model = ClaudeProvider.DEFAULT_MODEL
-                testMessage = "凭据已清除"
+                testMessage = context.getString(R.string.set_cleared)
                 testOk = null
             },
             modifier = Modifier.fillMaxWidth(),

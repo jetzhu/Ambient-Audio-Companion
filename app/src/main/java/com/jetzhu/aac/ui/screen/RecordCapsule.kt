@@ -241,10 +241,10 @@ private fun PausedCapsule(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             OutlinedIconButton(onClick = { onAdjust(-quarterMs()) }) {
-                Icon(Icons.Default.FastRewind, contentDescription = "减四分之一")
+                Icon(Icons.Default.FastRewind, contentDescription = stringResource(R.string.a11y_minus_quarter))
             }
             OutlinedIconButton(onClick = { onAdjust(-60_000L) }) {
-                Icon(Icons.Default.Remove, contentDescription = "减一分钟")
+                Icon(Icons.Default.Remove, contentDescription = stringResource(R.string.a11y_minus_one))
             }
             Text(
                 formatElapsed(remainMs),
@@ -254,10 +254,10 @@ private fun PausedCapsule(
                 fontWeight = FontWeight.SemiBold,
             )
             OutlinedIconButton(onClick = { onAdjust(60_000L) }) {
-                Icon(Icons.Default.Add, contentDescription = "加一分钟")
+                Icon(Icons.Default.Add, contentDescription = stringResource(R.string.a11y_plus_one))
             }
             OutlinedIconButton(onClick = { onAdjust(quarterMs()) }) {
-                Icon(Icons.Default.FastForward, contentDescription = "加四分之一")
+                Icon(Icons.Default.FastForward, contentDescription = stringResource(R.string.a11y_plus_quarter))
             }
         }
         Spacer(Modifier.size(12.dp))

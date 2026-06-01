@@ -65,4 +65,123 @@
     <string name="lang_system">Follow system</string>
     <string name="lang_chinese">中文</string>
     <string name="lang_english">English</string>
+
+    <!-- Settings: descriptions / status -->
+    <string name="set_slice_desc">Shorter slices show transcripts sooner but raise disk IO and transcription frequency. Applies to the next slice.</string>
+    <string name="set_autostart">Auto-start recording on app launch</string>
+    <string name="set_autostart_desc">Off by default. When on, recording starts on each cold launch (after consent and permissions). Won\'t restart after a manual stop.</string>
+    <string name="set_engine_sherpa">sherpa-onnx bilingual zh-en (on-device streaming RNN-T)</string>
+    <string name="set_engine_desc">Near-realtime output while recording, native zh/en, offline on all platforms (incl. non-GMS). Auto-selected.</string>
+    <string name="mdl_ready">✓ Model ready</string>
+    <string name="mdl_pending">Model not downloaded (~168MB)</string>
+    <string name="mdl_waitwifi">Waiting for Wi-Fi, or download now</string>
+    <string name="mdl_downloading">Downloading %1$d%% · %2$s</string>
+    <string name="mdl_extracting">Extracting…</string>
+    <string name="mdl_failed">Download failed: %1$s</string>
+    <string name="set_dl_model">Download model now (~168MB)</string>
+    <string name="google_avail">Google on-device (SODA): available — bridges while sherpa downloads (GMS only). Pick input language via ⋮ on the timeline.</string>
+    <string name="google_unavail">Google on-device (SODA): unavailable (needs GMS + Android 13+)</string>
+    <string name="google_zh_pack">Download Google Chinese pack</string>
+    <string name="set_offline_desc">When idle, re-runs transcription with a stronger model (Qwen) for better quality. Runs in the background; doesn\'t affect live recording.</string>
+    <string name="set_not_downloaded">(not downloaded)</string>
+    <string name="qwen_ready">✓ Qwen model ready</string>
+    <string name="qwen_downloading">Downloading %1$d%% · %2$s</string>
+    <string name="qwen_failed">Download failed: %1$s</string>
+    <string name="qwen_pending">Qwen model not downloaded (1.35GB, manual only)</string>
+    <string name="set_dl_qwen">Download Qwen (1.35GB)</string>
+    <string name="set_trans_desc">Show transcripts translated to a chosen language (ML Kit on-device, offline). Off by default; when on, an “Original / Translated / Both” toggle appears on the timeline.</string>
+    <string name="set_trans_enable_desc">zh↔en packs ~30MB each, downloaded on demand; may not work on non-GMS devices.</string>
+    <string name="trans_mdl_ready">✓ Translation model ready</string>
+    <string name="trans_mdl_downloading">Downloading…</string>
+    <string name="trans_mdl_failed">Download failed (no network, or non-GMS device)</string>
+    <string name="trans_mdl_unknown">Not confirmed (tap below to download/check)</string>
+    <string name="set_vad_desc">How long of silence ends a sentence. Reading = short pauses; conversation = long.</string>
+    <string name="set_pause_unit_desc">Duration of one ☕ tap, and the ±1 step unit when paused. Auto-resumes when it elapses. Default 1 min (a quick listen); use presets and proportional steps for longer.</string>
+    <string name="set_saved">Saved to Keystore</string>
+    <string name="set_need_key">Enter an API key first</string>
+    <string name="set_test_ok">✓ Connected: %1$s</string>
+    <string name="set_export_fail">Export failed: %1$s</string>
+    <string name="set_cleared">Credentials cleared</string>
+
+    <!-- Enums: slice / VAD / pause / offline -->
+    <string name="slice_short_label">Short (1 min)</string>
+    <string name="slice_short_hint">See transcripts sooner, but more frequent disk IO</string>
+    <string name="slice_medium_label">Medium (3 min)</string>
+    <string name="slice_medium_hint">Recommended — balances latency and performance</string>
+    <string name="slice_long_label">Long (15 min)</string>
+    <string name="slice_long_hint">Power-saving, good for steady long runs</string>
+    <string name="vad_reading_label">Reading aloud</string>
+    <string name="vad_reading_hint">Continuous reading, short pauses (300ms)</string>
+    <string name="vad_meeting_label">Meeting / briefing</string>
+    <string name="vad_meeting_hint">Default — most scenarios (500ms)</string>
+    <string name="vad_conv_label">Conversation</string>
+    <string name="vad_conv_hint">Natural talk, longer pauses (800ms)</string>
+    <string name="pause_minutes">%1$d min</string>
+    <string name="offline_none">No offline re-pass</string>
+    <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0</string>
+
+    <!-- Ask -->
+    <string name="query_desc">Pick a window → ask → Claude answers from your transcripts. v0.1 has no FTS5; the whole window is fed to Claude — a 200K context handles a day fine.</string>
+    <string name="query_placeholder">e.g. What did I say about AAC testing today?</string>
+    <string name="query_no_key">Configure your Anthropic API key in Settings first</string>
+    <string name="query_no_segments">No transcripts in the selected window (%1$s). Record something on the Timeline first?</string>
+    <string name="query_meta">Window %1$s: %2$d segments, %3$d chars sent to Claude</string>
+    <string name="query_thinking">  Claude is thinking…</string>
+    <string name="query_ask">Ask Claude</string>
+    <string name="query_answer">Answer</string>
+    <string name="tw_today">Today</string>
+    <string name="tw_yesterday">Yesterday</string>
+    <string name="tw_week">Last 7 days</string>
+    <string name="tw_all">All</string>
+
+    <!-- Transcript segment -->
+    <string name="seg_foreign">non-English</string>
+    <string name="seg_qwen_pending">🌐 %1$s · awaiting Qwen</string>
+
+    <!-- Pause stepper accessibility -->
+    <string name="a11y_minus_quarter">minus a quarter</string>
+    <string name="a11y_minus_one">minus one minute</string>
+    <string name="a11y_plus_one">plus one minute</string>
+    <string name="a11y_plus_quarter">plus a quarter</string>
+
+    <!-- Notification -->
+    <string name="notif_channel">Recording service</string>
+    <string name="notif_channel_desc">AAC background recording status</string>
+    <string name="notif_paused_title">AAC paused</string>
+    <string name="notif_paused_text">%1$d segments · resumes %2$s (%3$s)</string>
+    <string name="notif_recording_title">AAC recording</string>
+    <string name="notif_recording_text">%1$s recorded · %2$d segments</string>
+    <string name="notif_resume">Resume now</string>
+    <string name="notif_stop">Stop</string>
+
+    <!-- Consent -->
+    <string name="consent_title">Before you start using AAC</string>
+    <string name="consent_intro">AAC is jet\'s toy-grade recording / transcription / AI Q&amp;A app. Please read everything below — what it does and doesn\'t do — before deciding to use it.</string>
+    <string name="consent_do_title">What the app does</string>
+    <string name="consent_do_1">1. Records continuously in the background (persistent foreground notification)</string>
+    <string name="consent_do_2">2. Each clip is stored locally with AES-256-GCM; the key lives in the Android Keystore</string>
+    <string name="consent_do_3">3. Transcribes speech to text on-device, offline</string>
+    <string name="consent_do_4">4. When you tap “Ask Claude”, transcripts for the chosen window go through Anthropic\'s servers</string>
+    <string name="consent_data_title">Where data goes</string>
+    <string name="consent_data_1">✓ Audio files — local, encrypted, never networked</string>
+    <string name="consent_data_2">✓ Transcripts — local database only, never networked</string>
+    <string name="consent_data_3">⚠ Claude Q&amp;A — transcripts sent to Anthropic (ZDR deletes after 30 days by default, but they do pass through its servers)</string>
+    <string name="consent_data_4">✗ Not included in Google Backup</string>
+    <string name="consent_data_5">✗ Uninstalling = key destroyed = all data permanently unrecoverable</string>
+    <string name="consent_ethics_title">Important ethics + legal note</string>
+    <string name="consent_ethics_1">People around you get recorded without a chance to consent. This is the fundamental ethical issue with technology like AAC.</string>
+    <string name="consent_ethics_2">- China PIPL, EU GDPR, and some US two-party-consent states may forbid recording others without consent.</string>
+    <string name="consent_ethics_3">- Any legal responsibility rests with you, the user.</string>
+    <string name="consent_ethics_4">- Suggestion: tell people before recording; turn it off in sensitive settings.</string>
+    <string name="consent_ethics_5">- Android 7+ does not and will not let apps record phone calls.</string>
+    <string name="consent_limit_title">Toy-version limits</string>
+    <string name="consent_limit_1">• No security/privacy certification</string>
+    <string name="consent_limit_2">• Chinese ROMs (Huawei/Xiaomi/Oppo) may kill the background after screen-off — add to battery allowlist manually</string>
+    <string name="consent_limit_3">• On-device recognition has some error rate (homophones, accents); enable high-quality offline re-pass in Settings</string>
+    <string name="consent_limit_4">• May lose data (app crash / mid-slice)</string>
+    <string name="consent_limit_5">• Recording during a phone call becomes silence/garbage (known bug)</string>
+    <string name="consent_ack_risks">I\'ve read everything above and understand AAC is toy-grade and may lose data or mis-transcribe.</string>
+    <string name="consent_ack_others">I\'ll decide when to record, and won\'t record others\' conversations without permission. Any legal issue is my responsibility.</string>
+    <string name="consent_decline">Decline, exit</string>
+    <string name="consent_accept">Agree, start using</string>
 </resources>

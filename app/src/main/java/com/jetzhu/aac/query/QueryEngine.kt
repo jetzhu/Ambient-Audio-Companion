@@ -14,11 +14,11 @@ import java.util.Locale
  */
 object QueryEngine {
 
-    enum class TimeWindow(val label: String) {
-        TODAY("今天"),
-        YESTERDAY("昨天"),
-        WEEK("最近 7 天"),
-        ALL("全部"),
+    enum class TimeWindow(val label: String, val labelRes: Int) {
+        TODAY("今天", com.jetzhu.aac.R.string.tw_today),
+        YESTERDAY("昨天", com.jetzhu.aac.R.string.tw_yesterday),
+        WEEK("最近 7 天", com.jetzhu.aac.R.string.tw_week),
+        ALL("全部", com.jetzhu.aac.R.string.tw_all),
     }
 
     /** 返回 [startMs, endMs] 闭区间 */

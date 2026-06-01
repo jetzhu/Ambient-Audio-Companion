@@ -757,13 +757,17 @@ class RecordingService : Service() {
 
     // ---------------- 通知 ----------------
 
+    /** 用应用内所选语言取串(Service 不经 MainActivity 的 attachBaseContext)。 */
+    private fun L(): Context = com.jetzhu.aac.core.LocaleManager.wrap(applicationContext)
+
     private fun createNotificationChannel() {
+        val ctx = L()
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "录音服务",
+            ctx.getString(R.string.notif_channel),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "AAC 后台录音状态"
+            description = ctx.getString(R.string.notif_channel_desc)
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
@@ -788,6 +792,7 @@ class RecordingService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val ctx = L()
         val state = RecordingController.state.value
         val (title, text, primaryAction, primaryLabel) = when (state) {
             is RecordingState.Paused -> {
@@ -795,19 +800,22 @@ class RecordingService : Service() {
                 val resumeAtFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                     .format(java.util.Date(state.resumeAtMs))
                 Quad(
-                    "AAC 暂停中",
-                    "${state.completedSlices} 段 · ${resumeAtFmt} 自动恢复 (${formatElapsed(remain.coerceAtLeast(0))})",
+                    ctx.getString(R.string.notif_paused_title),
+                    ctx.getString(
+                        R.string.notif_paused_text,
+                        state.completedSlices, resumeAtFmt, formatElapsed(remain.coerceAtLeast(0))
+                    ),
                     resumePi,
-                    "立即恢复"
+                    ctx.getString(R.string.notif_resume)
                 )
             }
             is RecordingState.Recording, RecordingState.Idle, is RecordingState.Error -> {
                 val elapsed = if (sessionStartMs > 0) System.currentTimeMillis() - sessionStartMs else 0
                 Quad(
-                    "AAC 正在录音",
-                    "已录 ${formatElapsed(elapsed)} · ${completedSlices.get()} 段",
+                    ctx.getString(R.string.notif_recording_title),
+                    ctx.getString(R.string.notif_recording_text, formatElapsed(elapsed), completedSlices.get()),
                     stopPi,
-                    "停止"
+                    ctx.getString(R.string.notif_stop)
                 )
             }
         }
