@@ -170,6 +170,9 @@ class SherpaOnnxProvider(
         /** 一段完成的语音(时间相对会话开始,ms)。 */
         data class Seg(val text: String, val startMs: Long, val endMs: Long)
 
+        /** 当前在途假设文本(endpoint 之前的滚动结果);供实时行显示。reset 后为空。 */
+        fun currentText(): String = rec.getResult(stream).text.trim()
+
         /** 喂一块 PCM,返回这次 feed 触发 endpoint 完成的段(通常 0 或 1 个)。 */
         fun feed(samples: FloatArray): List<Seg> {
             stream.acceptWaveform(samples, SAMPLE_RATE)

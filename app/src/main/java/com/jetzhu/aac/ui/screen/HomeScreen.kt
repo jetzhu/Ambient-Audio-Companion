@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
@@ -35,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -71,6 +74,31 @@ fun HomeScreen() {
     val transcripts by db.transcriptDao()
         .observeRecentWithTime()
         .collectAsState(initial = emptyList())
+
+    // 实时行 + 旧上新下流式显示
+    val interim by RecordingController.interim.collectAsState()
+    val listState = rememberLazyListState()
+    val rows = remember(transcripts) { buildTranscriptRows(transcripts) }
+    // 首次有内容时直接跳到底部(最新),符合"新在下"的阅读习惯
+    var didInitialScroll by remember { mutableStateOf(false) }
+    LaunchedEffect(rows.size) {
+        if (!didInitialScroll && rows.isNotEmpty()) {
+            delay(60)
+            val n = listState.layoutInfo.totalItemsCount
+            if (n > 0) listState.scrollToItem(n - 1)
+            didInitialScroll = true
+        }
+    }
+    // 录音时自动跟随到底部(用户上滑看历史时不打扰)
+    LaunchedEffect(rows.size, interim, state) {
+        if (state is RecordingState.Recording) {
+            delay(60)  // 等新项测量完,totalItemsCount 才是最新
+            val info = listState.layoutInfo
+            val n = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (n > 0 && lastVisible >= n - 4) listState.animateScrollToItem(n - 1)
+        }
+    }
 
     val requiredPerms = remember {
         buildList {
@@ -127,9 +155,10 @@ fun HomeScreen() {
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
             item {
                 Text(
@@ -186,20 +215,56 @@ fun HomeScreen() {
                     )
                 }
             }
-        if (transcripts.isEmpty()) {
+        if (rows.isEmpty() && interim.isBlank()) {
             item {
                 Text(
-                    text = "还没有转写片段。开始录音 + 后台 Whisper 自动转写。",
+                    text = "还没有转写片段。开始录音 — 边说边出文。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         } else {
-            items(transcripts, key = { it.id }) { ts ->
-                TranscriptItem(ts = ts)
+            // 旧 → 新;大时间跳跃(>5min)插时间条
+            items(
+                rows,
+                key = { row ->
+                    when (row) {
+                        is TranscriptRow.Marker -> "m${row.ms}"
+                        is TranscriptRow.Seg -> "s${row.ts.id}"
+                    }
+                },
+            ) { row ->
+                when (row) {
+                    is TranscriptRow.Marker -> TimeMarker(row.ms)
+                    is TranscriptRow.Seg -> SegmentRow(row.ts)
+                }
+            }
+            // 实时行(在途假设,灰显,不入库)
+            if (interim.isNotBlank()) {
+                item(key = "__interim__") { InterimRow(interim) }
             }
         }
     }
+}
+
+/** 转写流的显示行:时间条 或 语音段。 */
+private sealed interface TranscriptRow {
+    data class Marker(val ms: Long) : TranscriptRow
+    data class Seg(val ts: TranscriptWithTime) : TranscriptRow
+}
+
+/** newestFirst(DAO 倒序)→ 旧到新的显示行,首段及 >5min 跳跃前插时间条。 */
+private fun buildTranscriptRows(newestFirst: List<TranscriptWithTime>): List<TranscriptRow> {
+    val out = ArrayList<TranscriptRow>(newestFirst.size + 8)
+    var prevMs = -1L
+    for (ts in newestFirst.asReversed()) {
+        if (prevMs < 0L || ts.absoluteStartMs - prevMs > 5 * 60_000L) {
+            out.add(TranscriptRow.Marker(ts.absoluteStartMs))
+        }
+        out.add(TranscriptRow.Seg(ts))
+        prevMs = ts.absoluteStartMs
+    }
+    return out
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -236,61 +301,55 @@ private fun LanguageChipRow(
     }
 }
 
+/** 时间条:大时间跳跃处显示一行紧凑时间(居中、淡)。 */
+@Composable
+private fun TimeMarker(ms: Long) {
+    Text(
+        text = relativeTime(ms),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    )
+}
+
+/** 一段已定稿转写:紧凑流式,无卡片、无逐句时间戳。Qwen 重转过显 ✨ 并优先显示;长按切回原文。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TranscriptItem(ts: TranscriptWithTime) {
-    // Qwen 重转过 → 优先显示 Qwen 文本 + ✨ 标记;长按切回查看 Whisper 原文
+private fun SegmentRow(ts: TranscriptWithTime) {
     var showQwen by remember(ts.id) { mutableStateOf(true) }
     val hasQwen = !ts.qwenText.isNullOrBlank()
-    // 非英文段:实时没转(text 空),等 Qwen 离线原生语言重转 → 显示占位 marker
     val foreignPending = ts.needsQwen == true && !hasQwen
     val displayText = when {
         hasQwen && showQwen -> ts.qwenText!!
         foreignPending -> "🌐 ${ts.language ?: "非英文"} · 待 Qwen 转写"
         else -> ts.text
     }
-    Card(
+    Text(
+        text = if (hasQwen && showQwen) "$displayText ✨" else displayText,
+        style = MaterialTheme.typography.bodyLarge,
+        color = if (foreignPending) MaterialTheme.colorScheme.onSurfaceVariant
+        else MaterialTheme.colorScheme.onSurface,
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = {},
                 onLongClick = { if (hasQwen) showQwen = !showQwen },
-            ),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        )
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = relativeTime(ts.absoluteStartMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.size(8.dp))
-                if (!ts.language.isNullOrBlank()) {
-                    Text(
-                        text = ts.language,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (hasQwen) {
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        text = if (showQwen) "✨ Qwen" else "Whisper (长按切回)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = displayText,
-                style = MaterialTheme.typography.bodyMedium,
             )
-        }
-    }
+            .padding(vertical = 1.dp),
+    )
+}
+
+/** 实时行:在途假设,灰色斜体显示在最底部,定稿后清空。 */
+@Composable
+private fun InterimRow(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyLarge,
+        fontStyle = FontStyle.Italic,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+    )
 }
 
 @Composable

@@ -30,6 +30,7 @@ class GoogleLiveTranscriber(
     context: Context,
     locale: String,
     private val onSegment: (LiveTranscriber.Seg) -> Unit,
+    private val onInterim: (String) -> Unit = {},
 ) : LiveTranscriber {
 
     private val handler = Handler(Looper.getMainLooper())
@@ -78,6 +79,7 @@ class GoogleLiveTranscriber(
         }
         segStartMs = curMs()
         currentSeg = StringBuilder()
+        onInterim("")  // 段定稿 → 清实时行
     }
 
     private fun textOf(b: Bundle?): String? =
@@ -92,7 +94,7 @@ class GoogleLiveTranscriber(
         override fun onEvent(eventType: Int, params: Bundle?) {}
         override fun onPartialResults(partialResults: Bundle?) {
             val t = textOf(partialResults)
-            if (!t.isNullOrBlank()) currentSeg = StringBuilder(t.trim())
+            if (!t.isNullOrBlank()) { currentSeg = StringBuilder(t.trim()); onInterim(t.trim()) }
         }
         override fun onResults(results: Bundle?) {
             val t = textOf(results)

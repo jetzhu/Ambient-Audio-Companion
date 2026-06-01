@@ -17,9 +17,18 @@ object RecordingController {
     private val _state = MutableStateFlow<RecordingState>(RecordingState.Idle)
     val state: StateFlow<RecordingState> = _state.asStateFlow()
 
+    /** 实时行:当前在途(未定稿)的转写假设文本。定稿/停止时清空。UI 在底部灰显。 */
+    private val _interim = MutableStateFlow("")
+    val interim: StateFlow<String> = _interim.asStateFlow()
+
     /** 仅 Service 内部调用 */
     internal fun updateState(s: RecordingState) {
         _state.value = s
+    }
+
+    /** 仅 Service 内部调用 — 推送实时行文本(频繁,~10/s)。 */
+    internal fun updateInterim(text: String) {
+        _interim.value = text
     }
 
     fun start(context: Context) {

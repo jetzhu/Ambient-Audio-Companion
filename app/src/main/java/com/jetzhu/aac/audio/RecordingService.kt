@@ -547,7 +547,9 @@ class RecordingService : Service() {
             val onSeg: (LiveTranscriber.Seg) -> Unit = { seg ->
                 serviceScope.launch { writeLiveSegment(seg) }
             }
-            val transcriber = selectTranscriber(onSeg) ?: run {
+            // 实时行:在途假设推给 UI(不入库)
+            val onInterim: (String) -> Unit = { RecordingController.updateInterim(it) }
+            val transcriber = selectTranscriber(onSeg, onInterim) ?: run {
                 Logger.w(TAG, "实时转写跳过 — 无可用引擎(sherpa 下载中 / 无 Google SODA)")
                 return@launch
             }
@@ -573,20 +575,23 @@ class RecordingService : Service() {
      *    下次录音 sherpa 就绪后自动切回。
      * 3. 否则(非 GMS / 旧系统)→ 等 sherpa 下完(Wi-Fi)再转;期间跳过。
      */
-    private suspend fun selectTranscriber(onSeg: (LiveTranscriber.Seg) -> Unit): LiveTranscriber? {
+    private suspend fun selectTranscriber(
+        onSeg: (LiveTranscriber.Seg) -> Unit,
+        onInterim: (String) -> Unit,
+    ): LiveTranscriber? {
         val ctx = applicationContext
         if (com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(ctx)) {
-            getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg) }
+            getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg, onInterim) }
         }
         if (com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(ctx)) {
             Logger.i(TAG, "sherpa 未就位 → Google SODA bootstrap(后台下 sherpa)")
             serviceScope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx) } // 后台下载
             com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(ctx, "zh-CN")   // 拉中文包备用
-            return com.jetzhu.aac.stt.GoogleLiveTranscriber(ctx, "en-US", onSeg)         // 英文主语言 bootstrap
+            return com.jetzhu.aac.stt.GoogleLiveTranscriber(ctx, "en-US", onSeg, onInterim) // 英文主语言 bootstrap
         }
         // 无 Google:等 sherpa 下完
         if (com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx)) {
-            getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg) }
+            getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg, onInterim) }
         }
         return null
     }
@@ -608,6 +613,7 @@ class RecordingService : Service() {
         transcriptChannel = null
         transcriptJob?.join()
         transcriptJob = null
+        RecordingController.updateInterim("")  // 停了清实时行
     }
 
     /** 把一段实时转写写库:绝对时间 → 当前切片的相对时间,挂当前切片 recordingId。 */

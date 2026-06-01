@@ -7,16 +7,20 @@ package com.jetzhu.aac.stt
 class SherpaLiveTranscriber(
     provider: SherpaOnnxProvider,
     private val onSegment: (LiveTranscriber.Seg) -> Unit,
+    private val onInterim: (String) -> Unit = {},
 ) : LiveTranscriber {
 
     private val session = provider.newStreamSession()
 
     override fun feed(pcm: FloatArray) {
-        session?.feed(pcm)?.forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
+        val s = session ?: return
+        s.feed(pcm).forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
+        onInterim(s.currentText())  // endpoint 后 currentText 为空 → 实时行自动清掉
     }
 
     override suspend fun finish() {
         session?.finish()?.let { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
+        onInterim("")
     }
 
     override fun release() { /* StreamSession 在 finish() 里 release 了 stream */ }
