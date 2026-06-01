@@ -54,6 +54,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // 玩具/朋友包:用 debug 签名让 release 可直接 sideload 安装(无需管理独立 keystore)。
+            // 上架/正式发布时换成专用 release keystore。
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
