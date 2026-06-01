@@ -10,6 +10,7 @@
 
     <!-- Home -->
     <string name="home_empty">No transcript yet. Tap “Start recording” (bottom-right) — text appears as you speak.</string>
+    <string name="live_jump">↓ Live</string>
     <string name="perm_mic_needed">Microphone permission is required — enable it in system settings and retry.</string>
 
     <!-- Top bar menu -->

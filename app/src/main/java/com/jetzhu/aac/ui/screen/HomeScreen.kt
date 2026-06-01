@@ -3,15 +3,23 @@ package com.jetzhu.aac.ui.screen
 import android.text.format.DateUtils
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,7 +29,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -36,6 +47,7 @@ import com.jetzhu.aac.data.TranscriptWithTime
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.TranslationManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 时间线 tab —— 纯转写流。
@@ -55,63 +67,107 @@ fun HomeScreen() {
     val interim by RecordingController.interim.collectAsState()
     val listState = rememberLazyListState()
     val rows = remember(transcripts) { buildTranscriptRows(transcripts) }
+    val scope = rememberCoroutineScope()
+    fun lastIndex() = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
 
-    // 首次有内容直接跳到底部(最新)
+    // 首次有内容瞬移到底(从顶部匀速 crawl 到底会很慢)
     var didInitialScroll by remember { mutableStateOf(false) }
     LaunchedEffect(rows.size) {
         if (!didInitialScroll && rows.isNotEmpty()) {
             delay(60)
-            val n = listState.layoutInfo.totalItemsCount
-            if (n > 0) listState.scrollToItem(n - 1)
+            listState.scrollToItem(lastIndex())
             didInitialScroll = true
         }
     }
-    // 录音时自动跟随到底部(用户上滑看历史时不打扰)
-    LaunchedEffect(rows.size, interim, state) {
-        if (state is RecordingState.Recording) {
-            delay(60)
+
+    // 匀速跟随:每帧把视口朝内容末尾推进固定速度(px/s),抹平"一段大一段小"的跳变,
+    // 让上移速度可预测、边读边跟。锚点=内容末尾(原文=灰实时行/翻译=最新译句)。
+    // 用户主动上滑(首可见项往上移)→ 关跟随并显示「↓ 回到实时」;滑回底部 → 自动重开。
+    // 仅录音时跑;界面不可见时 withFrameNanos 自动停(省电)。
+    var follow by remember { mutableStateOf(true) }
+    LaunchedEffect(state) {
+        if (state !is RecordingState.Recording) return@LaunchedEffect
+        var lastT = 0L
+        var prevFi = -1
+        var prevFo = 0
+        while (true) {
+            val t = withFrameNanos { it }
+            val dt = if (lastT == 0L) 0f else (t - lastT) / 1_000_000_000f
+            lastT = t
             val info = listState.layoutInfo
-            val n = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (n > 0 && lastVisible >= n - 4) listState.animateScrollToItem(n - 1)
+            val total = info.totalItemsCount
+            if (total == 0) continue
+            val last = info.visibleItemsInfo.lastOrNull() ?: continue
+            val below: Float = if (last.index >= total - 1)
+                (last.offset + last.size - info.viewportEndOffset).toFloat()
+            else Float.MAX_VALUE
+
+            // 首可见项往上移 = 用户上滑(我们只向前滚,不会触发)→ 关跟随
+            val fi = listState.firstVisibleItemIndex
+            val fo = listState.firstVisibleItemScrollOffset
+            if (prevFi >= 0 && (fi < prevFi || (fi == prevFi && fo < prevFo - 2))) follow = false
+            prevFi = fi; prevFo = fo
+
+            if (!follow) {
+                if (below <= 1f) follow = true   // 用户滑回底部 → 自动重开
+                else continue
+            }
+            val step = if (below == Float.MAX_VALUE) FOLLOW_PX_PER_SEC * dt.coerceAtMost(0.05f)
+            else minOf(below, FOLLOW_PX_PER_SEC * dt.coerceAtMost(0.05f))
+            if (step > 0.5f) listState.scrollBy(step)
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (rows.isEmpty() && interim.isBlank()) {
-            item {
-                Text(
-                    text = stringResource(R.string.home_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            items(
-                rows,
-                key = { row ->
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (rows.isEmpty() && interim.isBlank()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.home_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                items(
+                    rows,
+                    key = { row ->
+                        when (row) {
+                            is TranscriptRow.Marker -> "m${row.ms}"
+                            is TranscriptRow.Seg -> "s${row.ts.id}"
+                        }
+                    },
+                ) { row ->
                     when (row) {
-                        is TranscriptRow.Marker -> "m${row.ms}"
-                        is TranscriptRow.Seg -> "s${row.ts.id}"
+                        is TranscriptRow.Marker -> TimeMarker(row.ms)
+                        is TranscriptRow.Seg -> SegmentRow(row.ts)
                     }
-                },
-            ) { row ->
-                when (row) {
-                    is TranscriptRow.Marker -> TimeMarker(row.ms)
-                    is TranscriptRow.Seg -> SegmentRow(row.ts)
+                }
+                if (interim.isNotBlank()) {
+                    item(key = "__interim__") { InterimRow(interim) }
                 }
             }
-            if (interim.isNotBlank()) {
-                item(key = "__interim__") { InterimRow(interim) }
+        }
+        if (!follow) {
+            FilledTonalButton(
+                onClick = { follow = true; scope.launch { listState.scrollToItem(lastIndex()) } },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            ) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(4.dp))
+                Text(stringResource(R.string.live_jump))
             }
         }
     }
 }
+
+/** 匀速跟随速度(px/秒)。太慢会一直落后,太快会瞬到底显得跳;~180 适中,可按手感调。 */
+private const val FOLLOW_PX_PER_SEC = 180f
 
 /** 转写流的显示行:时间条 或 语音段。 */
 private sealed interface TranscriptRow {
