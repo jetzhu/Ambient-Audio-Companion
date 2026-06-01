@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -80,10 +81,27 @@ fun HomeScreen() {
         }
     }
 
-    // 匀速跟随:每帧把视口朝内容末尾推进固定速度(px/s),抹平"一段大一段小"的跳变,
-    // 让上移速度可预测、边读边跟。锚点=内容末尾(原文=灰实时行/翻译=最新译句)。
-    // 用户主动上滑(首可见项往上移)→ 关跟随并显示「↓ 回到实时」;滑回底部 → 自动重开。
-    // 仅录音时跑;界面不可见时 withFrameNanos 自动停(省电)。
+    // 锚点按模式选:翻译模式锚定"最新已定稿段"(读译文);否则锚定灰色实时行(读原文生长点)。
+    val transEnabled by TranslationManager.enabled.collectAsState()
+    val transMode by TranslationManager.mode.collectAsState()
+    val translating = transEnabled && transMode.translate
+    val anchorKey: String = when {
+        translating -> (rows.lastOrNull() as? TranscriptRow.Seg)?.let { "s${it.ts.id}" }
+            ?: if (interim.isNotBlank()) "__interim__" else ""
+        interim.isNotBlank() -> "__interim__"
+        else -> when (val r = rows.lastOrNull()) {
+            is TranscriptRow.Seg -> "s${r.ts.id}"
+            is TranscriptRow.Marker -> "m${r.ms}"
+            null -> ""
+        }
+    }
+    val anchorKeyLatest by rememberUpdatedState(anchorKey)
+    val translatingLatest by rememberUpdatedState(translating)
+
+    // 跟随:每帧让"锚点项的底"对齐视口底(翻译模式留点 margin 让实时行露头)。
+    // 自动滚屏速度 = drift(到锚点的待显示距离)/ 目标时间,封顶防飞 —— buffer 多就快点、少就慢点。
+    // 高度突变(译文异步插行/实时转固化)只是平滑重对齐锚点,不甩走正在读的行。
+    // 用户主动上滑 → 关跟随 + 显示「↓ 回到实时」;滑回底部 → 自动重开。仅录音时跑,不可见自停。
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(state) {
         if (state !is RecordingState.Recording) return@LaunchedEffect
@@ -95,26 +113,32 @@ fun HomeScreen() {
             val dt = if (lastT == 0L) 0f else (t - lastT) / 1_000_000_000f
             lastT = t
             val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            if (total == 0) continue
-            val last = info.visibleItemsInfo.lastOrNull() ?: continue
-            val below: Float = if (last.index >= total - 1)
-                (last.offset + last.size - info.viewportEndOffset).toFloat()
-            else Float.MAX_VALUE
+            if (info.totalItemsCount == 0) continue
 
-            // 首可见项往上移 = 用户上滑(我们只向前滚,不会触发)→ 关跟随
+            // 用户上滑(首可见项上移)→ 关跟随(跟随只向前滚,不会触发)
             val fi = listState.firstVisibleItemIndex
             val fo = listState.firstVisibleItemScrollOffset
             if (prevFi >= 0 && (fi < prevFi || (fi == prevFi && fo < prevFo - 2))) follow = false
             prevFi = fi; prevFo = fo
 
+            val margin = if (translatingLatest) ANCHOR_MARGIN_PX else 0
+            val desired = info.viewportEndOffset - margin
+            val anchor = info.visibleItemsInfo.firstOrNull { it.key == anchorKeyLatest }
+            val drift: Float = when {
+                anchor != null -> (anchor.offset + anchor.size - desired).toFloat()
+                (info.visibleItemsInfo.lastOrNull()?.index ?: 0) < info.totalItemsCount - 1 -> Float.MAX_VALUE
+                else -> 0f
+            }
+
             if (!follow) {
-                if (below <= 1f) follow = true   // 用户滑回底部 → 自动重开
+                if (drift in 0f..1f) follow = true   // 滑回底部 → 自动重开
                 else continue
             }
-            val step = if (below == Float.MAX_VALUE) FOLLOW_PX_PER_SEC * dt.coerceAtMost(0.05f)
-            else minOf(below, FOLLOW_PX_PER_SEC * dt.coerceAtMost(0.05f))
-            if (step > 0.5f) listState.scrollBy(step)
+            if (drift > 1f) {
+                val step = if (drift == Float.MAX_VALUE) MAX_STEP_PX
+                else ((drift / FOLLOW_DRAIN_SEC) * dt.coerceAtMost(0.05f)).coerceAtMost(MAX_STEP_PX).coerceAtMost(drift)
+                if (step > 0.5f) listState.scrollBy(step)
+            }
         }
     }
 
@@ -166,8 +190,12 @@ fun HomeScreen() {
     }
 }
 
-/** 匀速跟随速度(px/秒)。太慢会一直落后,太快会瞬到底显得跳;~180 适中,可按手感调。 */
-private const val FOLLOW_PX_PER_SEC = 180f
+/** 自动滚屏:待显示 buffer 在约这么多秒内追上锚点(越大越慢越稳)。 */
+private const val FOLLOW_DRAIN_SEC = 0.8f
+/** 每帧最大滚动像素(封顶,防大 buffer 一帧飞过去);~6px@60fps ≈ 360px/s。 */
+private const val MAX_STEP_PX = 6f
+/** 翻译模式锚点离视口底留的 margin(px),让灰色实时行(原文)在底部露头。 */
+private const val ANCHOR_MARGIN_PX = 64
 
 /** 转写流的显示行:时间条 或 语音段。 */
 private sealed interface TranscriptRow {
