@@ -60,6 +60,13 @@
     <string name="set_clear">Clear API credentials</string>
 
     <!-- Settings: app language -->
+    <!-- Translation display modes (flat 5) -->
+    <string name="trans_mode_original">Original</string>
+    <string name="trans_mode_zh">To 中文</string>
+    <string name="trans_mode_en">To English</string>
+    <string name="trans_mode_bi_zh">Both·中文</string>
+    <string name="trans_mode_bi_en">Both·English</string>
+
     <string name="set_ui_lang">App language</string>
     <string name="set_ui_lang_desc">Applies immediately.</string>
     <string name="lang_system">Follow system</string>

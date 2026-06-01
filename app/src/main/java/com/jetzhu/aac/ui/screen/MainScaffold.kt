@@ -209,21 +209,22 @@ fun MainScaffold() {
  */
 @Composable
 private fun TimelineTopBarActions(context: android.content.Context) {
-    // 输出翻译显示切换(仅"翻译已启用"时出现;默认关 → 不显示)
+    // 输出翻译显示模式(扁平 5 选项,目标语言显式;仅启用时出现)
     val transEnabled by TranslationManager.enabled.collectAsState()
-    val display by TranslationManager.display.collectAsState()
+    val mode by TranslationManager.mode.collectAsState()
     if (transEnabled) {
         var open by remember { mutableStateOf(false) }
         TextButton(onClick = { open = true }) {
             Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
-            Text(display.label)
+            Text(stringResource(mode.labelRes))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            ApiKeyStore.TranslationDisplay.entries.forEach { d ->
+            ApiKeyStore.TransMode.entries.forEach { m ->
+                val label = stringResource(m.labelRes)
                 DropdownMenuItem(
-                    text = { Text(if (d == display) "${d.label} ✓" else d.label) },
+                    text = { Text(if (m == mode) "$label ✓" else label) },
                     onClick = {
-                        TranslationManager.setDisplay(context, d)
+                        TranslationManager.setMode(context, m)
                         open = false
                     },
                 )

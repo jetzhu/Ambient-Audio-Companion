@@ -34,8 +34,7 @@ object ApiKeyStore {
     private const val KEY_OFFLINE_STT = "offline_stt_model"             // 高质量离线重转模型
     private const val KEY_STT_INPUT_LOCALE = "stt_input_locale"         // Google SODA 输入识别语言(仅 Google 用)
     private const val KEY_TRANSLATION_ENABLED = "translation_enabled"   // 输出翻译总开关(默认关)
-    private const val KEY_TRANSLATION_DISPLAY = "translation_display"   // 原文/译文/双行
-    private const val KEY_TRANSLATION_TARGET = "translation_target"     // 翻译目标语言 en/zh
+    private const val KEY_TRANSLATION_MODE = "translation_mode"         // 扁平 5 选项(含目标语言)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -63,15 +62,27 @@ object ApiKeyStore {
     }
 
     /**
-     * 输出转写翻译显示方式(全新功能,默认关闭)。
-     * 启用前顶栏不出 [原文▾];启用后用户在此三选一。翻译引擎 = ML Kit 端侧。
+     * 输出翻译显示模式(扁平 5 选项,目标语言**显式**;默认关闭=ORIGINAL)。
+     * 顶栏 [显示▾] 一点到位,无三轴无效组合。翻译引擎 = ML Kit 端侧。
+     *
+     * @param translate 是否需要翻译
+     * @param bilingual 双语(原文+译文两行)vs 仅译文一行
+     * @param target 目标语言 "zh"/"en";ORIGINAL 为 null
      */
-    enum class TranslationDisplay(val label: String) {
-        ORIGINAL("原文"),
-        TRANSLATED("译文"),
-        BOTH("双行");
+    enum class TransMode(
+        val labelRes: Int,
+        val translate: Boolean,
+        val bilingual: Boolean,
+        val target: String?,
+    ) {
+        ORIGINAL(R.string.trans_mode_original, false, false, null),
+        TRANS_ZH(R.string.trans_mode_zh, true, false, "zh"),
+        TRANS_EN(R.string.trans_mode_en, true, false, "en"),
+        BI_ZH(R.string.trans_mode_bi_zh, true, true, "zh"),
+        BI_EN(R.string.trans_mode_bi_en, true, true, "en");
+
         companion object {
-            fun fromKey(key: String?): TranslationDisplay = entries.find { it.name == key } ?: ORIGINAL
+            fun fromKey(key: String?): TransMode = entries.find { it.name == key } ?: ORIGINAL
         }
     }
 
@@ -307,20 +318,12 @@ object ApiKeyStore {
         getPrefs(context).edit().putBoolean(KEY_TRANSLATION_ENABLED, b).apply()
     }
 
-    /** 翻译显示方式(原文/译文/双行) */
-    fun getTranslationDisplay(context: Context): TranslationDisplay =
-        TranslationDisplay.fromKey(getPrefs(context).getString(KEY_TRANSLATION_DISPLAY, null))
+    /** 翻译显示模式(扁平 5 选项,默认 ORIGINAL) */
+    fun getTransMode(context: Context): TransMode =
+        TransMode.fromKey(getPrefs(context).getString(KEY_TRANSLATION_MODE, null))
 
-    fun setTranslationDisplay(context: Context, d: TranslationDisplay) {
-        getPrefs(context).edit().putString(KEY_TRANSLATION_DISPLAY, d.name).apply()
-    }
-
-    /** 翻译目标语言(译文显示成哪种):"en" 或 "zh"。默认英文(主工作语言)。 */
-    fun getTranslationTargetLang(context: Context): String =
-        getPrefs(context).getString(KEY_TRANSLATION_TARGET, "en") ?: "en"
-
-    fun setTranslationTargetLang(context: Context, lang: String) {
-        getPrefs(context).edit().putString(KEY_TRANSLATION_TARGET, lang).apply()
+    fun setTransMode(context: Context, mode: TransMode) {
+        getPrefs(context).edit().putString(KEY_TRANSLATION_MODE, mode.name).apply()
     }
 
     /** VAD 句尾静音阈值(ms),Scheduler 解码后切句用 */

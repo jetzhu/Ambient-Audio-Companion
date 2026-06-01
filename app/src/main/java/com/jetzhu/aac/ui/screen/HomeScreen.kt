@@ -162,13 +162,12 @@ private fun SegmentRow(ts: TranscriptWithTime) {
     }
 
     val transEnabled by TranslationManager.enabled.collectAsState()
-    val display by TranslationManager.display.collectAsState()
-    val target by TranslationManager.target.collectAsState()
-    val needTranslate = transEnabled && !foreignPending &&
-        display != ApiKeyStore.TranslationDisplay.ORIGINAL
+    val mode by TranslationManager.mode.collectAsState()
+    val needTranslate = transEnabled && !foreignPending && mode.translate
     val srcLang = remember(ts.id, baseText) { ts.language ?: if (hasCjk(baseText)) "zh" else "en" }
-    val translated by produceState<String?>(null, ts.id, baseText, display, target, transEnabled) {
-        value = if (needTranslate) TranslationManager.translate(baseText, srcLang) else null
+    val translated by produceState<String?>(null, ts.id, baseText, mode, transEnabled) {
+        val tgt = mode.target
+        value = if (needTranslate && tgt != null) TranslationManager.translate(baseText, srcLang, tgt) else null
     }
 
     Column(
@@ -184,13 +183,13 @@ private fun SegmentRow(ts: TranscriptWithTime) {
                 color = if (foreignPending) MaterialTheme.colorScheme.onSurfaceVariant
                 else MaterialTheme.colorScheme.onSurface,
             )
-            display == ApiKeyStore.TranslationDisplay.TRANSLATED -> Text(
-                // 译文优先;还没译出/译不动时退回原文
+            !mode.bilingual -> Text(
+                // 仅译文:译出优先;还没译出/译不动时退回原文
                 text = translated ?: baseText,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            else -> {  // 双行:原文 + 译文
+            else -> {  // 双语:原文 + 译文(已是目标语言的段 translated=null,只显原文那一行)
                 Text(baseText, style = MaterialTheme.typography.bodyLarge)
                 if (translated != null) {
                     Text(

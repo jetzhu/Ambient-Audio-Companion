@@ -421,7 +421,6 @@ fun SettingsScreen() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val transEnabled by TranslationManager.enabled.collectAsState()
-        val transTarget by TranslationManager.target.collectAsState()
         val transModel by TranslationManager.model.collectAsState()
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -438,19 +437,7 @@ fun SettingsScreen() {
             Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it) })
         }
         if (transEnabled) {
-            Text(stringResource(R.string.set_trans_target), style = MaterialTheme.typography.labelMedium)
-            for ((code, label) in listOf("en" to "英文", "zh" to "中文")) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = transTarget == code,
-                        onClick = { TranslationManager.setTarget(context, code) },
-                    )
-                    Text(label, modifier = Modifier.padding(start = 4.dp))
-                }
-            }
+            // 目标语言已并入时间线顶栏的「显示」模式选择(原文/译·中/译·英/双语·中/双语·英)
             val mStatus = transModel
             val msg = when (mStatus) {
                 TranslationManager.ModelStatus.READY -> stringResource(R.string.trans_mdl_ready)

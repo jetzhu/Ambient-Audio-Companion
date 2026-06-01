@@ -60,6 +60,13 @@
     <string name="set_clear">清除 API 凭据</string>
 
     <!-- 设置:界面语言 -->
+    <!-- 翻译显示模式(扁平 5 选项) -->
+    <string name="trans_mode_original">原文</string>
+    <string name="trans_mode_zh">译·中文</string>
+    <string name="trans_mode_en">译·English</string>
+    <string name="trans_mode_bi_zh">双语·中文</string>
+    <string name="trans_mode_bi_en">双语·English</string>
+
     <string name="set_ui_lang">界面语言</string>
     <string name="set_ui_lang_desc">改后界面立即重载。</string>
     <string name="lang_system">跟随系统</string>
