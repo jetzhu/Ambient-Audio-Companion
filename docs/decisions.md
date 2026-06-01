@@ -72,3 +72,19 @@
 - **附带**:删 SttProvider 里没人用的 `transcribeFile` / `transcribeStream`;
   汉字占比工具提到共享的 `LangText`;修了 `RecordingService.completedSlices` 的并发
   自增竞态(改 AtomicInteger)。
+
+## ADR-013:分层处理架构(手机薄采集 + 近端 PC + 云)
+- **日期**:2026-06-01
+- **背景**:全本地工作流导致手机发热 + 耗电,无法稳定坚持 24h。
+- **决策**:把工作流拆成阶段(采集→实时STT→高质量STT→翻译→落盘文本→分析/RAG→问答),
+  每阶段的执行层可配 📱手机 / 💻近端PC / ☁️云;核心是**采集与处理解耦**——手机只做
+  薄采集 + 队列,重活外包。用**预设档**(纯本地隐私 / 极速 / 最高质量 / 省钱 / 仅文字)
+  映射到各阶段的执行层,满足隐私/速度/价格/准确/无音频五类用户。完整设计见
+  [`docs/tiered-architecture.md`](./tiered-architecture.md)。
+- **已定子决策**:
+  - PC companion = 跨平台小 daemon(Python/Go)+ mDNS LAN 发现 + HTTPS/局域网直连 +
+    手机配对一次;首版做最小同步 POC(手机推切片 → PC 回写转写),后期支持 internet HTTPS。
+  - 同步触发:现阶段仅 Wi-Fi+充电自动;配好 HTTPS 后再加手动/随时自动选项。
+  - 优先实现预设:① 纯本地隐私 + ② 极速 + ④ 省钱。
+- **取代/演进**:阶段 6 的 RAG/LLM-Wiki 将取代 ADR-008 的「全量 context 喂 Claude」,
+  解决长期 context 膨胀。现有 sherpa/Qwen/MLKit/Claude/Gemini 各落到本架构的某个格子。
