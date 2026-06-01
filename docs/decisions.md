@@ -88,3 +88,16 @@
   - 优先实现预设:① 纯本地隐私 + ② 极速 + ④ 省钱。
 - **取代/演进**:阶段 6 的 RAG/LLM-Wiki 将取代 ADR-008 的「全量 context 喂 Claude」,
   解决长期 context 膨胀。现有 sherpa/Qwen/MLKit/Claude/Gemini 各落到本架构的某个格子。
+
+## ADR-014:Monorepo 布局(方案 A)+ companion 用 Python
+- **日期**:2026-06-01
+- **背景**:原仓只为手机 app 设计,没考虑 PC companion 的代码位置(ADR-013 引入近端层)。
+- **决策**:本仓改为 **monorepo**;**方案 A** —— Android 工程留在根**不动**,根目录旁加
+  `companion/`(PC 近端,**Python**)+ `protocol/`(语言中立同步契约,两端单一真相源)。
+  Gradle 忽略这两个目录,Android 构建零影响。约定细节见
+  [`docs/repo-structure.md`](./repo-structure.md)。
+- **理由**:同步协议在两端协同演进 → monorepo 单一真相源 + 原子提交,避免两仓飘移;
+  单人开发不需要分仓权限;`docs/` 已共享。模型二进制继续独立托管在 `jetzhu/aac-models`。
+- **版本**:两条独立 tag 线 —— 手机 `vX.Y.Z`,PC `companion-vX.Y.Z`。
+- **否决 B**:把 Android 挪进 `android/` 求对称 —— 正在出版本期间搬带 NDK/CMake 的工程 churn 不值。
+- **现状**:companion/、protocol/ 先放占位骨架(README + .gitignore)钉死决策;实体待 POC 开工。

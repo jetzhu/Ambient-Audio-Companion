@@ -44,6 +44,21 @@ app/src/main/jniLibs/**/*.so
 test-recordings/
 test-transcripts/
 
+# ---- PC companion(Python,见 companion/)----
+__pycache__/
+*.py[cod]
+.venv/
+companion/.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+# companion 本地配置/密钥/配对态(别提交)
+companion/.env
+companion/config.local.*
+companion/*.pem
+companion/data/
+
 # 系统
 Thumbs.db
 *.swp

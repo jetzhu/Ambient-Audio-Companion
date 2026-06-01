@@ -12,6 +12,10 @@
 - [`AAC_PROJECT_CONTEXT.md`](./AAC_PROJECT_CONTEXT.md) — 项目背景与约束
 - [`docs/v0.1-design.md`](./docs/v0.1-design.md) — 当前版本设计
 - [`docs/decisions.md`](./docs/decisions.md) — 决策日志
+- [`docs/tiered-architecture.md`](./docs/tiered-architecture.md) — 分层处理架构(手机+近端PC+云,ADR-013)
+- [`docs/repo-structure.md`](./docs/repo-structure.md) — monorepo 布局与约定(ADR-014)
+
+> 本仓是 **monorepo**:`app/` 手机 app(Android/Kotlin)+ `companion/` PC 近端(Python,占位)+ `protocol/` 两端同步契约 + `docs/` 共享文档。版本两条线:手机 `vX.Y.Z`、PC `companion-vX.Y.Z`。
 
 ## 构建
 
@@ -39,8 +43,12 @@ AAC/
 │   └── wrapper/              Gradle Wrapper (AS 首次同步自动生成 jar)
 ├── docs/                     设计文档
 │   ├── v0.1-design.md
-│   ├── decisions.md
+│   ├── decisions.md          决策日志(ADR)
+│   ├── tiered-architecture.md 分层架构(手机+近端PC+云)
+│   ├── repo-structure.md     monorepo 布局与约定
 │   └── friend-test-kit/
+├── companion/                PC 近端服务(Python,占位 — 见 companion/README.md)
+├── protocol/                 两端同步契约(语言中立,占位)
 └── app/                      Android 应用模块
     ├── build.gradle.kts
     └── src/main/
