@@ -4,6 +4,7 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,6 +31,8 @@ import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.TranscriptWithTime
+import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.stt.TranslationManager
 import kotlinx.coroutines.delay
 
 /**
@@ -139,32 +143,68 @@ private fun TimeMarker(ms: Long) {
     )
 }
 
-/** 一段已定稿转写:紧凑流式,无卡片、无逐句时间戳。Qwen 重转过显 ✨ 并优先显示;长按切回原文。 */
+/**
+ * 一段已定稿转写:紧凑流式。Qwen 重转过显 ✨ 优先;长按切回原文。
+ * 翻译启用时按显示模式:译文(译不出退原文)/ 双行(原文 + 译文)。原文模式与原行为一致。
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SegmentRow(ts: TranscriptWithTime) {
     var showQwen by remember(ts.id) { mutableStateOf(true) }
     val hasQwen = !ts.qwenText.isNullOrBlank()
     val foreignPending = ts.needsQwen == true && !hasQwen
-    val displayText = when {
+    val baseText = when {
         hasQwen && showQwen -> ts.qwenText!!
         foreignPending -> "🌐 ${ts.language ?: "非英文"} · 待 Qwen 转写"
         else -> ts.text
     }
-    Text(
-        text = if (hasQwen && showQwen) "$displayText ✨" else displayText,
-        style = MaterialTheme.typography.bodyLarge,
-        color = if (foreignPending) MaterialTheme.colorScheme.onSurfaceVariant
-        else MaterialTheme.colorScheme.onSurface,
+
+    val transEnabled by TranslationManager.enabled.collectAsState()
+    val display by TranslationManager.display.collectAsState()
+    val target by TranslationManager.target.collectAsState()
+    val needTranslate = transEnabled && !foreignPending &&
+        display != ApiKeyStore.TranslationDisplay.ORIGINAL
+    val srcLang = remember(ts.id, baseText) { ts.language ?: if (hasCjk(baseText)) "zh" else "en" }
+    val translated by produceState<String?>(null, ts.id, baseText, display, target, transEnabled) {
+        value = if (needTranslate) TranslationManager.translate(baseText, srcLang) else null
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(
-                onClick = {},
-                onLongClick = { if (hasQwen) showQwen = !showQwen },
-            )
+            .combinedClickable(onClick = {}, onLongClick = { if (hasQwen) showQwen = !showQwen })
             .padding(vertical = 1.dp),
-    )
+    ) {
+        when {
+            !needTranslate -> Text(
+                text = if (hasQwen && showQwen) "$baseText ✨" else baseText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (foreignPending) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.onSurface,
+            )
+            display == ApiKeyStore.TranslationDisplay.TRANSLATED -> Text(
+                // 译文优先;还没译出/译不动时退回原文
+                text = translated ?: baseText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            else -> {  // 双行:原文 + 译文
+                Text(baseText, style = MaterialTheme.typography.bodyLarge)
+                if (translated != null) {
+                    Text(
+                        translated!!,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
 }
+
+/** 含中日韩统一表意文字 → 视作中文段(段语言缺失时的兜底判断)。 */
+private fun hasCjk(s: String): Boolean = s.any { it.code in 0x4E00..0x9FFF }
 
 /** 实时行:在途假设,灰色斜体显示在最底部,定稿后清空。 */
 @Composable

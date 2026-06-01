@@ -115,4 +115,7 @@ dependencies {
 
     // VAD — Step 6 实时转写切句
     implementation(libs.vad.webrtc)
+
+    // ML Kit 端侧翻译(②输出翻译,默认关;zh↔en 语言包各 ~30MB 按需下,离线)
+    implementation("com.google.mlkit:translate:17.0.3")
 }

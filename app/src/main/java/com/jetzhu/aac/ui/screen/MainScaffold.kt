@@ -53,6 +53,7 @@ import com.jetzhu.aac.audio.RecordingState
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.GoogleLiveTranscriber
 import com.jetzhu.aac.stt.ModelDownloader
+import com.jetzhu.aac.stt.TranslationManager
 import kotlinx.coroutines.launch
 
 private enum class Tab(
@@ -207,10 +208,11 @@ fun MainScaffold() {
  */
 @Composable
 private fun TimelineTopBarActions(context: android.content.Context) {
-    // 输出翻译显示(占位:默认关闭则整段不显示)
-    if (ApiKeyStore.isTranslationEnabled(context)) {
+    // 输出翻译显示切换(仅"翻译已启用"时出现;默认关 → 不显示)
+    val transEnabled by TranslationManager.enabled.collectAsState()
+    val display by TranslationManager.display.collectAsState()
+    if (transEnabled) {
         var open by remember { mutableStateOf(false) }
-        var display by remember { mutableStateOf(ApiKeyStore.getTranslationDisplay(context)) }
         TextButton(onClick = { open = true }) {
             Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
             Text(display.label)
@@ -218,10 +220,9 @@ private fun TimelineTopBarActions(context: android.content.Context) {
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             ApiKeyStore.TranslationDisplay.entries.forEach { d ->
                 DropdownMenuItem(
-                    text = { Text(d.label) },
+                    text = { Text(if (d == display) "${d.label} ✓" else d.label) },
                     onClick = {
-                        display = d
-                        ApiKeyStore.setTranslationDisplay(context, d)
+                        TranslationManager.setDisplay(context, d)
                         open = false
                     },
                 )

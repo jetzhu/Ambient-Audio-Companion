@@ -34,6 +34,7 @@ object ApiKeyStore {
     private const val KEY_STT_INPUT_LOCALE = "stt_input_locale"         // Google SODA 输入识别语言(仅 Google 用)
     private const val KEY_TRANSLATION_ENABLED = "translation_enabled"   // 输出翻译总开关(默认关)
     private const val KEY_TRANSLATION_DISPLAY = "translation_display"   // 原文/译文/双行
+    private const val KEY_TRANSLATION_TARGET = "translation_target"     // 翻译目标语言 en/zh
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val label: String, val hint: String) {
@@ -311,6 +312,14 @@ object ApiKeyStore {
 
     fun setTranslationDisplay(context: Context, d: TranslationDisplay) {
         getPrefs(context).edit().putString(KEY_TRANSLATION_DISPLAY, d.name).apply()
+    }
+
+    /** 翻译目标语言(译文显示成哪种):"en" 或 "zh"。默认英文(主工作语言)。 */
+    fun getTranslationTargetLang(context: Context): String =
+        getPrefs(context).getString(KEY_TRANSLATION_TARGET, "en") ?: "en"
+
+    fun setTranslationTargetLang(context: Context, lang: String) {
+        getPrefs(context).edit().putString(KEY_TRANSLATION_TARGET, lang).apply()
     }
 
     /** VAD 句尾静音阈值(ms),Scheduler 解码后切句用 */

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.ClaudeProvider
+import com.jetzhu.aac.stt.TranslationManager
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -377,6 +378,62 @@ fun SettingsScreen() {
             OutlinedButton(onClick = {
                 scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureQwen(context) }
             }) { Text("下载 Qwen (1.35GB)") }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("翻译显示(实验)", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "把转写译成所选语言显示(ML Kit 端侧,离线)。默认关;开启后时间线顶栏出现「原文 / 译文 / 双行」切换。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val transEnabled by TranslationManager.enabled.collectAsState()
+        val transTarget by TranslationManager.target.collectAsState()
+        val transModel by TranslationManager.model.collectAsState()
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("启用翻译显示", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "zh↔en 语言包各 ~30MB,首次按需下;无 GMS 设备可能不支持。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it) })
+        }
+        if (transEnabled) {
+            Text("翻译目标语言", style = MaterialTheme.typography.labelMedium)
+            for ((code, label) in listOf("en" to "英文", "zh" to "中文")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = transTarget == code,
+                        onClick = { TranslationManager.setTarget(context, code) },
+                    )
+                    Text(label, modifier = Modifier.padding(start = 4.dp))
+                }
+            }
+            val mStatus = transModel
+            val msg = when (mStatus) {
+                TranslationManager.ModelStatus.READY -> "✓ 翻译模型已就位"
+                TranslationManager.ModelStatus.DOWNLOADING -> "下载中…"
+                TranslationManager.ModelStatus.FAILED -> "下载失败(无网?或设备无 GMS 不支持)"
+                TranslationManager.ModelStatus.UNKNOWN -> "模型未确认(点下方按钮下载/检查)"
+            }
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (mStatus == TranslationManager.ModelStatus.FAILED)
+                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+            OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
+                Text("下载 / 检查翻译模型")
+            }
         }
 
         Spacer(Modifier.height(12.dp))

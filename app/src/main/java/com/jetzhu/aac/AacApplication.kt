@@ -20,6 +20,8 @@ class AacApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         Logger.i(TAG, "AAC Application 启动 - v0.1.0")
+        // ②翻译显示偏好(默认关)载入,供顶栏/转写区 StateFlow 即时反映
+        com.jetzhu.aac.stt.TranslationManager.init(this)
         // Step 3.2 验证 native 链路:仅 debug build 调一次
         if (BuildConfig.DEBUG) {
             try {
