@@ -89,14 +89,55 @@ fun SettingsScreen() {
         com.jetzhu.aac.stt.ModelDownloader.refreshStatus(context)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 固定头:标题 + 「保存并应用」(右上),滚动时常驻
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.nav_settings),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(onClick = {
+                    ApiKeyStore.setApiKey(context, apiKey)
+                    ApiKeyStore.setModel(context, model)
+                    ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
+                    ApiKeyStore.setAutoStartRecording(context, autoStart)
+                    ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
+                    ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
+                    ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
+                    testOk = null
+                    testMessage = context.getString(R.string.set_saved)
+                }) { Text(stringResource(R.string.set_save_apply)) }
+            }
+            testMessage?.let { msg ->
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = when (testOk) {
+                            true -> MaterialTheme.colorScheme.primaryContainer
+                            false -> MaterialTheme.colorScheme.errorContainer
+                            null -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    )
+                ) {
+                    Text(msg, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Spacer(Modifier.height(4.dp))
 
         // --- 界面语言 ---
         Text(stringResource(R.string.set_ui_lang), style = MaterialTheme.typography.titleSmall)
@@ -183,77 +224,39 @@ fun SettingsScreen() {
             }
         }
 
-        // --- 按钮 ---
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                onClick = {
-                    ApiKeyStore.setApiKey(context, apiKey)
-                    ApiKeyStore.setModel(context, model)
-                    ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
-                    ApiKeyStore.setAutoStartRecording(context, autoStart)
-                    ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
-                    ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
-                    ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
-                    testOk = null
-                    testMessage = context.getString(R.string.set_saved)
-                },
-                modifier = Modifier.weight(1f),
-            ) { Text(stringResource(R.string.set_save)) }
-
-            OutlinedButton(
-                onClick = {
-                    if (apiKey.isBlank()) {
-                        testOk = false
-                        testMessage = context.getString(R.string.set_need_key)
-                        return@OutlinedButton
-                    }
-                    testing = true
-                    testOk = null
-                    testMessage = null
-                    scope.launch {
-                        val provider = ClaudeProvider(apiKey.trim(), model)
-                        when (val r = provider.ask(
-                            systemPrompt = "你是连通性测试。",
-                            userMessage = "请用一个字回复:好",
-                            model = model,
-                        )) {
-                            is AacResult.Success -> {
-                                testOk = true
-                                testMessage = context.getString(R.string.set_test_ok, r.value.trim().take(60))
-                            }
-                            is AacResult.Failure -> {
-                                testOk = false
-                                testMessage = "✗ ${r.error.message}"
-                            }
+        // --- 测试连接(保存改到右上「保存并应用」)---
+        OutlinedButton(
+            onClick = {
+                if (apiKey.isBlank()) {
+                    testOk = false
+                    testMessage = context.getString(R.string.set_need_key)
+                    return@OutlinedButton
+                }
+                testing = true
+                testOk = null
+                testMessage = null
+                scope.launch {
+                    val provider = ClaudeProvider(apiKey.trim(), model)
+                    when (val r = provider.ask(
+                        systemPrompt = "你是连通性测试。",
+                        userMessage = "请用一个字回复:好",
+                        model = model,
+                    )) {
+                        is AacResult.Success -> {
+                            testOk = true
+                            testMessage = context.getString(R.string.set_test_ok, r.value.trim().take(60))
                         }
-                        testing = false
+                        is AacResult.Failure -> {
+                            testOk = false
+                            testMessage = "✗ ${r.error.message}"
+                        }
                     }
-                },
-                enabled = !testing,
-                modifier = Modifier.weight(1f),
-            ) { Text(if (testing) stringResource(R.string.set_testing) else stringResource(R.string.set_test)) }
-        }
-
-        testMessage?.let { msg ->
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = when (testOk) {
-                        true -> MaterialTheme.colorScheme.primaryContainer
-                        false -> MaterialTheme.colorScheme.errorContainer
-                        null -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                )
-            ) {
-                Text(
-                    text = msg,
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
+                    testing = false
+                }
+            },
+            enabled = !testing,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (testing) stringResource(R.string.set_testing) else stringResource(R.string.set_test)) }
 
         Spacer(Modifier.height(16.dp))
 
@@ -588,5 +591,6 @@ fun SettingsScreen() {
         ) {
             Text(stringResource(R.string.set_clear))
         }
+    }
     }
 }

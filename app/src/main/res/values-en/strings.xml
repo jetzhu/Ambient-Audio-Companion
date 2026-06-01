@@ -44,6 +44,7 @@
     <string name="set_api_key">Anthropic API Key</string>
     <string name="set_model">Model</string>
     <string name="set_save">Save</string>
+    <string name="set_save_apply">Save &amp; Apply</string>
     <string name="set_test">Test connection</string>
     <string name="set_testing">Testing…</string>
     <string name="set_slice">Recording slice length</string>

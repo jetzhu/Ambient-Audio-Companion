@@ -41,6 +41,12 @@ class AacApplication : Application() {
         appScope.launch {
             com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(this@AacApplication, userInitiated = false)
         }
+        // 翻译默认开:首启在 Wi-Fi 下自动下 ML Kit zh↔en 模型(requireWifi 由 ML Kit 把关,计费网不下)
+        appScope.launch {
+            if (com.jetzhu.aac.query.ApiKeyStore.isTranslationEnabled(this@AacApplication)) {
+                com.jetzhu.aac.stt.TranslationManager.ensureModel(requireWifi = true)
+            }
+        }
         // Stage D 起:实时转写改由 RecordingService 直连 sherpa-onnx 流式完成。
         // TranscriptionScheduler(Whisper 批量 + RMS gate)已退役,不再启动 —
         // 否则会对实时已转写的切片重复跑 Whisper。Qwen 离线重转(QwenReprocessor)独立保留。

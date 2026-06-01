@@ -321,9 +321,9 @@ object ApiKeyStore {
         getPrefs(context).edit().putString(KEY_STT_INPUT_LOCALE, locale).apply()
     }
 
-    /** 输出翻译总开关(默认关) */
+    /** 输出翻译总开关(默认开;首启 Wi-Fi 自动下 ML Kit 模型) */
     fun isTranslationEnabled(context: Context): Boolean =
-        getPrefs(context).getBoolean(KEY_TRANSLATION_ENABLED, false)
+        getPrefs(context).getBoolean(KEY_TRANSLATION_ENABLED, true)
 
     fun setTranslationEnabled(context: Context, b: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_TRANSLATION_ENABLED, b).apply()

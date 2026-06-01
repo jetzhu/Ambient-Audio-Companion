@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -55,7 +56,7 @@ fun ConsentScreen(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 32.dp)
-                    .padding(bottom = 120.dp), // 底部留按钮空间
+                    .padding(bottom = 168.dp), // 底部留按钮空间(含导航条 + 加高按钮)
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
@@ -137,19 +138,20 @@ fun ConsentScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()  // 抬到系统导航条之上,避免被遮
                         .padding(horizontal = 16.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     OutlinedButton(
                         onClick = onDecline,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(52.dp),
                     ) {
                         Text(stringResource(R.string.consent_decline))
                     }
                     Button(
                         onClick = onAccept,
                         enabled = ackRisks && ackOthers,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(52.dp),
                     ) {
                         Text(stringResource(R.string.consent_accept))
                     }
