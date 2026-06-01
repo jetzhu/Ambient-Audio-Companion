@@ -85,7 +85,8 @@
   - PC companion = 跨平台小 daemon(Python/Go)+ mDNS LAN 发现 + HTTPS/局域网直连 +
     手机配对一次;首版做最小同步 POC(手机推切片 → PC 回写转写),后期支持 internet HTTPS。
   - 同步触发:现阶段仅 Wi-Fi+充电自动;配好 HTTPS 后再加手动/随时自动选项。
-  - 优先实现预设:① 纯本地隐私 + ② 极速 + ④ 省钱。
+  - 预设实现顺序(2026-06 更新,覆盖全部四档):纯本地隐私 → 最高质量 → 极速 → 省钱
+    (把「最高质量」提到第二位;先端侧闭环,再补云端质量天花板,最后极速/省钱中间档)。
 - **取代/演进**:阶段 6 的 RAG/LLM-Wiki 将取代 ADR-008 的「全量 context 喂 Claude」,
   解决长期 context 膨胀。现有 sherpa/Qwen/MLKit/Claude/Gemini 各落到本架构的某个格子。
 
