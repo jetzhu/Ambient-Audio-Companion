@@ -47,6 +47,10 @@ class AacApplication : Application() {
                 com.jetzhu.aac.stt.TranslationManager.ensureModel(requireWifi = true)
             }
         }
+        // 标点模型(句子级断句)首启在 Wi-Fi 下自动下(~281MB;userInitiated=false → 仅非计费网)
+        appScope.launch {
+            com.jetzhu.aac.stt.ModelDownloader.ensurePunct(this@AacApplication, userInitiated = false)
+        }
         // Stage D 起:实时转写改由 RecordingService 直连 sherpa-onnx 流式完成。
         // TranscriptionScheduler(Whisper 批量 + RMS gate)已退役,不再启动 —
         // 否则会对实时已转写的切片重复跑 Whisper。Qwen 离线重转(QwenReprocessor)独立保留。

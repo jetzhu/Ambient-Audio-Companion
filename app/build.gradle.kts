@@ -15,8 +15,8 @@ android {
         applicationId = "com.jetzhu.aac"
         minSdk = 29              // Android 10
         targetSdk = 34           // Android 14
-        versionCode = 6
-        versionName = "0.3.3"
+        versionCode = 7
+        versionName = "0.3.4"
 
         ndk {
             // 玩具版只支持 arm64-v8a:覆盖所有测试设备(Pixel 6a / Nova 9 / S21 / S26),
