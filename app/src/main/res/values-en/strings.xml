@@ -158,7 +158,16 @@
     <string name="vad_conv_hint">Natural talk, longer pauses (800ms)</string>
     <string name="pause_minutes">%1$d min</string>
     <string name="offline_none">No offline re-pass</string>
-    <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0</string>
+    <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0 (on-device · slow, drains battery)</string>
+    <string name="offline_cloud">Cloud (Gemini / Qwen3-ASR, best quality · no battery cost)</string>
+
+    <!-- Settings: cloud STT (high-quality re-pass fallback chain) -->
+    <string name="set_cloud_stt">Cloud STT (high-quality re-pass)</string>
+    <string name="set_cloud_stt_desc">Active when offline re-pass = Cloud. Tried top-to-bottom — if one is rate-limited or errors, the next is used. Runs only when the device is idle, re-transcribing already-transcribed segments; does not affect live recording.</string>
+    <string name="stt_dashscope">Qwen3-ASR @ DashScope</string>
+    <string name="set_dashscope_key">DashScope API Key (Qwen3-ASR)</string>
+    <string name="set_gemini_reuse_note">Gemini reuses the Gemini key from Cloud LLM above.</string>
+    <string name="set_dashscope_warn">⚠ Audio is uploaded to Alibaba Cloud (data leaves the device); off by default.</string>
 
     <!-- Ask -->
     <string name="query_desc">Pick a window → ask → Claude answers from your transcripts. v0.1 has no FTS5; the whole window is fed to Claude — a 200K context handles a day fine.</string>

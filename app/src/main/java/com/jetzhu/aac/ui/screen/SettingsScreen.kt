@@ -55,7 +55,11 @@ import com.jetzhu.aac.query.ClaudeProvider
 import com.jetzhu.aac.query.GeminiProvider
 import com.jetzhu.aac.query.OpenRouterProvider
 import com.jetzhu.aac.query.LLMProvider
+import com.jetzhu.aac.stt.CloudSttProvider
+import com.jetzhu.aac.stt.DashScopeAsrProvider
+import com.jetzhu.aac.stt.GeminiAudioProvider
 import com.jetzhu.aac.stt.TranslationManager
+import com.jetzhu.aac.stt.WavEncoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -86,6 +90,13 @@ fun SettingsScreen() {
     var openrouterOn by remember { mutableStateOf(true) }
     var llmOrder by remember { mutableStateOf(ApiKeyStore.LlmProviderId.entries.toList()) }
 
+    // 云端 STT(高质量重转):DashScope key(Gemini 复用上面的)+ 开关 + 顺序
+    var dashscopeKey by remember { mutableStateOf("") }
+    var showDsKey by remember { mutableStateOf(false) }
+    var cloudGeminiOn by remember { mutableStateOf(true) }
+    var cloudDashscopeOn by remember { mutableStateOf(true) }
+    var cloudSttOrder by remember { mutableStateOf(ApiKeyStore.CloudSttProviderId.entries.toList()) }
+
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testOk by remember { mutableStateOf<Boolean?>(null) }
@@ -100,6 +111,10 @@ fun SettingsScreen() {
         geminiOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI)
         openrouterOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER)
         llmOrder = ApiKeyStore.getLlmOrder(context)
+        dashscopeKey = ApiKeyStore.getDashScopeKey(context).orEmpty()
+        cloudGeminiOn = ApiKeyStore.isCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI)
+        cloudDashscopeOn = ApiKeyStore.isCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.DASHSCOPE)
+        cloudSttOrder = ApiKeyStore.getCloudSttOrder(context)
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
@@ -133,6 +148,10 @@ fun SettingsScreen() {
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI, geminiOn)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER, openrouterOn)
                     ApiKeyStore.setLlmOrder(context, llmOrder)
+                    ApiKeyStore.setDashScopeKey(context, dashscopeKey)
+                    ApiKeyStore.setCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI, cloudGeminiOn)
+                    ApiKeyStore.setCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.DASHSCOPE, cloudDashscopeOn)
+                    ApiKeyStore.setCloudSttOrder(context, cloudSttOrder)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
@@ -592,6 +611,113 @@ fun SettingsScreen() {
             }) { Text(stringResource(R.string.set_dl_qwen)) }
         }
 
+        Spacer(Modifier.height(16.dp))
+
+        // --- 云端 STT(高质量重转兜底链):DashScope key + 开关 + 顺序 ---
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.set_cloud_stt), style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(R.string.set_cloud_stt_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                stringResource(R.string.set_gemini_reuse_note),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // DashScope key + 测试(Gemini 不再单列 key,复用云端 LLM 的)
+            Text(stringResource(R.string.set_dashscope_key), style = MaterialTheme.typography.labelMedium)
+            OutlinedTextField(
+                value = dashscopeKey,
+                onValueChange = { dashscopeKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("sk-…") },
+                singleLine = true,
+                visualTransformation = if (showDsKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showDsKey = !showDsKey }) {
+                        Icon(
+                            if (showDsKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                        )
+                    }
+                },
+            )
+            Text(
+                stringResource(R.string.set_dashscope_warn),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    if (dashscopeKey.isBlank()) { testOk = false; testMessage = context.getString(R.string.set_need_key); return@OutlinedButton }
+                    testCloudSttConnectivity(scope, DashScopeAsrProvider(dashscopeKey.trim()), context,
+                        onStart = { testing = true; testOk = null; testMessage = null },
+                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (testing) stringResource(R.string.set_testing) else "${stringResource(R.string.set_test)} · DashScope") }
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    if (geminiKey.isBlank()) { testOk = false; testMessage = context.getString(R.string.set_need_key); return@OutlinedButton }
+                    testCloudSttConnectivity(scope, GeminiAudioProvider(geminiKey.trim()), context,
+                        onStart = { testing = true; testOk = null; testMessage = null },
+                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (testing) stringResource(R.string.set_testing) else "${stringResource(R.string.set_test)} · Gemini-audio") }
+
+            // 顺序 + 各档开关
+            Spacer(Modifier.height(4.dp))
+            Text(stringResource(R.string.set_fallback_order), style = MaterialTheme.typography.labelMedium)
+            cloudSttOrder.forEachIndexed { i, id ->
+                val enabled = when (id) {
+                    ApiKeyStore.CloudSttProviderId.GEMINI -> cloudGeminiOn
+                    ApiKeyStore.CloudSttProviderId.DASHSCOPE -> cloudDashscopeOn
+                }
+                val hasKey = when (id) {
+                    ApiKeyStore.CloudSttProviderId.GEMINI -> geminiKey.isNotBlank()
+                    ApiKeyStore.CloudSttProviderId.DASHSCOPE -> dashscopeKey.isNotBlank()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${i + 1}. ", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(id.labelRes), style = MaterialTheme.typography.bodyMedium)
+                    if (!hasKey) {
+                        Text(
+                            " ${stringResource(R.string.set_no_key_dim)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(
+                        onClick = { if (i > 0) cloudSttOrder = cloudSttOrder.toMutableList().also { it[i] = it[i - 1]; it[i - 1] = id } },
+                        enabled = i > 0,
+                    ) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = stringResource(R.string.set_move_up)) }
+                    IconButton(
+                        onClick = { if (i < cloudSttOrder.lastIndex) cloudSttOrder = cloudSttOrder.toMutableList().also { it[i] = it[i + 1]; it[i + 1] = id } },
+                        enabled = i < cloudSttOrder.lastIndex,
+                    ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.set_move_down)) }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { on ->
+                            when (id) {
+                                ApiKeyStore.CloudSttProviderId.GEMINI -> cloudGeminiOn = on
+                                ApiKeyStore.CloudSttProviderId.DASHSCOPE -> cloudDashscopeOn = on
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_trans), style = MaterialTheme.typography.titleSmall)
         Text(
@@ -735,6 +861,9 @@ fun SettingsScreen() {
                 openrouterKey = ""
                 claudeOn = true; geminiOn = true; openrouterOn = true
                 llmOrder = ApiKeyStore.LlmProviderId.entries.toList()
+                dashscopeKey = ""
+                cloudGeminiOn = true; cloudDashscopeOn = true
+                cloudSttOrder = ApiKeyStore.CloudSttProviderId.entries.toList()
                 testMessage = context.getString(R.string.set_cleared)
                 testOk = null
             },
@@ -760,6 +889,27 @@ private fun testProviderConnectivity(
     scope.launch {
         when (val r = provider.ask("你是连通性测试。", "请用一个字回复:好")) {
             is AacResult.Success -> onResult(true, context.getString(R.string.set_test_ok, r.value.trim().take(60)))
+            is AacResult.Failure -> onResult(false, "✗ ${r.error.message}")
+        }
+    }
+}
+
+/**
+ * 云端 STT 连通性测试:用 0.5s 静音 WAV 发一次,HTTP 成功即视为连通(转写为空属正常)。
+ */
+private fun testCloudSttConnectivity(
+    scope: CoroutineScope,
+    provider: CloudSttProvider,
+    context: android.content.Context,
+    onStart: () -> Unit,
+    onResult: (Boolean, String) -> Unit,
+) {
+    onStart()
+    scope.launch {
+        val silent = WavEncoder.pcm16Wav(FloatArray(8_000), 16_000) // 0.5s 静音
+        when (val r = provider.transcribe(silent, "auto")) {
+            is AacResult.Success ->
+                onResult(true, context.getString(R.string.set_test_ok, r.value.trim().take(60).ifBlank { "OK" }))
             is AacResult.Failure -> onResult(false, "✗ ${r.error.message}")
         }
     }

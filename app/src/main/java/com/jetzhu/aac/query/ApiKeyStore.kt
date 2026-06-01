@@ -42,6 +42,10 @@ object ApiKeyStore {
     private const val KEY_LLM_GEMINI_ENABLED = "llm_gemini_enabled"     // 云端 LLM 兜底链:Gemini 开关
     private const val KEY_LLM_OPENROUTER_ENABLED = "llm_openrouter_enabled" // 云端 LLM 兜底链:OpenRouter 开关
     private const val KEY_LLM_FALLBACK_ORDER = "llm_fallback_order"     // 兜底顺序(CSV of LlmProviderId.name)
+    private const val KEY_DASHSCOPE_API_KEY = "dashscope_api_key"       // 阿里云 DashScope key(Qwen3-ASR)
+    private const val KEY_CLOUDSTT_GEMINI_ENABLED = "cloudstt_gemini_enabled"       // 云端 STT:Gemini 开关
+    private const val KEY_CLOUDSTT_DASHSCOPE_ENABLED = "cloudstt_dashscope_enabled" // 云端 STT:DashScope 开关
+    private const val KEY_CLOUDSTT_ORDER = "cloudstt_fallback_order"    // 云端 STT 兜底顺序(CSV)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -124,6 +128,24 @@ object ApiKeyStore {
         LlmProviderId.CLAUDE, LlmProviderId.GEMINI, LlmProviderId.OPENROUTER,
     )
 
+    /**
+     * 云端高质量 STT 提供方(离线重转用,第二刀)。
+     * - GEMINI → 复用 [getGeminiKey](与文本侧同一把)
+     * - DASHSCOPE → [getDashScopeKey](Qwen3-ASR-Flash,中文/混说最强;数据出境)
+     */
+    enum class CloudSttProviderId(val labelRes: Int) {
+        GEMINI(R.string.llm_gemini),
+        DASHSCOPE(R.string.stt_dashscope);
+        companion object {
+            fun fromName(n: String?): CloudSttProviderId? = entries.find { it.name == n }
+        }
+    }
+
+    /** 云端 STT 兜底顺序默认值:Gemini → DashScope */
+    private val DEFAULT_CLOUDSTT_ORDER = listOf(
+        CloudSttProviderId.GEMINI, CloudSttProviderId.DASHSCOPE,
+    )
+
     const val DEFAULT_PRIMARY_LANG = "en"   // 主工作语言:英文(非英文段标记给 Qwen)
     const val DEFAULT_SECONDARY_LANG = "en"
     // 真英文段 detect prob 常在 0.55-0.65,low=0.5 让灰色区扩大到 0.5-0.8 都走双跑
@@ -204,10 +226,15 @@ object ApiKeyStore {
         }
     }
 
-    /** 离线重转可选项,多了一个 NONE 表示不重转 */
+    /**
+     * 离线重转可选项。NONE 不重转;QWEN_06B 端侧 Qwen;CLOUD 走云端 STT 兜底链
+     * ([com.jetzhu.aac.stt.CloudSttRouter],Gemini/DashScope)—— 高质量用例首选,
+     * 不耗本机电/算力,质量更高(见 backingModel=null 表示不依赖本地模型)。
+     */
     enum class OfflineSttModel(val key: String, val labelRes: Int, val backingModel: SttModel?) {
         NONE("none", R.string.offline_none, null),
-        QWEN_06B("qwen3_asr_0.6b_q8_0", R.string.offline_qwen, SttModel.QWEN_06B_Q8);
+        QWEN_06B("qwen3_asr_0.6b_q8_0", R.string.offline_qwen, SttModel.QWEN_06B_Q8),
+        CLOUD("cloud_stt_chain", R.string.offline_cloud, null);
 
         companion object {
             fun fromKey(key: String?): OfflineSttModel = entries.find { it.key == key } ?: NONE
@@ -326,6 +353,54 @@ object ApiKeyStore {
                 LlmProviderId.CLAUDE -> hasApiKey(context)
                 LlmProviderId.GEMINI -> getGeminiKey(context) != null
                 LlmProviderId.OPENROUTER -> getOpenRouterKey(context) != null
+            }
+        }
+
+    // --- 云端 STT 兜底链(第二刀):DashScope key + 开关 + 顺序 ---
+    // 注:Gemini 档复用上面的 getGeminiKey,不另存 key。
+
+    fun getDashScopeKey(context: Context): String? =
+        getPrefs(context).getString(KEY_DASHSCOPE_API_KEY, null)?.takeIf { it.isNotBlank() }
+
+    fun setDashScopeKey(context: Context, key: String) {
+        getPrefs(context).edit().putString(KEY_DASHSCOPE_API_KEY, key.trim()).apply()
+    }
+
+    fun isCloudSttEnabled(context: Context, id: CloudSttProviderId): Boolean {
+        val k = when (id) {
+            CloudSttProviderId.GEMINI -> KEY_CLOUDSTT_GEMINI_ENABLED
+            CloudSttProviderId.DASHSCOPE -> KEY_CLOUDSTT_DASHSCOPE_ENABLED
+        }
+        return getPrefs(context).getBoolean(k, true)
+    }
+
+    fun setCloudSttEnabled(context: Context, id: CloudSttProviderId, enabled: Boolean) {
+        val k = when (id) {
+            CloudSttProviderId.GEMINI -> KEY_CLOUDSTT_GEMINI_ENABLED
+            CloudSttProviderId.DASHSCOPE -> KEY_CLOUDSTT_DASHSCOPE_ENABLED
+        }
+        getPrefs(context).edit().putBoolean(k, enabled).apply()
+    }
+
+    fun getCloudSttOrder(context: Context): List<CloudSttProviderId> {
+        val csv = getPrefs(context).getString(KEY_CLOUDSTT_ORDER, null)
+            ?: return DEFAULT_CLOUDSTT_ORDER
+        val parsed = csv.split(",").mapNotNull { CloudSttProviderId.fromName(it.trim()) }
+        val missing = CloudSttProviderId.entries.filter { it !in parsed }
+        return (parsed + missing).distinct()
+    }
+
+    fun setCloudSttOrder(context: Context, order: List<CloudSttProviderId>) {
+        getPrefs(context).edit()
+            .putString(KEY_CLOUDSTT_ORDER, order.joinToString(",") { it.name }).apply()
+    }
+
+    /** 实际生效的云端 STT 链:按顺序过滤掉未启用/无 key 的档。 */
+    fun getCloudSttChain(context: Context): List<CloudSttProviderId> =
+        getCloudSttOrder(context).filter { id ->
+            isCloudSttEnabled(context, id) && when (id) {
+                CloudSttProviderId.GEMINI -> getGeminiKey(context) != null
+                CloudSttProviderId.DASHSCOPE -> getDashScopeKey(context) != null
             }
         }
 

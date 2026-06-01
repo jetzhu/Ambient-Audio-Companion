@@ -1,0 +1,56 @@
+package com.jetzhu.aac.stt
+
+import android.content.Context
+import com.jetzhu.aac.core.AacError
+import com.jetzhu.aac.core.AacResult
+import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.query.ApiKeyStore
+
+/**
+ * 云端高质量 STT 路由器(离线重转用)。与 [com.jetzhu.aac.query.LlmRouter] 同构:
+ * 按用户配置的**顺序 + 开关 + 有无 key**,依次尝试 Gemini / DashScope-Qwen3-ASR,
+ * 命中成功即返回;失败(配额/网络/无 key)落到下一档。
+ */
+object CloudSttRouter {
+    private const val TAG = "CloudSttRouter"
+
+    suspend fun transcribe(
+        context: Context,
+        wav: ByteArray,
+        languageHint: String = "auto",
+    ): AacResult<String> {
+        val chain = ApiKeyStore.getCloudSttChain(context)
+        if (chain.isEmpty()) {
+            return AacResult.Failure(
+                AacError.Unknown("未配置可用的云端 STT(请在设置里填 key 并启用至少一档)")
+            )
+        }
+        var lastFailure: AacResult.Failure? = null
+        for ((idx, id) in chain.withIndex()) {
+            val provider = build(context, id) ?: continue
+            if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
+            when (val r = provider.transcribe(wav, languageHint)) {
+                is AacResult.Success -> {
+                    if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")
+                    return r
+                }
+                is AacResult.Failure -> {
+                    Logger.w(TAG, "${id.name} 失败,尝试下一档: ${r.error.message}")
+                    lastFailure = r
+                }
+            }
+        }
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路失败"))
+    }
+
+    /** 是否至少有一档可用(有 key + 启用)。 */
+    fun hasAnyProvider(context: Context): Boolean = ApiKeyStore.getCloudSttChain(context).isNotEmpty()
+
+    private fun build(context: Context, id: ApiKeyStore.CloudSttProviderId): CloudSttProvider? = when (id) {
+        // Gemini 复用第一刀已存的 Gemini key
+        ApiKeyStore.CloudSttProviderId.GEMINI ->
+            ApiKeyStore.getGeminiKey(context)?.let { GeminiAudioProvider(it) }
+        ApiKeyStore.CloudSttProviderId.DASHSCOPE ->
+            ApiKeyStore.getDashScopeKey(context)?.let { DashScopeAsrProvider(it) }
+    }
+}

@@ -6,10 +6,8 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.crypto.EncryptedFileStore
 import com.jetzhu.aac.data.AacDatabase
-import com.jetzhu.aac.data.TranscriptSegmentEntity
 import com.jetzhu.aac.query.ApiKeyStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,21 +15,21 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 离线 Qwen 重转 pipeline(Task #56)。
+ * 离线高质量重转 pipeline。
  *
- * 设计:Whisper 已经把所有录音转过一遍出文了,但 base-q5_1 错字率 ~30%。
- * Qwen3-ASR-0.6B 质量碾压但 RTF 长会议 1.55 跟不上录音(thermal)。
- * 折中:Whisper 主(实时),Qwen 在设备空闲 + 充电时静默重转,UI 标 ✨ 已升级。
+ * 设计:实时用轻量端侧引擎(sherpa/Whisper),设备空闲+充电时对已转写段做高质量重转,
+ * UI 标 ✨ 已升级。重转后端由设置 [ApiKeyStore.getOfflineSttModel] 决定:
+ * - NONE:不重转
+ * - QWEN_06B:**端侧** Qwen3-ASR(隐私,但耗电+慢)
+ * - CLOUD:**云端**兜底链 [CloudSttRouter](Gemini / DashScope-Qwen3-ASR)—— 高质量用例首选
  *
- * 调用流程:
- * 1. [runOnce] 从 `transcript_segments WHERE qwenText IS NULL` 取待重转段,
- *    按文本长度倒序(信息量优先)
- * 2. 对每段 → 找父录音 → 解密 → 解码 → 切到段时间窗(前后加 500ms buffer)→ Qwen transcribe
- * 3. 把 Qwen 输出写回 `qwenText` + `qwenAt`
+ * 流程(三后端共用):取 `qwenText IS NULL` 待重转段 → 找父录音 → 解密 → 解码 PCM →
+ * 按段时间窗(±500ms buffer)切片 → 转写 → 写回 `qwenText` + `qwenAt`。
  *
  * 中断:调用方 cancel 协程,本类 mutex 持有时段处理完后退出。
+ * (类名沿用历史 QwenReprocessor;现已是后端无关的通用重转器。)
  *
- * @param maxSegments 单次跑最多处理多少段(防 thermal,默认 20 段 = ~5 分钟 Qwen 工作时间)
+ * @param maxSegments 单次最多处理多少段(端侧防 thermal;云端控调用量),默认 20
  */
 class QwenReprocessor(
     private val appContext: Context,
@@ -43,30 +41,46 @@ class QwenReprocessor(
 
     suspend fun runOnce(): RunResult = mutex.withLock {
         withContext(Dispatchers.IO) {
-            // ML 工作线程 pin 大核,见 [[whisper-thread-pin]]
+            // ML 工作线程 pin 大核(端侧用;云端无害),见 [[whisper-thread-pin]]
             android.os.Process.setThreadPriority(
                 android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
             )
 
-            val modelFile = ModelManager.findLargeModel(
-                appContext, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
-            ) ?: return@withContext RunResult.NoModel
+            // 按设置选重转后端
+            val transcriber: SegmentTranscriber = when (ApiKeyStore.getOfflineSttModel(appContext)) {
+                ApiKeyStore.OfflineSttModel.NONE -> {
+                    Logger.i(TAG, "离线重转未启用(NONE)")
+                    return@withContext RunResult.Disabled
+                }
+                ApiKeyStore.OfflineSttModel.QWEN_06B -> {
+                    val modelFile = ModelManager.findLargeModel(
+                        appContext, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
+                    ) ?: return@withContext RunResult.NoModel
+                    val provider = QwenAsrProvider(modelFile.absolutePath, nThreads = 2)
+                    when (val r = provider.initialize()) {
+                        is AacResult.Failure -> {
+                            Logger.e(TAG, "Qwen 初始化失败: ${r.error.message}")
+                            return@withContext RunResult.InitFailed
+                        }
+                        is AacResult.Success -> {}
+                    }
+                    LocalQwenTranscriber(provider)
+                }
+                ApiKeyStore.OfflineSttModel.CLOUD -> {
+                    if (!CloudSttRouter.hasAnyProvider(appContext)) {
+                        Logger.e(TAG, "云端 STT 未配置(无 key / 全禁用)")
+                        return@withContext RunResult.NoModel
+                    }
+                    CloudTranscriber(appContext)
+                }
+            }
 
             val pending = db.transcriptDao().listPendingQwenReprocess(limit = maxSegments)
             if (pending.isEmpty()) {
                 Logger.i(TAG, "无待重转段")
                 return@withContext RunResult.Done(0)
             }
-            Logger.i(TAG, "找到 ${pending.size} 段待 Qwen 重转(本轮上限 $maxSegments)")
-
-            val provider = QwenAsrProvider(modelFile.absolutePath, nThreads = 2)
-            when (val r = provider.initialize()) {
-                is AacResult.Failure -> {
-                    Logger.e(TAG, "Qwen 初始化失败: ${r.error.message}")
-                    return@withContext RunResult.InitFailed
-                }
-                is AacResult.Success -> {}
-            }
+            Logger.i(TAG, "找到 ${pending.size} 段待重转(后端=${transcriber.name},本轮上限 $maxSegments)")
 
             var processed = 0
             try {
@@ -98,7 +112,7 @@ class QwenReprocessor(
                             Logger.i(TAG, "协程被取消,本轮处理 $processed 段后退出")
                             return@withContext RunResult.Cancelled(processed)
                         }
-                        // 段时间窗前后加 500ms buffer(防 Whisper 切句误差),从父录音 PCM 截
+                        // 段时间窗前后加 500ms buffer(防切句误差),从父录音 PCM 截
                         val bufMs = 500
                         val i0 = ((seg.startMs - bufMs).coerceAtLeast(0L) * sr / 1000).toInt()
                         val i1 = ((seg.endMs + bufMs) * sr / 1000).toInt().coerceAtMost(pcm.size)
@@ -107,9 +121,9 @@ class QwenReprocessor(
                             continue
                         }
                         val slice = pcm.copyOfRange(i0, i1)
-                        when (val r = provider.transcribePcm(slice, "auto")) {
+                        when (val r = transcriber.transcribe(slice, sr)) {
                             is AacResult.Success -> {
-                                val text = r.value.joinToString(" ") { it.text.trim() }
+                                val text = r.value.trim()
                                 if (text.isNotBlank()) {
                                     db.transcriptDao().updateQwenText(
                                         seg.id, text, System.currentTimeMillis()
@@ -118,30 +132,56 @@ class QwenReprocessor(
                                     Logger.i(
                                         TAG,
                                         "✨ 段 ${seg.id} 重转完成: " +
-                                            "[Whisper] ${seg.text.take(60)} | " +
-                                            "[Qwen] ${text.take(60)}"
+                                            "[原] ${seg.text.take(60)} | [新] ${text.take(60)}"
                                     )
                                 } else {
-                                    Logger.w(TAG, "段 ${seg.id} Qwen 输出空,跳过写回")
+                                    Logger.w(TAG, "段 ${seg.id} 输出空,跳过写回")
                                 }
                             }
                             is AacResult.Failure -> {
-                                Logger.e(TAG, "段 ${seg.id} Qwen 转写失败: ${r.error.message}")
+                                Logger.e(TAG, "段 ${seg.id} 重转失败: ${r.error.message}")
                             }
                         }
                     }
                 }
             } finally {
-                provider.release()
+                transcriber.close()
             }
             Logger.i(TAG, "本轮重转完成,处理 $processed 段")
             return@withContext RunResult.Done(processed)
         }
     }
 
+    /** 重转后端策略:把一段 PCM 转成文本。 */
+    private interface SegmentTranscriber {
+        val name: String
+        suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String>
+        suspend fun close()
+    }
+
+    /** 端侧 Qwen3-ASR。 */
+    private class LocalQwenTranscriber(private val provider: QwenAsrProvider) : SegmentTranscriber {
+        override val name = "qwen-local"
+        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
+            when (val r = provider.transcribePcm(pcmSlice, "auto")) {
+                is AacResult.Success -> AacResult.Success(r.value.joinToString(" ") { it.text.trim() })
+                is AacResult.Failure -> r
+            }
+        override suspend fun close() = provider.release()
+    }
+
+    /** 云端兜底链(Gemini / DashScope)。PCM → WAV → 路由器。 */
+    private class CloudTranscriber(private val ctx: Context) : SegmentTranscriber {
+        override val name = "cloud-chain"
+        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
+            CloudSttRouter.transcribe(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")
+        override suspend fun close() {}
+    }
+
     sealed class RunResult {
         object NoModel : RunResult()
         object InitFailed : RunResult()
+        object Disabled : RunResult()
         data class Done(val processed: Int) : RunResult()
         data class Cancelled(val processed: Int) : RunResult()
     }

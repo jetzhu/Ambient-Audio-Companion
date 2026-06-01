@@ -158,7 +158,16 @@
     <string name="vad_conv_hint">自然交流,句间停顿长(800ms)</string>
     <string name="pause_minutes">%1$d 分钟</string>
     <string name="offline_none">不做离线重转</string>
-    <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0</string>
+    <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0(端侧·耗电慢)</string>
+    <string name="offline_cloud">云端(Gemini / Qwen3-ASR,高质量·不耗本机)</string>
+
+    <!-- 设置:云端 STT(高质量重转兜底链) -->
+    <string name="set_cloud_stt">云端 STT(高质量重转)</string>
+    <string name="set_cloud_stt_desc">离线重转选「云端」时生效。按下方顺序逐档兜底:某档配额耗尽/出错自动切下一档。只在设备空闲时对已转写段重跑,不影响实时录音。</string>
+    <string name="stt_dashscope">Qwen3-ASR @ DashScope</string>
+    <string name="set_dashscope_key">DashScope API Key(Qwen3-ASR)</string>
+    <string name="set_gemini_reuse_note">Gemini 复用上面「云端 LLM」里的 Gemini key。</string>
+    <string name="set_dashscope_warn">⚠ 音频会上传到阿里云(数据出境);默认关,需手动开。</string>
 
     <!-- 问答 -->
     <string name="query_desc">选时间窗 → 输入问题 → Claude 基于转写记录回答。v0.1 没上 FTS5,整段时间窗喂给 Claude;200K context 应付一天没问题。</string>
