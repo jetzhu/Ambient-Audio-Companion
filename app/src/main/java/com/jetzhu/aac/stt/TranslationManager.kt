@@ -10,7 +10,7 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.ApiKeyStore
-import com.jetzhu.aac.query.ClaudeProvider
+import com.jetzhu.aac.query.LlmRouter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -118,7 +118,7 @@ object TranslationManager {
         val key = "${backend.name}:$target:$text"
         cache[key]?.let { return it }
         val out = when (backend) {
-            ApiKeyStore.TransBackend.CLAUDE -> claudeTranslate(text, target) ?: mlkitTranslate(text, target)
+            ApiKeyStore.TransBackend.CLAUDE -> cloudTranslate(text, target) ?: mlkitTranslate(text, target)
             // MLKIT 直接走;QWEN_LOCAL 端侧 LLM 未实现 → 暂回退 ML Kit
             else -> mlkitTranslate(text, target)
         }
@@ -139,18 +139,20 @@ object TranslationManager {
         null
     }
 
-    /** Claude 云端翻译(质量最佳,需 API key;逐段调用)。无 key 返回 null → 调用方回退 ML Kit。 */
-    private suspend fun claudeTranslate(text: String, target: String): String? {
+    /**
+     * 云端 LLM 翻译(质量最佳;走 [LlmRouter] 的兜底链 Claude→Gemini→OpenRouter,顺序/开关由设置定)。
+     * 一档都没配(无任何 key / 全禁用)返回 null → 调用方回退 ML Kit。
+     */
+    private suspend fun cloudTranslate(text: String, target: String): String? {
         val ctx = appContext ?: return null
-        val apiKey = ApiKeyStore.getApiKey(ctx) ?: return null
-        val model = ApiKeyStore.getModel(ctx)
+        if (!LlmRouter.hasAnyProvider(ctx)) return null
         val tgtName = if (target == "zh") "Simplified Chinese" else "English"
         val sys = "You are a professional translator. Translate the user's text to $tgtName. " +
             "The input may be noisy speech-to-text; infer the intended meaning and produce a natural, fluent translation. " +
             "Output ONLY the translation — no quotes, no notes, no original text."
-        return when (val r = ClaudeProvider(apiKey, model).ask(sys, text, model)) {
+        return when (val r = LlmRouter.ask(ctx, sys, text)) {
             is AacResult.Success -> r.value.trim().ifBlank { null }
-            is AacResult.Failure -> { Logger.w(TAG, "Claude 翻译失败: ${r.error.message}"); null }
+            is AacResult.Failure -> { Logger.w(TAG, "云端翻译失败: ${r.error.message}"); null }
         }
     }
 

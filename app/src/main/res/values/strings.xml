@@ -61,6 +61,20 @@
     <string name="set_export">导出转写(发邮件/微信给 jet 反馈)</string>
     <string name="set_clear">清除 API 凭据</string>
 
+    <!-- 设置:云端 LLM 兜底链(翻译 / 问答) -->
+    <string name="set_cloud_llm">云端 LLM(翻译 / 问答)</string>
+    <string name="set_cloud_llm_desc">用于「翻译后端=Claude」和「问答」。可同时配多家,按下方顺序逐档兜底:某档配额耗尽/出错自动切下一档。各 key 仅加密存本机。</string>
+    <string name="set_gemini_key">Gemini API Key(Google AI Studio)</string>
+    <string name="set_openrouter_key">OpenRouter API Key</string>
+    <string name="set_fallback_order">兜底顺序(从上到下依次尝试)</string>
+    <string name="set_use_provider">使用此档</string>
+    <string name="llm_claude">Claude</string>
+    <string name="llm_gemini">Gemini</string>
+    <string name="llm_openrouter">OpenRouter</string>
+    <string name="set_move_up">上移</string>
+    <string name="set_move_down">下移</string>
+    <string name="set_no_key_dim">(未填 key)</string>
+
     <!-- 设置:句子级断句(标点模型) -->
     <string name="set_punct">句子级断句(标点模型)</string>
     <string name="set_punct_desc">下载中英标点模型后,实时转写按句子断行,不再切在句子中间。模型较大,联网下载;下次录音生效。</string>
@@ -75,9 +89,9 @@
     <!-- 翻译后端(三档) -->
     <string name="set_trans_backend">翻译后端</string>
     <string name="backend_mlkit">ML Kit(端侧,快,默认)</string>
-    <string name="backend_claude">Claude(云端,质量最佳,需 API key)</string>
+    <string name="backend_claude">云端 LLM(质量最佳,需 API key)</string>
     <string name="backend_qwen">Qwen 端侧 LLM(实验·开发中,暂回退 ML Kit)</string>
-    <string name="set_trans_claude_note">用上面的 Claude API key,无需下载模型。逐段调用,注意用量。</string>
+    <string name="set_trans_claude_note">走下方「云端 LLM」兜底链(Claude / Gemini / OpenRouter),无需下载模型。逐段调用,注意用量。</string>
 
     <!-- 翻译显示模式(扁平 5 选项) -->
     <string name="trans_mode_original">原文</string>
@@ -149,7 +163,7 @@
     <!-- 问答 -->
     <string name="query_desc">选时间窗 → 输入问题 → Claude 基于转写记录回答。v0.1 没上 FTS5,整段时间窗喂给 Claude;200K context 应付一天没问题。</string>
     <string name="query_placeholder">例:今天我说了什么关于 AAC 测试的事?</string>
-    <string name="query_no_key">请先到「设置」配置 Anthropic API key</string>
+    <string name="query_no_key">请先到「设置」配置至少一档云端 LLM(Claude / Gemini / OpenRouter)</string>
     <string name="query_no_segments">选中时间窗(%1$s)没有转写片段。先去时间线录一段?</string>
     <string name="query_meta">时间窗 %1$s:%2$d 段转写,%3$d 字喂给 Claude</string>
     <string name="query_thinking">  Claude 思考中…</string>

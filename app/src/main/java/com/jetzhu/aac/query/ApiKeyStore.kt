@@ -36,6 +36,12 @@ object ApiKeyStore {
     private const val KEY_TRANSLATION_ENABLED = "translation_enabled"   // 输出翻译总开关(默认关)
     private const val KEY_TRANSLATION_MODE = "translation_mode"         // 扁平 5 选项(含目标语言)
     private const val KEY_TRANSLATION_BACKEND = "translation_backend"   // 翻译后端 ML Kit/Claude/Qwen
+    private const val KEY_GEMINI_API_KEY = "gemini_api_key"             // Google AI Studio key(AIza…)
+    private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"     // OpenRouter key(sk-or-…)
+    private const val KEY_LLM_CLAUDE_ENABLED = "llm_claude_enabled"     // 云端 LLM 兜底链:Claude 开关
+    private const val KEY_LLM_GEMINI_ENABLED = "llm_gemini_enabled"     // 云端 LLM 兜底链:Gemini 开关
+    private const val KEY_LLM_OPENROUTER_ENABLED = "llm_openrouter_enabled" // 云端 LLM 兜底链:OpenRouter 开关
+    private const val KEY_LLM_FALLBACK_ORDER = "llm_fallback_order"     // 兜底顺序(CSV of LlmProviderId.name)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -96,6 +102,27 @@ object ApiKeyStore {
             fun fromKey(key: String?): TransBackend = entries.find { it.name == key } ?: MLKIT
         }
     }
+
+    /**
+     * 云端文本 LLM 提供方(翻译 / 问答兜底链)。顺序与开关由用户在设置里配,
+     * 实际链路见 [getLlmChain]。每档对应一把 key:
+     * - CLAUDE → [getApiKey](anthropic,sk-ant-…)
+     * - GEMINI → [getGeminiKey](AI Studio,AIza…)
+     * - OPENROUTER → [getOpenRouterKey](sk-or-…)
+     */
+    enum class LlmProviderId(val labelRes: Int) {
+        CLAUDE(R.string.llm_claude),
+        GEMINI(R.string.llm_gemini),
+        OPENROUTER(R.string.llm_openrouter);
+        companion object {
+            fun fromName(n: String?): LlmProviderId? = entries.find { it.name == n }
+        }
+    }
+
+    /** 兜底顺序默认值:Claude → Gemini → OpenRouter */
+    private val DEFAULT_LLM_ORDER = listOf(
+        LlmProviderId.CLAUDE, LlmProviderId.GEMINI, LlmProviderId.OPENROUTER,
+    )
 
     const val DEFAULT_PRIMARY_LANG = "en"   // 主工作语言:英文(非英文段标记给 Qwen)
     const val DEFAULT_SECONDARY_LANG = "en"
@@ -238,6 +265,69 @@ object ApiKeyStore {
     fun setModel(context: Context, model: String) {
         getPrefs(context).edit().putString(KEY_MODEL, model).apply()
     }
+
+    // --- 云端 LLM 兜底链:Gemini / OpenRouter key + 开关 + 顺序 ---
+
+    fun getGeminiKey(context: Context): String? =
+        getPrefs(context).getString(KEY_GEMINI_API_KEY, null)?.takeIf { it.isNotBlank() }
+
+    fun setGeminiKey(context: Context, key: String) {
+        getPrefs(context).edit().putString(KEY_GEMINI_API_KEY, key.trim()).apply()
+    }
+
+    fun getOpenRouterKey(context: Context): String? =
+        getPrefs(context).getString(KEY_OPENROUTER_API_KEY, null)?.takeIf { it.isNotBlank() }
+
+    fun setOpenRouterKey(context: Context, key: String) {
+        getPrefs(context).edit().putString(KEY_OPENROUTER_API_KEY, key.trim()).apply()
+    }
+
+    /** 某档是否启用(默认全开;实际是否进链还要 [getLlmChain] 校验有无 key)。 */
+    fun isLlmEnabled(context: Context, id: LlmProviderId): Boolean {
+        val k = when (id) {
+            LlmProviderId.CLAUDE -> KEY_LLM_CLAUDE_ENABLED
+            LlmProviderId.GEMINI -> KEY_LLM_GEMINI_ENABLED
+            LlmProviderId.OPENROUTER -> KEY_LLM_OPENROUTER_ENABLED
+        }
+        return getPrefs(context).getBoolean(k, true)
+    }
+
+    fun setLlmEnabled(context: Context, id: LlmProviderId, enabled: Boolean) {
+        val k = when (id) {
+            LlmProviderId.CLAUDE -> KEY_LLM_CLAUDE_ENABLED
+            LlmProviderId.GEMINI -> KEY_LLM_GEMINI_ENABLED
+            LlmProviderId.OPENROUTER -> KEY_LLM_OPENROUTER_ENABLED
+        }
+        getPrefs(context).edit().putBoolean(k, enabled).apply()
+    }
+
+    /** 兜底顺序(含全部三档,即便禁用也保留位置便于 UI 调序)。 */
+    fun getLlmOrder(context: Context): List<LlmProviderId> {
+        val csv = getPrefs(context).getString(KEY_LLM_FALLBACK_ORDER, null)
+            ?: return DEFAULT_LLM_ORDER
+        val parsed = csv.split(",").mapNotNull { LlmProviderId.fromName(it.trim()) }
+        // 补齐 CSV 里缺的档(新版本新增档时),保持全集
+        val missing = LlmProviderId.entries.filter { it !in parsed }
+        return (parsed + missing).distinct()
+    }
+
+    fun setLlmOrder(context: Context, order: List<LlmProviderId>) {
+        getPrefs(context).edit()
+            .putString(KEY_LLM_FALLBACK_ORDER, order.joinToString(",") { it.name }).apply()
+    }
+
+    /**
+     * 实际生效的兜底链:按用户顺序,过滤掉「未启用」或「无 key」的档。
+     * 空 = 一档都没配 → 调用方应提示用户去设置。
+     */
+    fun getLlmChain(context: Context): List<LlmProviderId> =
+        getLlmOrder(context).filter { id ->
+            isLlmEnabled(context, id) && when (id) {
+                LlmProviderId.CLAUDE -> hasApiKey(context)
+                LlmProviderId.GEMINI -> getGeminiKey(context) != null
+                LlmProviderId.OPENROUTER -> getOpenRouterKey(context) != null
+            }
+        }
 
     fun getSliceDurationMs(context: Context): Long {
         return getPrefs(context).getLong(KEY_SLICE_DURATION_MS, SliceDuration.MEDIUM.ms)

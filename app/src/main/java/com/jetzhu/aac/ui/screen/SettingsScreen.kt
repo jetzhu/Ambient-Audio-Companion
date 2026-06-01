@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -50,7 +52,11 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.LocaleManager
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.ClaudeProvider
+import com.jetzhu.aac.query.GeminiProvider
+import com.jetzhu.aac.query.OpenRouterProvider
+import com.jetzhu.aac.query.LLMProvider
 import com.jetzhu.aac.stt.TranslationManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,6 +76,16 @@ fun SettingsScreen() {
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
 
+    // 云端 LLM 兜底链:两把新 key + 各档开关 + 顺序
+    var geminiKey by remember { mutableStateOf("") }
+    var openrouterKey by remember { mutableStateOf("") }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var showOrKey by remember { mutableStateOf(false) }
+    var claudeOn by remember { mutableStateOf(true) }
+    var geminiOn by remember { mutableStateOf(true) }
+    var openrouterOn by remember { mutableStateOf(true) }
+    var llmOrder by remember { mutableStateOf(ApiKeyStore.LlmProviderId.entries.toList()) }
+
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testOk by remember { mutableStateOf<Boolean?>(null) }
@@ -78,6 +94,12 @@ fun SettingsScreen() {
     LaunchedEffect(Unit) {
         apiKey = ApiKeyStore.getApiKey(context).orEmpty()
         model = ApiKeyStore.getModel(context)
+        geminiKey = ApiKeyStore.getGeminiKey(context).orEmpty()
+        openrouterKey = ApiKeyStore.getOpenRouterKey(context).orEmpty()
+        claudeOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.CLAUDE)
+        geminiOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI)
+        openrouterOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER)
+        llmOrder = ApiKeyStore.getLlmOrder(context)
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
@@ -105,6 +127,12 @@ fun SettingsScreen() {
                 Button(onClick = {
                     ApiKeyStore.setApiKey(context, apiKey)
                     ApiKeyStore.setModel(context, model)
+                    ApiKeyStore.setGeminiKey(context, geminiKey)
+                    ApiKeyStore.setOpenRouterKey(context, openrouterKey)
+                    ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.CLAUDE, claudeOn)
+                    ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI, geminiOn)
+                    ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER, openrouterOn)
+                    ApiKeyStore.setLlmOrder(context, llmOrder)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
@@ -257,6 +285,125 @@ fun SettingsScreen() {
             enabled = !testing,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (testing) stringResource(R.string.set_testing) else stringResource(R.string.set_test)) }
+
+        Spacer(Modifier.height(16.dp))
+
+        // --- 云端 LLM 兜底链(翻译 / 问答):Gemini + OpenRouter key + 开关 + 顺序 ---
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.set_cloud_llm), style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(R.string.set_cloud_llm_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // Gemini key + 测试
+            Text(stringResource(R.string.set_gemini_key), style = MaterialTheme.typography.labelMedium)
+            OutlinedTextField(
+                value = geminiKey,
+                onValueChange = { geminiKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("AIza…") },
+                singleLine = true,
+                visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                        Icon(
+                            if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                        )
+                    }
+                },
+            )
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    if (geminiKey.isBlank()) { testOk = false; testMessage = context.getString(R.string.set_need_key); return@OutlinedButton }
+                    testProviderConnectivity(scope, GeminiProvider(geminiKey.trim()), context,
+                        onStart = { testing = true; testOk = null; testMessage = null },
+                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (testing) stringResource(R.string.set_testing) else "${stringResource(R.string.set_test)} · Gemini") }
+
+            // OpenRouter key + 测试
+            Text(stringResource(R.string.set_openrouter_key), style = MaterialTheme.typography.labelMedium)
+            OutlinedTextField(
+                value = openrouterKey,
+                onValueChange = { openrouterKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("sk-or-…") },
+                singleLine = true,
+                visualTransformation = if (showOrKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showOrKey = !showOrKey }) {
+                        Icon(
+                            if (showOrKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                        )
+                    }
+                },
+            )
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    if (openrouterKey.isBlank()) { testOk = false; testMessage = context.getString(R.string.set_need_key); return@OutlinedButton }
+                    testProviderConnectivity(scope, OpenRouterProvider(openrouterKey.trim()), context,
+                        onStart = { testing = true; testOk = null; testMessage = null },
+                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (testing) stringResource(R.string.set_testing) else "${stringResource(R.string.set_test)} · OpenRouter") }
+
+            // 兜底顺序 + 各档开关
+            Spacer(Modifier.height(4.dp))
+            Text(stringResource(R.string.set_fallback_order), style = MaterialTheme.typography.labelMedium)
+            llmOrder.forEachIndexed { i, id ->
+                val enabled = when (id) {
+                    ApiKeyStore.LlmProviderId.CLAUDE -> claudeOn
+                    ApiKeyStore.LlmProviderId.GEMINI -> geminiOn
+                    ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterOn
+                }
+                val hasKey = when (id) {
+                    ApiKeyStore.LlmProviderId.CLAUDE -> apiKey.isNotBlank()
+                    ApiKeyStore.LlmProviderId.GEMINI -> geminiKey.isNotBlank()
+                    ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterKey.isNotBlank()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("${i + 1}. ", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(id.labelRes), style = MaterialTheme.typography.bodyMedium)
+                    if (!hasKey) {
+                        Text(
+                            " ${stringResource(R.string.set_no_key_dim)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    IconButton(
+                        onClick = { if (i > 0) llmOrder = llmOrder.toMutableList().also { it[i] = it[i - 1]; it[i - 1] = id } },
+                        enabled = i > 0,
+                    ) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = stringResource(R.string.set_move_up)) }
+                    IconButton(
+                        onClick = { if (i < llmOrder.lastIndex) llmOrder = llmOrder.toMutableList().also { it[i] = it[i + 1]; it[i + 1] = id } },
+                        enabled = i < llmOrder.lastIndex,
+                    ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.set_move_down)) }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { on ->
+                            when (id) {
+                                ApiKeyStore.LlmProviderId.CLAUDE -> claudeOn = on
+                                ApiKeyStore.LlmProviderId.GEMINI -> geminiOn = on
+                                ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterOn = on
+                            }
+                        },
+                    )
+                }
+            }
+        }
 
         Spacer(Modifier.height(16.dp))
 
@@ -584,6 +731,10 @@ fun SettingsScreen() {
                 ApiKeyStore.clearAll(context)
                 apiKey = ""
                 model = ClaudeProvider.DEFAULT_MODEL
+                geminiKey = ""
+                openrouterKey = ""
+                claudeOn = true; geminiOn = true; openrouterOn = true
+                llmOrder = ApiKeyStore.LlmProviderId.entries.toList()
                 testMessage = context.getString(R.string.set_cleared)
                 testOk = null
             },
@@ -592,5 +743,24 @@ fun SettingsScreen() {
             Text(stringResource(R.string.set_clear))
         }
     }
+    }
+}
+
+/**
+ * 连通性测试:用给定 provider 发一条极短问答,回填结果。非 composable(在 onClick 里调)。
+ */
+private fun testProviderConnectivity(
+    scope: CoroutineScope,
+    provider: LLMProvider,
+    context: android.content.Context,
+    onStart: () -> Unit,
+    onResult: (Boolean, String) -> Unit,
+) {
+    onStart()
+    scope.launch {
+        when (val r = provider.ask("你是连通性测试。", "请用一个字回复:好")) {
+            is AacResult.Success -> onResult(true, context.getString(R.string.set_test_ok, r.value.trim().take(60)))
+            is AacResult.Failure -> onResult(false, "✗ ${r.error.message}")
+        }
     }
 }

@@ -1,0 +1,65 @@
+package com.jetzhu.aac.query
+
+import android.content.Context
+import com.jetzhu.aac.core.AacError
+import com.jetzhu.aac.core.AacResult
+import com.jetzhu.aac.core.Logger
+
+/**
+ * 云端文本 LLM 路由器(翻译 / 问答共用)。
+ *
+ * 按用户在设置里配置的**兜底顺序 + 开关**,依次尝试 Claude / Gemini / OpenRouter:
+ * 命中某档成功即返回;失败(配额耗尽 429、网络错误、无 key)则记日志并落到下一档。
+ * 全链路失败返回最后一个错误。
+ *
+ * 第一刀只路由**文本**;音频转写(Gemini-audio)由独立 STT provider 处理。
+ */
+object LlmRouter {
+    private const val TAG = "LlmRouter"
+
+    /**
+     * 按兜底链问答。
+     * @return 第一档成功的结果;全失败则最后一档的 Failure;链为空则配置错误 Failure。
+     */
+    suspend fun ask(
+        context: Context,
+        systemPrompt: String,
+        userMessage: String,
+    ): AacResult<String> {
+        val chain = ApiKeyStore.getLlmChain(context)
+        if (chain.isEmpty()) {
+            return AacResult.Failure(
+                AacError.Unknown("未配置可用的云端 LLM(请在设置里填 key 并启用至少一档)")
+            )
+        }
+        var lastFailure: AacResult.Failure? = null
+        for ((idx, id) in chain.withIndex()) {
+            val provider = build(context, id) ?: continue
+            if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
+            when (val r = provider.ask(systemPrompt, userMessage)) {
+                is AacResult.Success -> {
+                    if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")
+                    return r
+                }
+                is AacResult.Failure -> {
+                    Logger.w(TAG, "${id.name} 失败,尝试下一档: ${r.error.message}")
+                    lastFailure = r
+                }
+            }
+        }
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 LLM 全链路失败"))
+    }
+
+    /** 是否至少有一档可用(有 key + 启用)。供 UI 判断是否提示用户配置。 */
+    fun hasAnyProvider(context: Context): Boolean = ApiKeyStore.getLlmChain(context).isNotEmpty()
+
+    /** 用对应的 key 构造 provider;无 key 返回 null(由调用方跳过)。 */
+    private fun build(context: Context, id: ApiKeyStore.LlmProviderId): LLMProvider? = when (id) {
+        ApiKeyStore.LlmProviderId.CLAUDE ->
+            ApiKeyStore.getApiKey(context)?.let { ClaudeProvider(it, ApiKeyStore.getModel(context)) }
+        ApiKeyStore.LlmProviderId.GEMINI ->
+            ApiKeyStore.getGeminiKey(context)?.let { GeminiProvider(it) }
+        ApiKeyStore.LlmProviderId.OPENROUTER ->
+            ApiKeyStore.getOpenRouterKey(context)?.let { OpenRouterProvider(it) }
+    }
+}

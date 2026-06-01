@@ -61,6 +61,20 @@
     <string name="set_export">Export transcripts (email/WeChat to jet)</string>
     <string name="set_clear">Clear API credentials</string>
 
+    <!-- Settings: cloud LLM fallback chain (translation / Q&A) -->
+    <string name="set_cloud_llm">Cloud LLM (translation / Q&amp;A)</string>
+    <string name="set_cloud_llm_desc">Used by translation backend = Claude, and by Q&amp;A. Configure several; they are tried top-to-bottom — if one is rate-limited or errors, the next is used. Keys are stored encrypted on-device only.</string>
+    <string name="set_gemini_key">Gemini API Key (Google AI Studio)</string>
+    <string name="set_openrouter_key">OpenRouter API Key</string>
+    <string name="set_fallback_order">Fallback order (tried top to bottom)</string>
+    <string name="set_use_provider">Use this provider</string>
+    <string name="llm_claude">Claude</string>
+    <string name="llm_gemini">Gemini</string>
+    <string name="llm_openrouter">OpenRouter</string>
+    <string name="set_move_up">Move up</string>
+    <string name="set_move_down">Move down</string>
+    <string name="set_no_key_dim">(no key)</string>
+
     <!-- Settings: sentence segmentation (punctuation model) -->
     <string name="set_punct">Sentence segmentation (punctuation model)</string>
     <string name="set_punct_desc">Download the zh-en punctuation model so live transcripts break by sentence instead of mid-sentence. Large download, needs network; applies to the next recording.</string>
@@ -75,9 +89,9 @@
     <!-- Translation backend (3 tiers) -->
     <string name="set_trans_backend">Translation backend</string>
     <string name="backend_mlkit">ML Kit (on-device, fast, default)</string>
-    <string name="backend_claude">Claude (cloud, best quality, needs API key)</string>
+    <string name="backend_claude">Cloud LLM (best quality, needs API key)</string>
     <string name="backend_qwen">Qwen on-device LLM (experimental — falls back to ML Kit)</string>
-    <string name="set_trans_claude_note">Uses your Claude API key above; no model download. Per-segment calls — mind usage.</string>
+    <string name="set_trans_claude_note">Uses the Cloud LLM fallback chain below (Claude / Gemini / OpenRouter); no model download. Per-segment calls — mind usage.</string>
 
     <!-- Translation display modes (flat 5) -->
     <string name="trans_mode_original">Original</string>
@@ -149,7 +163,7 @@
     <!-- Ask -->
     <string name="query_desc">Pick a window → ask → Claude answers from your transcripts. v0.1 has no FTS5; the whole window is fed to Claude — a 200K context handles a day fine.</string>
     <string name="query_placeholder">e.g. What did I say about AAC testing today?</string>
-    <string name="query_no_key">Configure your Anthropic API key in Settings first</string>
+    <string name="query_no_key">Configure at least one cloud LLM in Settings first (Claude / Gemini / OpenRouter)</string>
     <string name="query_no_segments">No transcripts in the selected window (%1$s). Record something on the Timeline first?</string>
     <string name="query_meta">Window %1$s: %2$d segments, %3$d chars sent to Claude</string>
     <string name="query_thinking">  Claude is thinking…</string>

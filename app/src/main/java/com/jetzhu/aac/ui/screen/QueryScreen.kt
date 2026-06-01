@@ -35,8 +35,7 @@ import com.jetzhu.aac.R
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
-import com.jetzhu.aac.query.ApiKeyStore
-import com.jetzhu.aac.query.ClaudeProvider
+import com.jetzhu.aac.query.LlmRouter
 import com.jetzhu.aac.query.QueryEngine
 import kotlinx.coroutines.launch
 
@@ -97,8 +96,7 @@ fun QueryScreen() {
                 error = null
                 meta = null
                 scope.launch {
-                    val apiKey = ApiKeyStore.getApiKey(context)
-                    if (apiKey == null) {
+                    if (!LlmRouter.hasAnyProvider(context)) {
                         error = context.getString(R.string.query_no_key)
                         loading = false
                         return@launch
@@ -113,10 +111,9 @@ fun QueryScreen() {
                     val totalChars = segments.sumOf { it.text.length }
                     meta = context.getString(R.string.query_meta, context.getString(window.labelRes), segments.size, totalChars)
                     val systemPrompt = QueryEngine.buildSystemPrompt(segments, window.label)
-                    val model = ApiKeyStore.getModel(context)
-                    val provider = ClaudeProvider(apiKey, model)
-                    Logger.i(TAG, "查询:model=$model, segs=${segments.size}, q=${question.take(60)}")
-                    when (val r = provider.ask(systemPrompt, question, model)) {
+                    Logger.i(TAG, "查询(兜底链):segs=${segments.size}, q=${question.take(60)}")
+                    // 走 LlmRouter:按设置的顺序+开关 Claude→Gemini→OpenRouter 兜底
+                    when (val r = LlmRouter.ask(context, systemPrompt, question)) {
                         is AacResult.Success -> answer = r.value
                         is AacResult.Failure -> error = r.error.message
                     }
