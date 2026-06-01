@@ -4,6 +4,7 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,23 +104,22 @@ fun HomeScreen() {
     // 高度突变(译文异步插行/实时转固化)只是平滑重对齐锚点,不甩走正在读的行。
     // 用户主动上滑 → 关跟随 + 显示「↓ 回到实时」;滑回底部 → 自动重开。仅录音时跑,不可见自停。
     var follow by remember { mutableStateOf(true) }
+    // 用户手动拖动 = 接管 → 关跟随。用拖动交互判定:布局重排(实时转固化/译文异步插行)不会误触。
+    // (之前用 firstVisibleItem 位移启发式,重排时被误判成"用户上滑"而错误停掉跟随 → 实时行掉出屏需手动滑。)
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { i ->
+            if (i is DragInteraction.Start) follow = false
+        }
+    }
     LaunchedEffect(state) {
         if (state !is RecordingState.Recording) return@LaunchedEffect
         var lastT = 0L
-        var prevFi = -1
-        var prevFo = 0
         while (true) {
             val t = withFrameNanos { it }
             val dt = if (lastT == 0L) 0f else (t - lastT) / 1_000_000_000f
             lastT = t
             val info = listState.layoutInfo
             if (info.totalItemsCount == 0) continue
-
-            // 用户上滑(首可见项上移)→ 关跟随(跟随只向前滚,不会触发)
-            val fi = listState.firstVisibleItemIndex
-            val fo = listState.firstVisibleItemScrollOffset
-            if (prevFi >= 0 && (fi < prevFi || (fi == prevFi && fo < prevFo - 2))) follow = false
-            prevFi = fi; prevFo = fo
 
             val margin = if (translatingLatest) ANCHOR_MARGIN_PX else 0
             val desired = info.viewportEndOffset - margin
@@ -192,8 +192,8 @@ fun HomeScreen() {
 
 /** 自动滚屏:待显示 buffer 在约这么多秒内追上锚点(越大越慢越稳)。 */
 private const val FOLLOW_DRAIN_SEC = 0.8f
-/** 每帧最大滚动像素(封顶,防大 buffer 一帧飞过去);~6px@60fps ≈ 360px/s。 */
-private const val MAX_STEP_PX = 6f
+/** 每帧最大滚动像素(封顶,只防大 buffer 瞬间teleport;正常跟随由 drift/DRAIN 比例控);~30px@60fps ≈ 1800px/s,够快追上不掉屏。 */
+private const val MAX_STEP_PX = 30f
 /** 翻译模式锚点离视口底留的 margin(px),让灰色实时行(原文)在底部露头。 */
 private const val ANCHOR_MARGIN_PX = 64
 
