@@ -371,6 +371,35 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
+        Text(stringResource(R.string.set_punct), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_punct_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val punctDl by com.jetzhu.aac.stt.ModelDownloader.punct.collectAsState()
+        val punctMsg = when (val s = punctDl) {
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.punct_ready)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.punct_downloading, s.pct, s.source)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> stringResource(R.string.punct_extracting)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.punct_failed, s.msg)
+            else -> stringResource(R.string.punct_pending)
+        }
+        Text(
+            punctMsg,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (punctDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
+                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        )
+        if (punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Ready &&
+            punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading &&
+            punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting) {
+            OutlinedButton(onClick = {
+                scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensurePunct(context) }
+            }) { Text(stringResource(R.string.set_dl_punct)) }
+        }
+
+        Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_offline), style = MaterialTheme.typography.titleSmall)
         Text(
             stringResource(R.string.set_offline_desc),

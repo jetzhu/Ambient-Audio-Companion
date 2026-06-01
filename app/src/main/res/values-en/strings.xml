@@ -59,6 +59,16 @@
     <string name="set_export">Export transcripts (email/WeChat to jet)</string>
     <string name="set_clear">Clear API credentials</string>
 
+    <!-- Settings: sentence segmentation (punctuation model) -->
+    <string name="set_punct">Sentence segmentation (punctuation model)</string>
+    <string name="set_punct_desc">Download the zh-en punctuation model so live transcripts break by sentence instead of mid-sentence. Large download, needs network; applies to the next recording.</string>
+    <string name="punct_ready">✓ Punctuation model ready (next recording)</string>
+    <string name="punct_pending">Punctuation model not downloaded</string>
+    <string name="punct_downloading">Downloading %1$d%% · %2$s</string>
+    <string name="punct_extracting">Extracting…</string>
+    <string name="punct_failed">Download failed: %1$s</string>
+    <string name="set_dl_punct">Download punctuation model</string>
+
     <!-- Settings: app language -->
     <!-- Translation backend (3 tiers) -->
     <string name="set_trans_backend">Translation backend</string>

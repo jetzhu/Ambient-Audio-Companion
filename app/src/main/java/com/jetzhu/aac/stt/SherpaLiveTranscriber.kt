@@ -19,7 +19,7 @@ class SherpaLiveTranscriber(
     }
 
     override suspend fun finish() {
-        session?.finish()?.let { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
+        session?.finish()?.forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
         onInterim("")
     }
 

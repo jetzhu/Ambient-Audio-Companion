@@ -363,7 +363,9 @@ class RecordingService : Service() {
         } finally {
             audioEngine.stop()
         }
-        if (result.isNullOrBlank()) result = session.finish()?.text?.trim()
+        if (result.isNullOrBlank()) {
+            result = session.finish().joinToString(" ") { it.text }.trim()
+        }
         return result?.takeIf { it.isNotBlank() }
     }
 
@@ -706,7 +708,9 @@ class RecordingService : Service() {
     private suspend fun getSherpaProvider(): SherpaOnnxProvider? {
         sherpaProvider?.let { return it }
         val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(applicationContext)
-        val p = SherpaOnnxProvider(dir.absolutePath)
+        // 标点模型在 → 句子级重断句;不在 → 退回 endpoint 断句
+        val punctPath = com.jetzhu.aac.stt.ModelDownloader.punctModelFile(applicationContext)
+        val p = SherpaOnnxProvider(dir.absolutePath, punctModelPath = punctPath)
         return when (val r = p.initialize()) {
             is AacResult.Success -> { sherpaProvider = p; p }
             is AacResult.Failure -> { Logger.e(TAG, "sherpa 初始化失败: ${r.error.message}"); null }

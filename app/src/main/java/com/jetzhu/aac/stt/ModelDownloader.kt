@@ -78,6 +78,56 @@ object ModelDownloader {
         Source("https://github.com/jetzhu/aac-models/releases/download/models-v1/$QWEN_FILE", Format.RAW),
     )
 
+    // ---- 标点模型(CT-Transformer 中英,句子级断句用;opt-in)----
+    private val _punct = MutableStateFlow<Status>(Status.Pending)
+    val punct: StateFlow<Status> = _punct
+    private val punctMutex = Mutex()
+    private const val PUNCT_DIR = "sherpa-punct-ct-zh-en"
+    private val PUNCT_FILES = listOf("model.onnx")
+    private val PUNCT_SOURCES = listOf(
+        Source(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12.tar.bz2",
+            Format.TAR_BZ2,
+        ),
+    )
+
+    fun punctDir(context: Context): File =
+        File(context.getExternalFilesDir("models"), PUNCT_DIR)
+
+    fun isPunctReady(context: Context): Boolean =
+        File(punctDir(context), "model.onnx").let { it.exists() && it.length() > 0 }
+
+    /** 标点模型 model.onnx 绝对路径;未就位返回 null。 */
+    fun punctModelFile(context: Context): String? =
+        File(punctDir(context), "model.onnx").takeIf { it.exists() && it.length() > 0 }?.absolutePath
+
+    /** 标点模型 opt-in 下载(k2-fsa tarball,只抽 model.onnx)。 */
+    suspend fun ensurePunct(context: Context, userInitiated: Boolean = true): Boolean = punctMutex.withLock {
+        if (isPunctReady(context)) { _punct.value = Status.Ready; return@withLock true }
+        if (!userInitiated && isMetered(context)) { _punct.value = Status.WaitingWifi; return@withLock false }
+        val dir = punctDir(context).apply { mkdirs() }
+        for (src in PUNCT_SOURCES) {
+            try {
+                Logger.i(TAG, "下载标点模型: ${src.url}")
+                val tmp = File(context.cacheDir, "punct_dl.tar.bz2")
+                downloadTo(src, tmp) { pct -> _punct.value = Status.Downloading(pct, shortHost(src.url)) }
+                _punct.value = Status.Extracting
+                extract(src.format, tmp, dir, PUNCT_FILES)
+                tmp.delete()
+                if (isPunctReady(context)) {
+                    Logger.i(TAG, "标点模型就位 ← ${shortHost(src.url)}")
+                    _punct.value = Status.Ready
+                    return@withLock true
+                }
+                Logger.w(TAG, "标点解压后无 model.onnx,试下一源")
+            } catch (e: Throwable) {
+                Logger.w(TAG, "标点源失败 ${src.url}: ${e.message}")
+            }
+        }
+        _punct.value = Status.Failed("标点模型下载失败")
+        false
+    }
+
     fun isQwenReady(context: Context): Boolean =
         File(context.getExternalFilesDir("models"), QWEN_FILE).let { it.exists() && it.length() > 0 }
 
@@ -108,6 +158,7 @@ object ModelDownloader {
         val s = _sherpa.value
         if (isSherpaReady(context) && s !is Status.Downloading && s !is Status.Extracting) _sherpa.value = Status.Ready
         if (isQwenReady(context) && _qwen.value !is Status.Downloading) _qwen.value = Status.Ready
+        if (isPunctReady(context) && _punct.value !is Status.Downloading && _punct.value !is Status.Extracting) _punct.value = Status.Ready
     }
 
     fun sherpaDir(context: Context): File =

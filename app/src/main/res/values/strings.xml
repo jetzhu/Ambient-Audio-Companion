@@ -59,6 +59,16 @@
     <string name="set_export">导出转写(发邮件/微信给 jet 反馈)</string>
     <string name="set_clear">清除 API 凭据</string>
 
+    <!-- 设置:句子级断句(标点模型) -->
+    <string name="set_punct">句子级断句(标点模型)</string>
+    <string name="set_punct_desc">下载中英标点模型后,实时转写按句子断行,不再切在句子中间。模型较大,联网下载;下次录音生效。</string>
+    <string name="punct_ready">✓ 标点模型已就位(下次录音生效)</string>
+    <string name="punct_pending">标点模型未下载</string>
+    <string name="punct_downloading">下载中 %1$d%% · %2$s</string>
+    <string name="punct_extracting">解压中…</string>
+    <string name="punct_failed">下载失败:%1$s</string>
+    <string name="set_dl_punct">下载标点模型</string>
+
     <!-- 设置:界面语言 -->
     <!-- 翻译后端(三档) -->
     <string name="set_trans_backend">翻译后端</string>

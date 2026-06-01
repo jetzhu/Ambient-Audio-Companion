@@ -5,6 +5,9 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflinePunctuation
+import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
+import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineParaformerModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
@@ -35,6 +38,8 @@ class SherpaOnnxProvider(
     private val modelDir: String,
     private val nThreads: Int = 2,
     private val kind: Kind = Kind.ZIPFORMER_TRANSDUCER,
+    /** 可选:CT-Transformer 标点模型 model.onnx 路径。给了就按句子重断句(见 StreamSession)。 */
+    private val punctModelPath: String? = null,
 ) : SttProvider {
 
     /** 模型架构 — 不同架构文件名 + modelConfig 不同。 */
@@ -47,6 +52,7 @@ class SherpaOnnxProvider(
     override val handlesAutoLanguage: Boolean = true
 
     private var recognizer: OnlineRecognizer? = null
+    private var punctuation: OfflinePunctuation? = null
     private val mutex = Mutex()
 
     override suspend fun initialize(): AacResult<Unit> = withContext(Dispatchers.IO) {
@@ -86,6 +92,25 @@ class SherpaOnnxProvider(
                 )
                 recognizer = OnlineRecognizer(assetManager = null, config = config)
                 Logger.i(TAG, "sherpa-onnx 初始化完成 ($kind): $modelDir")
+                // 可选标点模型(best-effort:失败只是退回 endpoint 断句,不影响 ASR)
+                if (punctModelPath != null && File(punctModelPath).exists()) {
+                    try {
+                        punctuation = OfflinePunctuation(
+                            assetManager = null,
+                            config = OfflinePunctuationConfig(
+                                model = OfflinePunctuationModelConfig(
+                                    ctTransformer = punctModelPath,
+                                    numThreads = nThreads,
+                                    provider = "cpu",
+                                ),
+                            ),
+                        )
+                        Logger.i(TAG, "标点模型已加载: $punctModelPath")
+                    } catch (e: Throwable) {
+                        Logger.e(TAG, "标点模型加载失败(退回 endpoint 断句)", e)
+                        punctuation = null
+                    }
+                }
                 AacResult.Success(Unit)
             } catch (e: Throwable) {
                 Logger.e(TAG, "sherpa-onnx 初始化异常", e)
@@ -144,6 +169,8 @@ class SherpaOnnxProvider(
         mutex.withLock {
             recognizer?.release()
             recognizer = null
+            try { punctuation?.release() } catch (_: Throwable) {}
+            punctuation = null
             Logger.i(TAG, "sherpa-onnx 资源已释放")
         }
     }
@@ -155,51 +182,102 @@ class SherpaOnnxProvider(
      */
     fun newStreamSession(): StreamSession? {
         val rec = recognizer ?: return null
-        return StreamSession(rec)
+        return StreamSession(rec, punctuation)
     }
 
     /**
-     * 流式会话:feed 增量 PCM,按 endpoint 切句即时返回完成段。
+     * 流式会话:feed 增量 PCM。
+     * - 无标点模型([punct] = null):按 sherpa endpoint 切句(老行为,可能切在句中)。
+     * - 有标点模型:**跨 endpoint 累积文本**,CT-Transformer 加标点后**只在句末标点处切**,
+     *   彻底解决"按长度/停顿切在句子中间"(如 "the more | Context..." 被拆两段)。
+     *
      * 非线程安全 — 由单个转写协程独占调用。
      */
-    class StreamSession(private val rec: OnlineRecognizer) {
+    class StreamSession(
+        private val rec: OnlineRecognizer,
+        private val punct: OfflinePunctuation? = null,
+    ) {
         private val stream = rec.createStream()
         private var fedSamples = 0L
         private var segStartSamples = 0L
+        /** 标点模式:跨 endpoint 累积的「当前未完句」原始文本。 */
+        private val pending = StringBuilder()
 
         /** 一段完成的语音(时间相对会话开始,ms)。 */
         data class Seg(val text: String, val startMs: Long, val endMs: Long)
 
-        /** 当前在途假设文本(endpoint 之前的滚动结果);供实时行显示。reset 后为空。 */
-        fun currentText(): String = rec.getResult(stream).text.trim()
+        /** 当前在途假设文本(实时行);标点模式 = 已累积未完句 + 当前流假设。 */
+        fun currentText(): String {
+            val live = rec.getResult(stream).text.trim()
+            if (punct == null) return live
+            return listOf(pending.toString().trim(), live).filter { it.isNotEmpty() }.joinToString(" ")
+        }
 
-        /** 喂一块 PCM,返回这次 feed 触发 endpoint 完成的段(通常 0 或 1 个)。 */
+        /** 喂一块 PCM,返回这次 feed 完成的段(0 或多个)。 */
         fun feed(samples: FloatArray): List<Seg> {
             stream.acceptWaveform(samples, SAMPLE_RATE)
             fedSamples += samples.size
             while (rec.isReady(stream)) rec.decode(stream)
-            if (rec.isEndpoint(stream)) {
-                val text = rec.getResult(stream).text.trim()
-                val seg = if (text.isNotEmpty())
-                    Seg(text, segStartSamples * 1000L / SAMPLE_RATE, fedSamples * 1000L / SAMPLE_RATE)
-                else null
-                rec.reset(stream)
-                segStartSamples = fedSamples
-                return listOfNotNull(seg)
+            if (!rec.isEndpoint(stream)) return emptyList()
+
+            val chunk = rec.getResult(stream).text.trim()
+            rec.reset(stream)
+            val chunkEnd = fedSamples
+            if (chunk.isEmpty()) {
+                if (pending.isEmpty()) segStartSamples = chunkEnd
+                return emptyList()
             }
-            return emptyList()
+
+            // 无标点模型:endpoint 即一段
+            if (punct == null) {
+                val seg = Seg(chunk, segStartSamples * 1000L / SAMPLE_RATE, chunkEnd * 1000L / SAMPLE_RATE)
+                segStartSamples = chunkEnd
+                return listOf(seg)
+            }
+
+            // 标点模式:累积 → 加标点 → 只切完整句,余下留着继续累积
+            if (pending.isNotEmpty()) pending.append(' ')
+            pending.append(chunk)
+            val punctuated = try { punct.addPunctuation(pending.toString()) } catch (_: Throwable) { pending.toString() }
+            val parts = splitSentences(punctuated)
+            val lastIncomplete = parts.isNotEmpty() && !endsTerminal(parts.last())
+            val complete = if (lastIncomplete) parts.dropLast(1) else parts
+            if (complete.isEmpty()) return emptyList()  // 还没凑出完整句,继续等
+
+            val out = ArrayList<Seg>(complete.size)
+            val t0 = segStartSamples
+            val span = (chunkEnd - t0).coerceAtLeast(0L)
+            val totalChars = parts.sumOf { it.length }.coerceAtLeast(1)
+            var accChars = 0
+            for (s in complete) {
+                val segStart = t0 + span * accChars / totalChars
+                accChars += s.length
+                val segEnd = t0 + span * accChars / totalChars
+                val txt = s.trim()
+                if (txt.isNotEmpty()) out.add(Seg(txt, segStart * 1000L / SAMPLE_RATE, segEnd * 1000L / SAMPLE_RATE))
+            }
+            pending.setLength(0)
+            if (lastIncomplete) pending.append(stripPunct(parts.last()).trim())
+            segStartSamples = t0 + span * accChars / totalChars
+            return out
         }
 
-        /** 收尾,返回最后未 endpoint 的残段(若有)。 */
-        fun finish(): Seg? {
+        /** 收尾:把残留累积文本(加标点)作为最后的段返回(0 或 1 个)。 */
+        fun finish(): List<Seg> {
             stream.inputFinished()
             while (rec.isReady(stream)) rec.decode(stream)
-            val text = rec.getResult(stream).text.trim()
-            val seg = if (text.isNotEmpty())
-                Seg(text, segStartSamples * 1000L / SAMPLE_RATE, fedSamples * 1000L / SAMPLE_RATE)
-            else null
+            val tail = rec.getResult(stream).text.trim()
             stream.release()
-            return seg
+            if (punct == null) {
+                return if (tail.isEmpty()) emptyList()
+                else listOf(Seg(tail, segStartSamples * 1000L / SAMPLE_RATE, fedSamples * 1000L / SAMPLE_RATE))
+            }
+            if (tail.isNotEmpty()) { if (pending.isNotEmpty()) pending.append(' '); pending.append(tail) }
+            if (pending.isBlank()) return emptyList()
+            val finalText = (try { punct.addPunctuation(pending.toString()) } catch (_: Throwable) { pending.toString() }).trim()
+            pending.setLength(0)
+            return if (finalText.isEmpty()) emptyList()
+            else listOf(Seg(finalText, segStartSamples * 1000L / SAMPLE_RATE, fedSamples * 1000L / SAMPLE_RATE))
         }
     }
 
@@ -210,3 +288,27 @@ class SherpaOnnxProvider(
         private const val CHUNK = 3200
     }
 }
+
+/** 句末标点(中英):句号/问号/叹号,中英文码点都含。不含逗号(句内)。 */
+private const val TERMINALS = ".。!！?？"
+
+private fun endsTerminal(s: String): Boolean {
+    val t = s.trimEnd()
+    return t.isNotEmpty() && t.last() in TERMINALS
+}
+
+/** 按句末标点切句,保留标点;末尾无标点的残句作为最后一个元素。 */
+private fun splitSentences(s: String): List<String> {
+    val res = ArrayList<String>()
+    val sb = StringBuilder()
+    for (c in s) {
+        sb.append(c)
+        if (c in TERMINALS) { res.add(sb.toString()); sb.setLength(0) }
+    }
+    if (sb.isNotBlank()) res.add(sb.toString())
+    return res
+}
+
+/** 去掉标点,保留字母/数字/CJK/空格,供残句继续累积(下轮重新加标点)。 */
+private fun stripPunct(s: String): String =
+    s.filter { it.isLetterOrDigit() || it.isWhitespace() }
