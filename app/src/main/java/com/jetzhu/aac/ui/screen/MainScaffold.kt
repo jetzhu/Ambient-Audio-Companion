@@ -1,30 +1,59 @@
 package com.jetzhu.aac.ui.screen
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.jetzhu.aac.audio.RecordingController
+import com.jetzhu.aac.audio.RecordingState
+import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.stt.GoogleLiveTranscriber
+import com.jetzhu.aac.stt.ModelDownloader
+import kotlinx.coroutines.launch
 
 private enum class Tab(
     val route: String,
@@ -39,39 +68,120 @@ private enum class Tab(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScaffold() {
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext }
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
-    val currentRoute = backStack?.destination?.route
+    val currentRoute = backStack?.destination?.route ?: Tab.TIMELINE.route
+    val recState by RecordingController.state.collectAsState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    // 录音所需权限(RECORD_AUDIO 硬必需;通知/来电监听缺了仅功能降级)
+    val requiredPerms = remember {
+        buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            add(Manifest.permission.READ_PHONE_STATE)
+        }.toTypedArray()
+    }
+    var pendingStart by remember { mutableStateOf(false) }
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result[Manifest.permission.RECORD_AUDIO] == true
+        if (granted && pendingStart) {
+            pendingStart = false
+            RecordingController.start(app)
+        } else if (!granted) {
+            pendingStart = false
+            scope.launch {
+                snackbarHostState.showSnackbar("需要麦克风权限才能录音 — 请到系统设置开启后重试")
+            }
+        }
+    }
+    val onStart: () -> Unit = onStart@{
+        val missing = requiredPerms.any {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing) {
+            pendingStart = true
+            permLauncher.launch(requiredPerms)
+            return@onStart
+        }
+        RecordingController.start(app)
+    }
+
+    val showStartFab = currentRoute == Tab.TIMELINE.route &&
+        (recState is RecordingState.Idle || recState is RecordingState.Error)
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("AAC", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = when (currentRoute) {
+                            Tab.TIMELINE.route -> "全天候音频助手"
+                            Tab.QUERY.route -> "问答"
+                            else -> "设置"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                actions = {
+                    if (currentRoute == Tab.TIMELINE.route) TimelineTopBarActions(context)
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                 ),
             )
         },
         bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = currentRoute == tab.route,
-                        onClick = {
-                            if (currentRoute != tab.route) {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+            Column {
+                RecordCapsule(
+                    state = recState,
+                    entryUnitMs = ApiKeyStore.getPauseDurationMs(context),
+                    onPauseEntry = { RecordingController.pause(app, ApiKeyStore.getPauseDurationMs(context)) },
+                    onResume = { RecordingController.resume(app) },
+                    onStop = { RecordingController.stop(app) },
+                    onAdjust = { delta ->
+                        if (delta >= 0) RecordingController.pause(app, delta)
+                        else RecordingController.reducePause(app, -delta)
+                    },
+                )
+                NavigationBar {
+                    Tab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentRoute == tab.route,
+                            onClick = {
+                                if (currentRoute != tab.route) {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
                                 }
-                            }
-                        },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) },
-                    )
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label) },
+                        )
+                    }
                 }
+            }
+        },
+        floatingActionButton = {
+            if (showStartFab) {
+                ExtendedFloatingActionButton(
+                    onClick = onStart,
+                    icon = { Icon(Icons.Default.Mic, contentDescription = null) },
+                    text = { Text("开始录音") },
+                )
             }
         },
     ) { padding ->
@@ -88,3 +198,69 @@ fun MainScaffold() {
         }
     }
 }
+
+/**
+ * 时间线顶栏右侧:
+ * - `[原文▾]` 输出翻译显示切换 —— 仅"翻译已启用"时出现(默认关 → 不显示,占位待 ML Kit)。
+ * - `⋮` —— 仅当前引擎为 Google SODA(sherpa 未就位且 Google 可用)时出现,选输入识别语言。
+ */
+@Composable
+private fun TimelineTopBarActions(context: android.content.Context) {
+    // 输出翻译显示(占位:默认关闭则整段不显示)
+    if (ApiKeyStore.isTranslationEnabled(context)) {
+        var open by remember { mutableStateOf(false) }
+        var display by remember { mutableStateOf(ApiKeyStore.getTranslationDisplay(context)) }
+        TextButton(onClick = { open = true }) {
+            Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.padding(end = 4.dp))
+            Text(display.label)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ApiKeyStore.TranslationDisplay.entries.forEach { d ->
+                DropdownMenuItem(
+                    text = { Text(d.label) },
+                    onClick = {
+                        display = d
+                        ApiKeyStore.setTranslationDisplay(context, d)
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+
+    // Google 输入识别语言(仅 Google 引擎在跑时)
+    val googleActive = remember(context) {
+        !ModelDownloader.isSherpaReady(context) && GoogleLiveTranscriber.isAvailable(context)
+    }
+    if (googleActive) {
+        var open by remember { mutableStateOf(false) }
+        var locale by remember { mutableStateOf(ApiKeyStore.getSttInputLocale(context)) }
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "更多")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text(
+                "Google 输入识别语言",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            INPUT_LOCALES.forEach { (code, label) ->
+                DropdownMenuItem(
+                    text = { Text(if (locale == code) "$label ✓" else label) },
+                    onClick = {
+                        locale = code
+                        ApiKeyStore.setSttInputLocale(context, code)
+                        GoogleLiveTranscriber.ensureLanguageModel(context, code)
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+private val INPUT_LOCALES = listOf(
+    "en-US" to "英文",
+    "zh-CN" to "中文",
+)

@@ -586,8 +586,10 @@ class RecordingService : Service() {
         if (com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(ctx)) {
             Logger.i(TAG, "sherpa 未就位 → Google SODA bootstrap(后台下 sherpa)")
             serviceScope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx) } // 后台下载
-            com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(ctx, "zh-CN")   // 拉中文包备用
-            return com.jetzhu.aac.stt.GoogleLiveTranscriber(ctx, "en-US", onSeg, onInterim) // 英文主语言 bootstrap
+            // 输入语言用户在顶栏 ⋮ 选(仅 Google 时出现),默认 en-US
+            val loc = com.jetzhu.aac.query.ApiKeyStore.getSttInputLocale(ctx)
+            com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(ctx, loc)
+            return com.jetzhu.aac.stt.GoogleLiveTranscriber(ctx, loc, onSeg, onInterim)
         }
         // 无 Google:等 sherpa 下完
         if (com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx)) {

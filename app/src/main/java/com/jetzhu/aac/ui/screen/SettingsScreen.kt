@@ -27,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,15 +58,8 @@ fun SettingsScreen() {
     var apiKey by remember { mutableStateOf("") }
     var model by remember { mutableStateOf(ClaudeProvider.DEFAULT_MODEL) }
     var sliceChoice by remember { mutableStateOf(ApiKeyStore.SliceDuration.MEDIUM) }
-    var langChoice by remember { mutableStateOf(ApiKeyStore.TranscriptionLanguage.CHINESE) }
-    var primaryLang by remember { mutableStateOf(ApiKeyStore.DEFAULT_PRIMARY_LANG) }
-    var secondaryLang by remember { mutableStateOf(ApiKeyStore.DEFAULT_SECONDARY_LANG) }
-    var detectLow by remember { mutableStateOf(ApiKeyStore.DEFAULT_DETECT_LOW) }
-    var detectHigh by remember { mutableStateOf(ApiKeyStore.DEFAULT_DETECT_HIGH) }
-    var primaryDropdownOpen by remember { mutableStateOf(false) }
-    var secondaryDropdownOpen by remember { mutableStateOf(false) }
     var autoStart by remember { mutableStateOf(false) }
-    var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.TEN_MIN) }
+    var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.ONE_MIN) }
     var vadChoice by remember { mutableStateOf(ApiKeyStore.VadSensitivity.MEETING) }
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
     var qwenModelExists by remember { mutableStateOf(false) }
@@ -83,11 +75,6 @@ fun SettingsScreen() {
         apiKey = ApiKeyStore.getApiKey(context).orEmpty()
         model = ApiKeyStore.getModel(context)
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
-        langChoice = ApiKeyStore.getTranscriptionLanguage(context)
-        primaryLang = ApiKeyStore.getPrimaryLanguage(context)
-        secondaryLang = ApiKeyStore.getSecondaryLanguage(context)
-        detectLow = ApiKeyStore.getDetectLowThreshold(context)
-        detectHigh = ApiKeyStore.getDetectHighThreshold(context)
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
         vadChoice = ApiKeyStore.VadSensitivity.fromMs(ApiKeyStore.getVadSilenceMs(context))
@@ -170,11 +157,6 @@ fun SettingsScreen() {
                     ApiKeyStore.setApiKey(context, apiKey)
                     ApiKeyStore.setModel(context, model)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
-                    ApiKeyStore.setTranscriptionLanguage(context, langChoice)
-                    ApiKeyStore.setPrimaryLanguage(context, primaryLang)
-                    ApiKeyStore.setSecondaryLanguage(context, secondaryLang)
-                    ApiKeyStore.setDetectLowThreshold(context, detectLow)
-                    ApiKeyStore.setDetectHighThreshold(context, detectHigh)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
                     ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
@@ -234,131 +216,6 @@ fun SettingsScreen() {
                     modifier = Modifier.padding(12.dp),
                     style = MaterialTheme.typography.bodySmall,
                 )
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        // --- 转写语言 ---
-        Text("转写语言", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "Whisper 端侧多语言模型,但 hint 错会导致跨语言段被音译。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        for (opt in ApiKeyStore.TranscriptionLanguage.entries) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = langChoice == opt,
-                    onClick = { langChoice = opt },
-                )
-                Column(Modifier.padding(start = 4.dp)) {
-                    Text(opt.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        opt.hint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        // AUTO 高级配置(仅 langChoice == AUTO 时显示)
-        if (langChoice == ApiKeyStore.TranscriptionLanguage.AUTO) {
-            Spacer(Modifier.height(8.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        "AUTO 高级",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "detect 出首要语言直接用;辅助语言按 prob 决策:" +
-                            "≤下阈值用首要 / 上阈值以上用辅助 / 中间双跑选汉字占比高那次。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-                    // 主要语言下拉
-                    Text("首要语言", style = MaterialTheme.typography.labelMedium)
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { primaryDropdownOpen = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(primaryLang, modifier = Modifier.weight(1f))
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = "展开")
-                        }
-                        DropdownMenu(
-                            expanded = primaryDropdownOpen,
-                            onDismissRequest = { primaryDropdownOpen = false },
-                        ) {
-                            for (code in ApiKeyStore.AUTO_LANG_CHOICES) {
-                                DropdownMenuItem(
-                                    text = { Text(code) },
-                                    onClick = {
-                                        primaryLang = code
-                                        primaryDropdownOpen = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Text("辅助语言", style = MaterialTheme.typography.labelMedium)
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { secondaryDropdownOpen = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(secondaryLang, modifier = Modifier.weight(1f))
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = "展开")
-                        }
-                        DropdownMenu(
-                            expanded = secondaryDropdownOpen,
-                            onDismissRequest = { secondaryDropdownOpen = false },
-                        ) {
-                            for (code in ApiKeyStore.AUTO_LANG_CHOICES) {
-                                DropdownMenuItem(
-                                    text = { Text(code) },
-                                    onClick = {
-                                        secondaryLang = code
-                                        secondaryDropdownOpen = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "双跑下阈值: ${"%.2f".format(detectLow)}",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Slider(
-                        value = detectLow,
-                        onValueChange = { detectLow = it.coerceIn(0.4f, detectHigh - 0.01f) },
-                        valueRange = 0.4f..0.8f,
-                    )
-
-                    Text(
-                        "双跑上阈值: ${"%.2f".format(detectHigh)}",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Slider(
-                        value = detectHigh,
-                        onValueChange = { detectHigh = it.coerceIn(detectLow + 0.01f, 0.95f) },
-                        valueRange = 0.6f..0.95f,
-                    )
-                }
             }
         }
 
@@ -466,7 +323,7 @@ fun SettingsScreen() {
                 Spacer(Modifier.height(8.dp))
                 val googleAvail = remember { com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(context) }
                 Text(
-                    if (googleAvail) "Google 端侧(SODA):可用 — sherpa 下载期间临时顶上(仅 GMS 设备)"
+                    if (googleAvail) "Google 端侧(SODA):可用 — sherpa 下载期间临时顶上(仅 GMS 设备)。输入语言在时间线右上 ⋮ 选。"
                     else "Google 端侧(SODA):不可用(需 GMS + Android 13+)",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -547,9 +404,10 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("每次暂停时长", style = MaterialTheme.typography.titleSmall)
+        Text("暂停单位", style = MaterialTheme.typography.titleSmall)
         Text(
-            "时间线主屏点\"暂停\"按钮一次,录音暂停指定时长后自动恢复。连点累加。",
+            "录音胶囊点 ☕ 暂停一次的时长,也是暂停态 ±1 步进的单位。到点自动恢复。" +
+                "默认 1 分钟(临时听一下);暂停态里可用预设和比例快调跳到更长。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

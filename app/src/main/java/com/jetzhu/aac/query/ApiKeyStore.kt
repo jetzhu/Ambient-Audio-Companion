@@ -31,6 +31,9 @@ object ApiKeyStore {
     private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"             // VAD 句尾静音阈值
     private const val KEY_PRIMARY_STT = "primary_stt_model"             // 主(实时)STT 模型
     private const val KEY_OFFLINE_STT = "offline_stt_model"             // 高质量离线重转模型
+    private const val KEY_STT_INPUT_LOCALE = "stt_input_locale"         // Google SODA 输入识别语言(仅 Google 用)
+    private const val KEY_TRANSLATION_ENABLED = "translation_enabled"   // 输出翻译总开关(默认关)
+    private const val KEY_TRANSLATION_DISPLAY = "translation_display"   // 原文/译文/双行
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val label: String, val hint: String) {
@@ -42,14 +45,31 @@ object ApiKeyStore {
         }
     }
 
-    /** 每次"暂停"动作的时长选项 */
+    /**
+     * "暂停"入口单位 + 暂停态步进的细调步长。默认 1 分钟(命中"临时听一下")。
+     * 暂停态的预设/比例快调不走这个枚举,见 RecordCapsule。
+     */
     enum class PauseDuration(val ms: Long, val label: String) {
+        ONE_MIN(60_000L, "1 分钟"),
         FIVE_MIN(5 * 60_000L, "5 分钟"),
         TEN_MIN(10 * 60_000L, "10 分钟"),
         FIFTEEN_MIN(15 * 60_000L, "15 分钟"),
         THIRTY_MIN(30 * 60_000L, "30 分钟");
         companion object {
-            fun fromMs(ms: Long): PauseDuration = entries.find { it.ms == ms } ?: TEN_MIN
+            fun fromMs(ms: Long): PauseDuration = entries.find { it.ms == ms } ?: ONE_MIN
+        }
+    }
+
+    /**
+     * 输出转写翻译显示方式(全新功能,默认关闭)。
+     * 启用前顶栏不出 [原文▾];启用后用户在此三选一。翻译引擎 = ML Kit 端侧。
+     */
+    enum class TranslationDisplay(val label: String) {
+        ORIGINAL("原文"),
+        TRANSLATED("译文"),
+        BOTH("双行");
+        companion object {
+            fun fromKey(key: String?): TranslationDisplay = entries.find { it.name == key } ?: ORIGINAL
         }
     }
 
@@ -258,12 +278,39 @@ object ApiKeyStore {
         getPrefs(context).edit().putBoolean(KEY_AUTO_START_RECORDING, b).apply()
     }
 
-    /** 每次"暂停"按钮触发的暂停时长 */
+    /** "暂停"入口单位 + 暂停态细调步长(默认 1 分钟) */
     fun getPauseDurationMs(context: Context): Long =
-        getPrefs(context).getLong(KEY_PAUSE_DURATION_MS, PauseDuration.TEN_MIN.ms)
+        getPrefs(context).getLong(KEY_PAUSE_DURATION_MS, PauseDuration.ONE_MIN.ms)
 
     fun setPauseDurationMs(context: Context, ms: Long) {
         getPrefs(context).edit().putLong(KEY_PAUSE_DURATION_MS, ms).apply()
+    }
+
+    /**
+     * Google SODA 输入识别语言(BCP-47,如 en-US / zh-CN)。仅 Google 引擎用;
+     * sherpa 双语自动忽略。默认英文。
+     */
+    fun getSttInputLocale(context: Context): String =
+        getPrefs(context).getString(KEY_STT_INPUT_LOCALE, "en-US") ?: "en-US"
+
+    fun setSttInputLocale(context: Context, locale: String) {
+        getPrefs(context).edit().putString(KEY_STT_INPUT_LOCALE, locale).apply()
+    }
+
+    /** 输出翻译总开关(默认关) */
+    fun isTranslationEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_TRANSLATION_ENABLED, false)
+
+    fun setTranslationEnabled(context: Context, b: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_TRANSLATION_ENABLED, b).apply()
+    }
+
+    /** 翻译显示方式(原文/译文/双行) */
+    fun getTranslationDisplay(context: Context): TranslationDisplay =
+        TranslationDisplay.fromKey(getPrefs(context).getString(KEY_TRANSLATION_DISPLAY, null))
+
+    fun setTranslationDisplay(context: Context, d: TranslationDisplay) {
+        getPrefs(context).edit().putString(KEY_TRANSLATION_DISPLAY, d.name).apply()
     }
 
     /** VAD 句尾静音阈值(ms),Scheduler 解码后切句用 */
