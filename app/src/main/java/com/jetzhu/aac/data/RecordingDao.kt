@@ -15,6 +15,24 @@ interface RecordingDao {
     @Query("UPDATE recordings SET transcribedAt = :ts WHERE id = :id")
     suspend fun markTranscribed(id: String, ts: Long)
 
+    /**
+     * 切片持久化时补全占位行(openNewSlice 先插的)。**必须 UPDATE 不能 INSERT-REPLACE** —
+     * REPLACE 会 DELETE 旧行触发 transcript_segments 的 CASCADE,把实时转写段删光。
+     */
+    @Query(
+        """UPDATE recordings
+           SET endTime = :endTime, durationMs = :durationMs,
+               filePath = :filePath, fileSizeBytes = :fileSizeBytes
+           WHERE id = :id"""
+    )
+    suspend fun finalizeSlice(
+        id: String,
+        endTime: Long,
+        durationMs: Long,
+        filePath: String,
+        fileSizeBytes: Long,
+    )
+
     @Query("SELECT * FROM recordings WHERE id = :id")
     suspend fun getById(id: String): RecordingEntity?
 

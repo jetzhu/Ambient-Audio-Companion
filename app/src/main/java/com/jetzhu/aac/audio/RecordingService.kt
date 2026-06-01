@@ -494,18 +494,15 @@ class RecordingService : Service() {
         when (val result = store.encryptInto(tmp, relPath)) {
             is AacResult.Success -> {
                 val enc = result.value
-                // 同 id REPLACE:把 openNewSlice 落的占位行补全(filePath/endTime/size)
-                dao.insert(
-                    RecordingEntity(
-                        id = recordingId,
-                        startTime = sliceStartMs,
-                        endTime = endMs,
-                        durationMs = endMs - sliceStartMs,
-                        filePath = relPath,
-                        fileSizeBytes = enc.length(),
-                        sampleRate = RecorderConfig.SAMPLE_RATE,
-                        bitrateBps = RecorderConfig.BITRATE_BPS,
-                    )
+                // ⚠️ 必须 UPDATE 不能 INSERT-REPLACE:REPLACE 会先 DELETE 占位行,
+                // 触发 transcript_segments 的 ON DELETE CASCADE,把这切片的实时转写段全删掉。
+                // UPDATE 原地改占位行(filePath/endTime/size),转写段安全保留。
+                dao.finalizeSlice(
+                    id = recordingId,
+                    endTime = endMs,
+                    durationMs = endMs - sliceStartMs,
+                    filePath = relPath,
+                    fileSizeBytes = enc.length(),
                 )
                 completedSlices.incrementAndGet()
                 Logger.i(
