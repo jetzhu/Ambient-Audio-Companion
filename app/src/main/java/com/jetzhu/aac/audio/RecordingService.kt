@@ -110,6 +110,19 @@ class RecordingService : Service() {
 
     private val callListener by lazy { CallStateListener(applicationContext) }
 
+    // R3 屏幕感知:亮→云端实时;熄屏>1min→延后。更新 ScreenStateMonitor;屏亮补跑延后占位。
+    private val screenReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOn()
+                    maybeReprocessDeferred()
+                }
+                Intent.ACTION_SCREEN_OFF -> com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOff()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         store = EncryptedFileStore(applicationContext)
@@ -122,7 +135,33 @@ class RecordingService : Service() {
         // 来电监听:通话开始 → 自动 PAUSE,通话结束 → 自动 RESUME
         // 没有 READ_PHONE_STATE 权限就跳过(用户没授不影响录音功能)
         callListener.start()
+        // 屏幕态:初始化 + 注册广播(SCREEN_ON/OFF 必须运行时注册)
+        val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        com.jetzhu.aac.stt.ScreenStateMonitor.init(pm.isInteractive)
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            android.content.IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         Logger.i(TAG, "RecordingService onCreate")
+    }
+
+    /** 屏亮时:若处于云端实时模式,补跑一次云端批量重转,填熄屏期间的延后占位段(R3)。 */
+    private fun maybeReprocessDeferred() {
+        if (!ApiKeyStore.isRealtimeSttCloud(applicationContext)) return
+        if (!com.jetzhu.aac.stt.CloudSttRouter.hasAnyProvider(applicationContext)) return
+        serviceScope.launch {
+            try {
+                val r = com.jetzhu.aac.stt.QwenReprocessor(applicationContext).runOnce(forceCloud = true)
+                Logger.i(TAG, "屏亮补跑延后占位重转: $r")
+            } catch (e: Throwable) {
+                Logger.w(TAG, "延后占位重转异常", e)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -686,6 +725,13 @@ class RecordingService : Service() {
         onInterim: (String) -> Unit,
     ): LiveTranscriber? {
         val ctx = applicationContext
+        // 最高质量:用户开启「实时转写用云端」且云端链已配 → 云端实时(R1+R2+R3,关本地)
+        if (ApiKeyStore.isRealtimeSttCloud(ctx) &&
+            com.jetzhu.aac.stt.CloudSttRouter.hasAnyProvider(ctx)
+        ) {
+            Logger.i(TAG, "实时转写:云端(最高质量)")
+            return com.jetzhu.aac.stt.CloudLiveTranscriber(ctx, onSeg, onInterim)
+        }
         if (com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(ctx)) {
             getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg, onInterim) }
         }
@@ -733,6 +779,10 @@ class RecordingService : Service() {
         val relStart = (streamSessionStartMs + seg.startMs - sliceStart).coerceAtLeast(0L)
         val relEnd = (streamSessionStartMs + seg.endMs - sliceStart).coerceAtLeast(relStart)
         val lang = if (LangText.chineseCharRatio(seg.text) >= LangText.HAN_RATIO_PRIMARY_KEEP) "zh" else "en"
+        // 一次调用云端转写+翻译带回的译文 → 注入翻译缓存,显示层直接命中不再二次调用(R2)
+        if (!seg.translated.isNullOrBlank() && seg.target != null) {
+            com.jetzhu.aac.stt.TranslationManager.seedTranslation(seg.target, seg.text, seg.translated)
+        }
         try {
             transcriptDao.insert(
                 TranscriptSegmentEntity(
@@ -741,9 +791,11 @@ class RecordingService : Service() {
                     startMs = relStart,
                     endMs = relEnd,
                     language = lang,
+                    // 熄屏延后产生的空占位段:标 needsQwen,留云端批量重转补全(R3)
+                    needsQwen = if (seg.pending) true else null,
                 )
             )
-            Logger.i(TAG, "实时段[+${relStart}ms]: ${seg.text.take(60)}")
+            Logger.i(TAG, "实时段[+${relStart}ms]: ${if (seg.pending) "⏳延后占位" else seg.text.take(60)}")
         } catch (e: Throwable) {
             Logger.w(TAG, "写实时转写段失败(FK?): ${e.message}")
         }
@@ -876,6 +928,7 @@ class RecordingService : Service() {
     override fun onDestroy() {
         Logger.i(TAG, "RecordingService onDestroy")
         try { callListener.stop() } catch (_: Throwable) {}
+        try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         try { audioEngine.stop() } catch (_: Throwable) {}
         try { transcriptChannel?.close(); transcriptJob?.cancel() } catch (_: Throwable) {}
         try { vad.close() } catch (_: Throwable) {}

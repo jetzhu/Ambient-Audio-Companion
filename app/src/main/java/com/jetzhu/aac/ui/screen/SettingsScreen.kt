@@ -76,6 +76,7 @@ fun SettingsScreen() {
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.ONE_MIN) }
     var vadChoice by remember { mutableStateOf(ApiKeyStore.VadSensitivity.MEETING) }
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
+    var realtimeCloud by remember { mutableStateOf(false) }
     var qwenModelExists by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
@@ -120,6 +121,7 @@ fun SettingsScreen() {
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
         vadChoice = ApiKeyStore.VadSensitivity.fromMs(ApiKeyStore.getVadSilenceMs(context))
         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+        realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
         qwenModelExists = com.jetzhu.aac.stt.ModelManager.findLargeModel(
             context, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
         ) != null
@@ -157,6 +159,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
                     ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
                     ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
+                    ApiKeyStore.setRealtimeSttCloud(context, realtimeCloud)
                     testOk = null
                     testMessage = context.getString(R.string.set_saved)
                 }) { Text(stringResource(R.string.set_save_apply)) }
@@ -476,6 +479,23 @@ fun SettingsScreen() {
 
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_engine), style = MaterialTheme.typography.titleSmall)
+
+        // 实时转写用云端(最高质量,R1+R2+R3):关本地实时,屏亮近实时云端、熄屏>1min延后
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.set_realtime_cloud), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.set_realtime_cloud_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = realtimeCloud, onCheckedChange = { realtimeCloud = it })
+        }
+
         val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
         Card(
             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),

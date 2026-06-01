@@ -22,7 +22,28 @@ interface CloudSttProvider {
      * @return 整段转写文本(可能为空串 = 静音)
      */
     suspend fun transcribe(wav: ByteArray, languageHint: String = "auto"): AacResult<String>
+
+    /**
+     * 一次调用同时转写 + 翻译(R2)。**只有多模态 LLM(Gemini-audio)真做到**;
+     * 专用 ASR(DashScope-Qwen3-ASR)走默认实现 = 只转写,translated 返回 null,
+     * 由调用方再走文本翻译。
+     *
+     * @param target 目标语言 "zh"/"en";null = 不翻译(等价 [transcribe])
+     */
+    suspend fun transcribeAndTranslate(
+        wav: ByteArray,
+        languageHint: String = "auto",
+        target: String? = null,
+    ): AacResult<CloudSttResult> = when (val r = transcribe(wav, languageHint)) {
+        is AacResult.Success -> AacResult.Success(CloudSttResult(r.value, null))
+        is AacResult.Failure -> r
+    }
 }
+
+/**
+ * 云端 STT 结果。[translated] 仅当 provider 支持一次调用翻译且 target 非空时有值。
+ */
+data class CloudSttResult(val original: String, val translated: String?)
 
 /**
  * 极简 WAV(PCM16 LE)编码器。把归一化 float PCM([-1,1])打包成带 44 字节头的 WAV 字节,

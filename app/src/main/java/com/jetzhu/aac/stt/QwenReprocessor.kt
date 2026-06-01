@@ -39,15 +39,21 @@ class QwenReprocessor(
     private val db = AacDatabase.get(appContext)
     private val store = EncryptedFileStore(appContext)
 
-    suspend fun runOnce(): RunResult = mutex.withLock {
+    /**
+     * @param forceCloud true = 无视 [ApiKeyStore.getOfflineSttModel] 设置,强制走云端链
+     *   (用于实时云端模式熄屏延后产生的占位段补全)。云端链未配置则 NoModel。
+     */
+    suspend fun runOnce(forceCloud: Boolean = false): RunResult = mutex.withLock {
         withContext(Dispatchers.IO) {
             // ML 工作线程 pin 大核(端侧用;云端无害),见 [[whisper-thread-pin]]
             android.os.Process.setThreadPriority(
                 android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
             )
 
-            // 按设置选重转后端
-            val transcriber: SegmentTranscriber = when (ApiKeyStore.getOfflineSttModel(appContext)) {
+            // forceCloud 直接云端;否则按设置选重转后端
+            val mode = if (forceCloud) ApiKeyStore.OfflineSttModel.CLOUD
+            else ApiKeyStore.getOfflineSttModel(appContext)
+            val transcriber: SegmentTranscriber = when (mode) {
                 ApiKeyStore.OfflineSttModel.NONE -> {
                     Logger.i(TAG, "离线重转未启用(NONE)")
                     return@withContext RunResult.Disabled

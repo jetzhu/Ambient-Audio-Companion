@@ -40,14 +40,54 @@ class GeminiAudioProvider(
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    override suspend fun transcribe(wav: ByteArray, languageHint: String): AacResult<String> =
+    override suspend fun transcribe(wav: ByteArray, languageHint: String): AacResult<String> {
+        val instruction =
+            "Transcribe the audio verbatim. Keep the original language(s) exactly as spoken " +
+                "(may mix Chinese and English); do NOT translate. Output only the transcript text — " +
+                "no timestamps, no speaker labels, no notes, no quotes."
+        return rawGenerate(instruction, wav, jsonOut = false)
+    }
+
+    /**
+     * R2:一次调用同时转写 + 翻译。target 为 null 时退化为只转写。
+     * 让 Gemini 直接吐 JSON `{"original":..,"translated":..}`,省一次往返。
+     */
+    override suspend fun transcribeAndTranslate(
+        wav: ByteArray,
+        languageHint: String,
+        target: String?,
+    ): AacResult<CloudSttResult> {
+        if (target == null) {
+            return when (val r = transcribe(wav, languageHint)) {
+                is AacResult.Success -> AacResult.Success(CloudSttResult(r.value, null))
+                is AacResult.Failure -> r
+            }
+        }
+        val tgtName = if (target == "zh") "Simplified Chinese" else "English"
+        val instruction =
+            "Transcribe the audio verbatim (keep original language(s), may mix Chinese and English), " +
+                "AND translate that transcript to $tgtName. " +
+                "Respond with ONLY a JSON object: {\"original\":\"<verbatim transcript>\",\"translated\":\"<$tgtName translation>\"}. " +
+                "No markdown, no code fences, no extra text."
+        return when (val r = rawGenerate(instruction, wav, jsonOut = true)) {
+            is AacResult.Success -> {
+                val parsed = runCatching { json.decodeFromString<TransJson>(stripFences(r.value)) }.getOrNull()
+                if (parsed != null) {
+                    AacResult.Success(CloudSttResult(parsed.original.trim(), parsed.translated.trim().ifBlank { null }))
+                } else {
+                    // 解析失败:退而求其次,把整段当原文,翻译留空(调用方会再走文本翻译)
+                    Logger.w(TAG, "一次调用 JSON 解析失败,降级为只转写")
+                    AacResult.Success(CloudSttResult(r.value.trim(), null))
+                }
+            }
+            is AacResult.Failure -> r
+        }
+    }
+
+    private suspend fun rawGenerate(instruction: String, wav: ByteArray, jsonOut: Boolean): AacResult<String> =
         withContext(Dispatchers.IO) {
             try {
                 val b64 = Base64.encodeToString(wav, Base64.NO_WRAP)
-                val instruction =
-                    "Transcribe the audio verbatim. Keep the original language(s) exactly as spoken " +
-                        "(may mix Chinese and English); do NOT translate. Output only the transcript text — " +
-                        "no timestamps, no speaker labels, no notes, no quotes."
                 val req = GenReq(
                     contents = listOf(
                         GenContent(
@@ -58,7 +98,10 @@ class GeminiAudioProvider(
                             ),
                         )
                     ),
-                    generationConfig = GenCfg(temperature = 0f),
+                    generationConfig = GenCfg(
+                        temperature = 0f,
+                        responseMimeType = if (jsonOut) "application/json" else null,
+                    ),
                 )
                 val body = json.encodeToString(req)
                 val url = "$ENDPOINT_BASE/models/$model:generateContent?key=$apiKey"
@@ -81,7 +124,7 @@ class GeminiAudioProvider(
                     val parsed = json.decodeFromString<GenResp>(text)
                     val out = parsed.candidates.firstOrNull()?.content?.parts
                         ?.mapNotNull { it.text }?.joinToString("")?.trim().orEmpty()
-                    Logger.i(TAG, "转写 OK (${dt}ms): len=${out.length}")
+                    Logger.i(TAG, "Gemini-audio OK (${dt}ms): len=${out.length}")
                     AacResult.Success(out)
                 }
             } catch (e: Throwable) {
@@ -89,6 +132,13 @@ class GeminiAudioProvider(
                 AacResult.Failure(AacError.Unknown("Gemini-audio 异常: ${e.message}", e))
             }
         }
+
+    /** 去掉模型偶尔加的 ```json ... ``` 围栏 */
+    private fun stripFences(s: String): String {
+        val t = s.trim()
+        if (!t.startsWith("```")) return t
+        return t.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    }
 
     companion object {
         private const val TAG = "GeminiAudioProvider"
@@ -120,10 +170,16 @@ private data class InlineData(
 )
 
 @Serializable
-private data class GenCfg(val temperature: Float)
+private data class GenCfg(
+    val temperature: Float,
+    @SerialName("responseMimeType") val responseMimeType: String? = null,
+)
 
 @Serializable
 private data class GenResp(val candidates: List<GenCand> = emptyList())
 
 @Serializable
 private data class GenCand(val content: GenContent? = null)
+
+@Serializable
+private data class TransJson(val original: String = "", val translated: String = "")

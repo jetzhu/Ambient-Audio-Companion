@@ -75,6 +75,22 @@ object TranslationManager {
         _backend.value = b
     }
 
+    /**
+     * 当前生效的翻译目标语言(供云端实时一次调用翻译用):开启翻译 + 模式需翻译时返回
+     * "zh"/"en",否则 null(不翻译)。
+     */
+    fun activeTarget(): String? =
+        if (_enabled.value && _mode.value.translate) _mode.value.target else null
+
+    /**
+     * 把一次调用(云端转写+翻译)拿到的译文**注入缓存**,使显示层直接命中、不再二次调用。
+     * 按当前后端 key 存(与 [translate] 取 key 一致)。
+     */
+    fun seedTranslation(target: String, source: String, translated: String) {
+        if (source.isBlank() || translated.isBlank()) return
+        cache["${_backend.value.name}:$target:$source"] = translated
+    }
+
     private fun mlLang(code: String) =
         if (code == "zh") TranslateLanguage.CHINESE else TranslateLanguage.ENGLISH
 

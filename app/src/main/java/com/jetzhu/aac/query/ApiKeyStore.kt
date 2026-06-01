@@ -46,6 +46,7 @@ object ApiKeyStore {
     private const val KEY_CLOUDSTT_GEMINI_ENABLED = "cloudstt_gemini_enabled"       // 云端 STT:Gemini 开关
     private const val KEY_CLOUDSTT_DASHSCOPE_ENABLED = "cloudstt_dashscope_enabled" // 云端 STT:DashScope 开关
     private const val KEY_CLOUDSTT_ORDER = "cloudstt_fallback_order"    // 云端 STT 兜底顺序(CSV)
+    private const val KEY_REALTIME_STT_CLOUD = "realtime_stt_cloud"     // 实时转写用云端(关本地,最高质量)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -393,6 +394,17 @@ object ApiKeyStore {
     fun setCloudSttOrder(context: Context, order: List<CloudSttProviderId>) {
         getPrefs(context).edit()
             .putString(KEY_CLOUDSTT_ORDER, order.joinToString(",") { it.name }).apply()
+    }
+
+    /**
+     * 实时转写是否改用**云端**(关本地实时,最高质量;R1)。默认 false=端侧 sherpa。
+     * 屏幕感知分级由 [com.jetzhu.aac.stt.ScreenStateMonitor] 在运行时把关。
+     */
+    fun isRealtimeSttCloud(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_REALTIME_STT_CLOUD, false)
+
+    fun setRealtimeSttCloud(context: Context, b: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_REALTIME_STT_CLOUD, b).apply()
     }
 
     /** 实际生效的云端 STT 链:按顺序过滤掉未启用/无 key 的档。 */

@@ -18,6 +18,18 @@ interface LiveTranscriber {
     /** 释放底层资源。 */
     fun release()
 
-    /** 一段完成的语音(相对会话开始 ms)。 */
-    data class Seg(val text: String, val startMs: Long, val endMs: Long)
+    /**
+     * 一段完成的语音(相对会话开始 ms)。
+     * @param translated 一次调用云端转写+翻译时带回的译文(R2);否则 null(显示层另译)
+     * @param target 译文目标语言 "zh"/"en";配合 [translated] 注入翻译缓存
+     */
+    data class Seg(
+        val text: String,
+        val startMs: Long,
+        val endMs: Long,
+        val translated: String? = null,
+        val target: String? = null,
+        /** true = 熄屏延后产生的空占位段,写库标 needsQwen,留云端批量重转补全 */
+        val pending: Boolean = false,
+    )
 }

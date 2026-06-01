@@ -43,6 +43,32 @@ object CloudSttRouter {
         return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路失败"))
     }
 
+    /**
+     * R2:一次调用转写+翻译,逐档兜底。命中 Gemini-audio 真一次出译文;
+     * 命中 DashScope(只转写)则 translated=null,调用方再走文本翻译。
+     */
+    suspend fun transcribeAndTranslate(
+        context: Context,
+        wav: ByteArray,
+        languageHint: String = "auto",
+        target: String? = null,
+    ): AacResult<CloudSttResult> {
+        val chain = ApiKeyStore.getCloudSttChain(context)
+        if (chain.isEmpty()) {
+            return AacResult.Failure(AacError.Unknown("未配置可用的云端 STT"))
+        }
+        var lastFailure: AacResult.Failure? = null
+        for ((idx, id) in chain.withIndex()) {
+            val provider = build(context, id) ?: continue
+            if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
+            when (val r = provider.transcribeAndTranslate(wav, languageHint, target)) {
+                is AacResult.Success -> return r
+                is AacResult.Failure -> { Logger.w(TAG, "${id.name} 失败: ${r.error.message}"); lastFailure = r }
+            }
+        }
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路失败"))
+    }
+
     /** 是否至少有一档可用(有 key + 启用)。 */
     fun hasAnyProvider(context: Context): Boolean = ApiKeyStore.getCloudSttChain(context).isNotEmpty()
 
