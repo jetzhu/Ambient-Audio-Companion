@@ -103,3 +103,19 @@
 - **版本**:两条独立 tag 线 —— 手机 `vX.Y.Z`,PC `companion-vX.Y.Z`。
 - **否决 B**:把 Android 挪进 `android/` 求对称 —— 正在出版本期间搬带 NDK/CMake 的工程 churn 不值。
 - **现状**:companion/、protocol/ 先放占位骨架(README + .gitignore)钉死决策;实体待 POC 开工。
+
+## ADR-015:最高质量预设 — 云端 LLM/STT 兜底链 + 云端实时 + 屏幕感知分级
+- **日期**:2026-06-01
+- **背景**:最高质量场景下用户要关本地实时转写、全用云端转写+翻译;看屏时要即时,熄屏后可延后。
+- **已实现(slice 1+2)**:
+  - **文本 LLM 兜底链** `query/LlmRouter`(Claude / Gemini / OpenRouter),供翻译 + 问答;顺序/开关/key 可配。
+  - **音频 STT 兜底链** `stt/CloudSttRouter`(Gemini-audio / DashScope-Qwen3-ASR);目前仅接入**离线批量重转**槽(`OfflineSttModel=CLOUD`)。
+- **Qwen3-ASR 走 DashScope 直连 vs OpenRouter**:
+  - **选 DashScope 直连**为主——拿到 Qwen3-ASR 原生 `asr_options`(语言/ITN/热词偏置),无中间商加价/加跳,价更低。
+  - OpenRouter 现也上了 `qwen/qwen3-asr-flash`,优点是与文本侧同一把 key/账单、接入更省;但它是 chat 接口、ASR 专属选项暴露有限、有加价。**留作可选交付方式**,不作默认。
+- **一次调用完成 STT+翻译**:**只多模态 LLM(Gemini-audio)成立**——prompt 同时出原文+译文。**专用 ASR(Qwen3-ASR,任何交付方式)只转写**,需翻译则再走一次 [LlmRouter] 文本翻译。
+- **待实现(slice 3,需求见 [`tiered-architecture.md`](./tiered-architecture.md) §9)**:
+  - R1 云端转写替代端侧**实时**(当前实时仅端侧 sherpa)。
+  - R2 Gemini-audio 单次调用产出 `{原文, 译文}`(当前转写/翻译是两次调用)。
+  - R3 屏幕感知分级:屏亮→近实时云端;熄屏 > 1 分钟→切延后批处理(复用 `QwenReprocessor`)。
+- **OpenRouter 选模型 UI**:待办(加文本框即可让 OpenRouter 指 Qwen 等任意 slug 做翻译/问答)。
