@@ -75,6 +75,14 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            // 只用 sherpa 的 JNI 库(Kotlin loadLibrary("sherpa-onnx-jni"));
+            // c-api / cxx-api 是给原生 C/C++ 调用方的,App 不用 → 排除省 ~4.5MB。
+            excludes += listOf(
+                "**/libsherpa-onnx-c-api.so",
+                "**/libsherpa-onnx-cxx-api.so",
+            )
+        }
     }
 }
 
