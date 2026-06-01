@@ -111,17 +111,19 @@
   - **熄屏 > 1 分钟**:停止实时云端调用,转入**延后批处理**(空闲/充电时整段重转,即现有重转 pipeline),省调用/省电/省钱。
   - 阈值(1 分钟)可配;来电/暂停沿用既有 PAUSE 逻辑。
 
-**现状支持矩阵(截至 slice 1+2)**:
+**现状支持矩阵(截至 slice 3)**:
 | 能力 | 现状 |
 |---|---|
 | 云端 STT 引擎 + 兜底链 | ✅ 已建(`CloudSttRouter`:Gemini-audio / DashScope-Qwen3-ASR) |
-| 云端翻译 + 兜底链 | ✅ 已建(`LlmRouter`,**与 STT 分离的两次调用**) |
-| 云端 STT 接入点 | ⚠️ 目前仅作**离线批量重转**(`OfflineSttModel=CLOUD`),**非实时** |
-| R1 云端替代本地**实时** | ❌ 未建(实时仍仅端侧 sherpa) |
-| R2 一次调用 STT+翻译 | ❌ 未建(`GeminiAudioProvider` 当前只转写;翻译是另一次调用) |
-| R3 屏幕感知分级(亮→实时/灭>1min→延后) | ❌ 未建(无屏幕态调度;重转目前手动/空闲触发,与屏幕态无关) |
+| 云端翻译 + 兜底链 | ✅ 已建(`LlmRouter`) |
+| 云端 STT 离线批量重转 | ✅ 已建(`OfflineSttModel=CLOUD`) |
+| R1 云端替代本地**实时** | ✅ 已建(`CloudLiveTranscriber`;设置「实时转写用云端」,无 key 自动回退 sherpa) |
+| R2 一次调用 STT+翻译 | ✅ 已建(`GeminiAudioProvider.transcribeAndTranslate` 出 `{original,translated}`,经 `TranslationManager.seedTranslation` 注入显示缓存;DashScope 不支持→默认只转写) |
+| R3 屏幕感知分级(亮→实时/灭>1min→延后) | ✅ 已建(`ScreenStateMonitor` + `RecordingService` SCREEN_ON/OFF 广播;熄屏>1min 发 needsQwen 空占位,屏亮补跑 `QwenReprocessor.runOnce(forceCloud)`) |
 
-**落地(slice 3,待排期)**:
-1. **云端实时转写路径**:RecordingService 在`最高质量+屏幕亮`时,把 VAD 切块的小段音频送 `CloudSttRouter`(优先 Gemini-audio),近实时回填转写区。
-2. **一次调用 STT+翻译**:给 `GeminiAudioProvider` 加"转写+翻译"模式,prompt 同时产出原文+译文,返回结构化 `{original, translated}`;命中 Qwen3-ASR 档时退化为"转写→再翻译"两步。
-3. **屏幕感知调度器**:监听屏幕亮灭 + 1min 计时;亮→实时云端,灭>1min→切回延后批处理(复用现有 `QwenReprocessor`)。
+**已实现(slice 3,提交 fb9b818)**:
+1. **云端实时转写路径**:`CloudLiveTranscriber`(实现 `LiveTranscriber`)用 `VadSegmenter` 切 utterance → `CloudSttRouter` 近实时;内部 worker 协程跑网络,`feed` 只做 VAD 不阻塞录音主路。
+2. **一次调用 STT+翻译**:`GeminiAudioProvider.transcribeAndTranslate` JSON 输出 `{original,translated}`;命中 DashScope(只转写)则 translated=null,显示层再走文本翻译。
+3. **屏幕感知调度器**:`ScreenStateMonitor`(亮/灭+宽限);熄屏>1min 的 utterance 发空占位段(`needsQwen`),屏亮触发云端批量补全。
+
+**仍待优化(backlog)**:实时云端目前逐 utterance 一次调用(延迟 ~1–2s);云端批量重转的**自动触发**(空闲/充电)仍是 #57;熄屏延后占位依赖屏亮/停止补跑,长期熄屏期间不补。

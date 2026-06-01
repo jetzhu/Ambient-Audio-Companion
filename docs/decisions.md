@@ -114,8 +114,8 @@
   - **选 DashScope 直连**为主——拿到 Qwen3-ASR 原生 `asr_options`(语言/ITN/热词偏置),无中间商加价/加跳,价更低。
   - OpenRouter 现也上了 `qwen/qwen3-asr-flash`,优点是与文本侧同一把 key/账单、接入更省;但它是 chat 接口、ASR 专属选项暴露有限、有加价。**留作可选交付方式**,不作默认。
 - **一次调用完成 STT+翻译**:**只多模态 LLM(Gemini-audio)成立**——prompt 同时出原文+译文。**专用 ASR(Qwen3-ASR,任何交付方式)只转写**,需翻译则再走一次 [LlmRouter] 文本翻译。
-- **待实现(slice 3,需求见 [`tiered-architecture.md`](./tiered-architecture.md) §9)**:
-  - R1 云端转写替代端侧**实时**(当前实时仅端侧 sherpa)。
-  - R2 Gemini-audio 单次调用产出 `{原文, 译文}`(当前转写/翻译是两次调用)。
-  - R3 屏幕感知分级:屏亮→近实时云端;熄屏 > 1 分钟→切延后批处理(复用 `QwenReprocessor`)。
-- **OpenRouter 选模型 UI**:待办(加文本框即可让 OpenRouter 指 Qwen 等任意 slug 做翻译/问答)。
+- **已实现(slice 3,提交 fb9b818;详见 [`tiered-architecture.md`](./tiered-architecture.md) §9)**:
+  - R1 ✅ `CloudLiveTranscriber` 云端实时(设置「实时转写用云端」,无 key 回退 sherpa)。
+  - R2 ✅ `GeminiAudioProvider.transcribeAndTranslate` 单次出 `{原文,译文}`,经 `TranslationManager.seedTranslation` 注入显示缓存。
+  - R3 ✅ `ScreenStateMonitor` + SCREEN_ON/OFF 广播:熄屏>1min 发 needsQwen 空占位,屏亮补跑 `QwenReprocessor.runOnce(forceCloud)`。
+- **待办**:OpenRouter 选模型 UI(让其指 Qwen 等 slug);云端批量重转自动触发(#57);实时云端逐 utterance 调用的延迟/批量优化。
