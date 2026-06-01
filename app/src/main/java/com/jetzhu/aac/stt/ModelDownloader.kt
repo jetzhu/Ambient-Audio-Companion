@@ -85,6 +85,12 @@ object ModelDownloader {
     private const val PUNCT_DIR = "sherpa-punct-ct-zh-en"
     private val PUNCT_FILES = listOf("model.onnx")
     private val PUNCT_SOURCES = listOf(
+        // 主源:aac-models 直存 model.onnx(RAW,免设备端 bz2 解压,~281MB)
+        Source(
+            "https://github.com/jetzhu/aac-models/releases/download/models-v1/sherpa-punct-ct-zh-en-model.onnx",
+            Format.RAW,
+        ),
+        // fallback:k2-fsa 官方 tarball(抽 model.onnx)
         Source(
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12.tar.bz2",
             Format.TAR_BZ2,
@@ -106,20 +112,31 @@ object ModelDownloader {
         if (isPunctReady(context)) { _punct.value = Status.Ready; return@withLock true }
         if (!userInitiated && isMetered(context)) { _punct.value = Status.WaitingWifi; return@withLock false }
         val dir = punctDir(context).apply { mkdirs() }
+        val dest = File(dir, "model.onnx")
         for (src in PUNCT_SOURCES) {
             try {
                 Logger.i(TAG, "下载标点模型: ${src.url}")
-                val tmp = File(context.cacheDir, "punct_dl.tar.bz2")
-                downloadTo(src, tmp) { pct -> _punct.value = Status.Downloading(pct, shortHost(src.url)) }
-                _punct.value = Status.Extracting
-                extract(src.format, tmp, dir, PUNCT_FILES)
-                tmp.delete()
-                if (isPunctReady(context)) {
-                    Logger.i(TAG, "标点模型就位 ← ${shortHost(src.url)}")
-                    _punct.value = Status.Ready
-                    return@withLock true
+                if (src.format == Format.RAW) {
+                    val part = File(dir, "model.onnx.part").also { it.delete() }
+                    downloadTo(src, part) { pct -> _punct.value = Status.Downloading(pct, shortHost(src.url)) }
+                    if (part.renameTo(dest) && isPunctReady(context)) {
+                        Logger.i(TAG, "标点模型就位 ← ${shortHost(src.url)}")
+                        _punct.value = Status.Ready
+                        return@withLock true
+                    }
+                } else {
+                    val tmp = File(context.cacheDir, "punct_dl.tar.bz2")
+                    downloadTo(src, tmp) { pct -> _punct.value = Status.Downloading(pct, shortHost(src.url)) }
+                    _punct.value = Status.Extracting
+                    extract(src.format, tmp, dir, PUNCT_FILES)
+                    tmp.delete()
+                    if (isPunctReady(context)) {
+                        Logger.i(TAG, "标点模型就位 ← ${shortHost(src.url)}")
+                        _punct.value = Status.Ready
+                        return@withLock true
+                    }
                 }
-                Logger.w(TAG, "标点解压后无 model.onnx,试下一源")
+                Logger.w(TAG, "标点源未就位,试下一源")
             } catch (e: Throwable) {
                 Logger.w(TAG, "标点源失败 ${src.url}: ${e.message}")
             }
