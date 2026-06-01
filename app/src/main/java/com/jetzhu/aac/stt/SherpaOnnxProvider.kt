@@ -235,21 +235,22 @@ class SherpaOnnxProvider(
                 return listOf(seg)
             }
 
-            // 标点模式:累积 → 加标点 → 只切完整句,余下留着继续累积
+            // 标点模式:累积 → 加标点 → 切句。但**最后一句始终留在动态区**(灰色实时行),
+            // 等下一句出现了才定稿 —— 标点模型能带后文上下文修正这句边界,
+            // 减少"过早打句号 → 切在句中"(见用户反馈)。代价:末句晚一句定稿。
             if (pending.isNotEmpty()) pending.append(' ')
             pending.append(chunk)
             val punctuated = try { punct.addPunctuation(pending.toString()) } catch (_: Throwable) { pending.toString() }
             val parts = splitSentences(punctuated)
-            val lastIncomplete = parts.isNotEmpty() && !endsTerminal(parts.last())
-            val complete = if (lastIncomplete) parts.dropLast(1) else parts
-            if (complete.isEmpty()) return emptyList()  // 还没凑出完整句,继续等
+            if (parts.size <= 1) return emptyList()  // 不足两句:整段留动态区,等后文
 
-            val out = ArrayList<Seg>(complete.size)
+            val emit = parts.dropLast(1)  // 除最后一句外定稿;最后一句留作动态(可被后文修正)
+            val out = ArrayList<Seg>(emit.size)
             val t0 = segStartSamples
             val span = (chunkEnd - t0).coerceAtLeast(0L)
             val totalChars = parts.sumOf { it.length }.coerceAtLeast(1)
             var accChars = 0
-            for (s in complete) {
+            for (s in emit) {
                 val segStart = t0 + span * accChars / totalChars
                 accChars += s.length
                 val segEnd = t0 + span * accChars / totalChars
@@ -257,7 +258,7 @@ class SherpaOnnxProvider(
                 if (txt.isNotEmpty()) out.add(Seg(txt, segStart * 1000L / SAMPLE_RATE, segEnd * 1000L / SAMPLE_RATE))
             }
             pending.setLength(0)
-            if (lastIncomplete) pending.append(stripPunct(parts.last()).trim())
+            pending.append(stripPunct(parts.last()).trim())  // 末句去标点留作动态,续累积
             segStartSamples = t0 + span * accChars / totalChars
             return out
         }
@@ -293,11 +294,6 @@ class SherpaOnnxProvider(
 
 /** 句末标点(中英):句号/问号/叹号,中英文码点都含。不含逗号(句内)。 */
 private const val TERMINALS = ".。!！?？"
-
-private fun endsTerminal(s: String): Boolean {
-    val t = s.trimEnd()
-    return t.isNotEmpty() && t.last() in TERMINALS
-}
 
 /** 按句末标点切句,保留标点;末尾无标点的残句作为最后一个元素。 */
 private fun splitSentences(s: String): List<String> {
