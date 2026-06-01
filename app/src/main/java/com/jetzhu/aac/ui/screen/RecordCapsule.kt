@@ -1,5 +1,8 @@
 package com.jetzhu.aac.ui.screen
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -25,13 +28,14 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -40,9 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
 import kotlinx.coroutines.delay
 import kotlin.math.roundToLong
@@ -51,11 +57,11 @@ import kotlin.math.roundToLong
  * 全局录音控制胶囊 —— 贴底部 tab 栏上方,录音/暂停时常驻(兼"录音中"指示器,各 tab 可见)。
  *
  * 三态:
- * - 录音中:一行 `🔴计时 · ☕暂停(入口单位) · ⏹停止`。
- * - 已暂停:A+C 展开 —— 预设 chip(绝对)+ 步进行(⏪−¼ ➖−1 [倒计时] ➕+1 ⏩+¼)+ 继续/停止(左右窄高)。
+ * - 录音中:一行 `🔴计时 · ☕暂停(入口单位,长按说时长) · ⏹停止`。
+ * - 已暂停:A+C 展开 —— 预设 chip(绝对)+ 步进行 + 继续/停止(左右窄高);倒计时右侧 🎤 语音设时长。
  * - 未录音/出错:不显示(由时间线的"开始录音"FAB 顶)。
  *
- * 暂停时长全部经 [onAdjust](正=延长/pause,负=缩短/reducePause)与绝对目标换算,Controller 无需新增 API。
+ * 暂停时长经 [onAdjust](正=延长,负=缩短)与绝对目标换算;[onVoice] 走语音设时长(复用 sherpa)。
  *
  * @param entryUnitMs 录音态点 ☕ 的暂停入口单位(= 设置里的 PauseDuration,默认 1min)
  * @param onStop 组件内已弹确认,回调触发时即用户已确认
@@ -68,10 +74,11 @@ fun RecordCapsule(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onAdjust: (deltaMs: Long) -> Unit,
+    onVoice: () -> Unit,
 ) {
     when (state) {
-        is RecordingState.Recording -> RecordingCapsule(state, entryUnitMs, onPauseEntry, onStop)
-        is RecordingState.Paused -> PausedCapsule(state, onResume, onStop, onAdjust)
+        is RecordingState.Recording -> RecordingCapsule(state, entryUnitMs, onPauseEntry, onVoice, onStop)
+        is RecordingState.Paused -> PausedCapsule(state, onResume, onStop, onAdjust, onVoice)
         else -> Unit
     }
 }
@@ -94,11 +101,36 @@ private fun CapsuleSurface(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** 语音设时长的反馈行(听着/听到/没听清);Idle 时不占位。 */
+@Composable
+private fun VoiceFeedback() {
+    val v by RecordingController.voice.collectAsState()
+    val msg = when (val s = v) {
+        is RecordingController.VoiceState.Listening -> "🎤 听着呢… 说\"十分钟 / half an hour\""
+        is RecordingController.VoiceState.Heard -> "✓ 听到「${s.text}」"
+        is RecordingController.VoiceState.Failed ->
+            if (s.heard.isBlank()) "没听清,再说一次,或用下方手动" else "没听清「${s.heard}」,再说一次或手动"
+        is RecordingController.VoiceState.Idle -> null
+    }
+    if (msg != null) {
+        Text(
+            msg,
+            style = MaterialTheme.typography.labelMedium,
+            fontStyle = if (v is RecordingController.VoiceState.Listening) FontStyle.Italic else FontStyle.Normal,
+            color = if (v is RecordingController.VoiceState.Failed) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecordingCapsule(
     state: RecordingState.Recording,
     entryUnitMs: Long,
     onPauseEntry: () -> Unit,
+    onVoice: () -> Unit,
     onStop: () -> Unit,
 ) {
     val elapsed by produceState(initialValue = 0L, state) {
@@ -111,12 +143,28 @@ private fun RecordingCapsule(
     val entryMin = (entryUnitMs / 60_000L).coerceAtLeast(1L)
 
     CapsuleSurface {
+        VoiceFeedback()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Mic, contentDescription = null, tint = Color.Red, modifier = Modifier.size(18.dp))
             Spacer(Modifier.size(6.dp))
             Text(formatElapsed(elapsed), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = onPauseEntry) { Text("☕ 暂停 ${entryMin}min") }
+            // ☕ 暂停:点 = 暂停入口单位;长按 = 语音说时长
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.combinedClickable(onClick = onPauseEntry, onLongClick = onVoice),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("☕ 暂停 ${entryMin}min")
+                    Spacer(Modifier.size(6.dp))
+                    Icon(Icons.Default.Mic, contentDescription = "长按语音设时长", modifier = Modifier.size(15.dp))
+                }
+            }
             Spacer(Modifier.size(8.dp))
             Button(
                 onClick = { confirmStop = true },
@@ -138,6 +186,7 @@ private fun PausedCapsule(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onAdjust: (Long) -> Unit,
+    onVoice: () -> Unit,
 ) {
     val remainMs by produceState(initialValue = 0L, state) {
         while (true) {
@@ -147,22 +196,27 @@ private fun PausedCapsule(
     }
     var confirmStop by remember { mutableStateOf(false) }
 
-    // 当前实际剩余(点击瞬间算,避免用半秒前的 tick)
     fun remainingNow(): Long = (state.resumeAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-    // 预设 = 绝对:把剩余设成 target
     fun setTo(targetMs: Long) = onAdjust(targetMs - remainingNow())
-    // 比例快调 = 当前剩余 ÷ 4,round 到分钟,最小 1 分钟
     fun quarterMs(): Long = (((remainingNow() / 60_000.0) / 4.0).roundToLong().coerceAtLeast(1L)) * 60_000L
 
     CapsuleSurface {
-        Text(
-            "⏸ 暂停中 · 还剩 ${formatElapsed(remainMs)}",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
+        VoiceFeedback()
+        // 倒计时 + 🎤 语音设时长
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "⏸ 暂停中 · 还剩 ${formatElapsed(remainMs)}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onVoice) {
+                Icon(Icons.Default.Mic, contentDescription = "语音设暂停时长")
+            }
+        }
         Spacer(Modifier.size(8.dp))
 
-        // 预设(绝对),8 个自动换行 4+4
+        // 预设(绝对),8 个自动换行
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -35,11 +35,15 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -134,6 +138,7 @@ class RecordingService : Service() {
                 val dur = intent.getLongExtra(EXTRA_PAUSE_DURATION_MS, 10 * 60_000L)
                 handleReducePause(dur)
             }
+            ACTION_VOICE_PAUSE -> handleVoicePause()
             else -> Logger.w(TAG, "未知 action: ${intent?.action}")
         }
         return START_NOT_STICKY
@@ -276,6 +281,105 @@ class RecordingService : Service() {
             refreshNotification()
             scheduleResume(newResumeAt)
         }
+    }
+
+    /**
+     * 语音设暂停时长:复用 sherpa 流式 + 自带 endpoint 听一句中/英口令 → [DurationParser] 解析 → 绝对设暂停。
+     * 录音态:先停录释放麦再听;暂停态:麦已空,直接听。Idle:忽略。
+     * 没听懂时:来自录音 → 退回设置里的入口单位暂停;来自暂停 → 保持原剩余。
+     */
+    private fun handleVoicePause() {
+        val current = RecordingController.state.value
+        if (current !is RecordingState.Recording && current !is RecordingState.Paused) {
+            Logger.d(TAG, "handleVoicePause: 非录音/暂停态,忽略")
+            return
+        }
+        serviceScope.launch {
+            val provider = getSherpaProvider()
+            if (provider == null) {
+                Logger.w(TAG, "voicePause: sherpa 未就位,语音不可用")
+                RecordingController.updateVoiceState(RecordingController.VoiceState.Failed(""))
+                delay(2500); RecordingController.updateVoiceState(RecordingController.VoiceState.Idle)
+                return@launch
+            }
+            val sessionStart = when (current) {
+                is RecordingState.Recording -> current.sessionStartMs
+                is RecordingState.Paused -> current.sessionStartMs
+                else -> sessionStartMs.takeIf { it > 0 } ?: System.currentTimeMillis()
+            }
+            // 录音态:先停录释放麦
+            if (current is RecordingState.Recording) {
+                audioEngine.stop()
+                collectJob?.cancelAndJoin(); collectJob = null
+                withContext(NonCancellable) {
+                    closeCurrentSlice(reason = "voice_pause")
+                    stopTranscription()
+                }
+            }
+            // 听这段期间先取消 pending 自动恢复
+            resumeJob?.cancel(); resumeJob = null
+
+            RecordingController.updateVoiceState(RecordingController.VoiceState.Listening)
+            val heard = captureVoiceCommand(provider)
+            val ms = DurationParser.parseMs(heard)
+            val now = System.currentTimeMillis()
+
+            if (ms != null) {
+                Logger.i(TAG, "voicePause 听到「$heard」→ ${ms}ms")
+                enterPaused(now + ms, sessionStart)
+                RecordingController.updateVoiceState(RecordingController.VoiceState.Heard(heard ?: "", ms))
+            } else {
+                Logger.i(TAG, "voicePause 没听懂(原话「${heard ?: ""}」)")
+                val fallback = if (current is RecordingState.Paused) {
+                    (current.resumeAtMs - now).coerceAtLeast(60_000L)  // 保持原剩余
+                } else {
+                    ApiKeyStore.getPauseDurationMs(applicationContext)   // 录音来的 → 入口单位兜底
+                }
+                enterPaused(now + fallback, sessionStart)
+                RecordingController.updateVoiceState(RecordingController.VoiceState.Failed(heard ?: ""))
+            }
+            delay(2500); RecordingController.updateVoiceState(RecordingController.VoiceState.Idle)
+        }
+    }
+
+    /**
+     * 开麦录一句,喂 sherpa 流式;命中 endpoint(用户说完静音)或 8s 超时即返回识别文本。
+     * 调用前必须确保麦空闲(录音已停)。
+     */
+    private suspend fun captureVoiceCommand(provider: SherpaOnnxProvider): String? {
+        val session = provider.newStreamSession() ?: return null
+        audioEngine.start(serviceScope)
+        var result: String?
+        try {
+            // 喂每帧给 sherpa 流;命中 endpoint(用户说完静音)即出第一段并停;8s 超时返回 null。
+            // first() 取首段后干净地结束 collect,不抛 CancellationException 污染外层协程。
+            result = withTimeoutOrNull(8_000L) {
+                audioEngine.frames
+                    .map { pcm -> session.feed(pcm) }
+                    .filter { it.isNotEmpty() }
+                    .map { segs -> segs.joinToString(" ") { it.text }.trim() }
+                    .first()
+            }
+        } finally {
+            audioEngine.stop()
+        }
+        if (result.isNullOrBlank()) result = session.finish()?.text?.trim()
+        return result?.takeIf { it.isNotBlank() }
+    }
+
+    /** 进入(或更新到)暂停态:绝对 resumeAt + 重排自动恢复。 */
+    private fun enterPaused(resumeAtMs: Long, sessionStart: Long) {
+        pausedResumeAtMs = resumeAtMs
+        this.sessionStartMs = sessionStart
+        RecordingController.updateState(
+            RecordingState.Paused(
+                sessionStartMs = sessionStart,
+                completedSlices = completedSlices.get(),
+                resumeAtMs = resumeAtMs,
+            )
+        )
+        refreshNotification()
+        scheduleResume(resumeAtMs)
     }
 
     private fun scheduleResume(resumeAtMs: Long) {
@@ -781,6 +885,7 @@ class RecordingService : Service() {
         const val ACTION_PAUSE = "com.jetzhu.aac.action.PAUSE_RECORDING"
         const val ACTION_RESUME = "com.jetzhu.aac.action.RESUME_RECORDING"
         const val ACTION_REDUCE_PAUSE = "com.jetzhu.aac.action.REDUCE_PAUSE"
+        const val ACTION_VOICE_PAUSE = "com.jetzhu.aac.action.VOICE_PAUSE"
         const val EXTRA_PAUSE_DURATION_MS = "com.jetzhu.aac.extra.PAUSE_DURATION_MS"
 
         /** reduce pause 时,若剩余 ≤ 此值就直接 resume(避免负值或卡在 1s) */

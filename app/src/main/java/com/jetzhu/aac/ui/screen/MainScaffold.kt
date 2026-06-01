@@ -152,6 +152,7 @@ fun MainScaffold() {
                         if (delta >= 0) RecordingController.pause(app, delta)
                         else RecordingController.reducePause(app, -delta)
                     },
+                    onVoice = { RecordingController.voicePause(app) },
                 )
                 NavigationBar {
                     Tab.entries.forEach { tab ->
