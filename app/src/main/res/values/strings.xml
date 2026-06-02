@@ -66,6 +66,8 @@
     <string name="set_cloud_llm_desc">用于「翻译后端=Claude」和「问答」。可同时配多家,按下方顺序逐档兜底:某档配额耗尽/出错自动切下一档。各 key 仅加密存本机。</string>
     <string name="set_gemini_key">Gemini API Key(Google AI Studio)</string>
     <string name="set_openrouter_key">OpenRouter API Key</string>
+    <string name="set_openrouter_model">OpenRouter 模型</string>
+    <string name="set_openrouter_model_hint">填模型 slug,如 google/gemini-2.5-flash、qwen/qwen-2.5-72b-instruct、anthropic/claude-sonnet-4.6、openai/gpt-4o(末尾加 :free 用免费变体)。仅作翻译/问答,不影响 STT。</string>
     <string name="set_fallback_order">兜底顺序(从上到下依次尝试)</string>
     <string name="set_use_provider">使用此档</string>
     <string name="llm_claude">Claude</string>

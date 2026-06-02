@@ -38,6 +38,7 @@ object ApiKeyStore {
     private const val KEY_TRANSLATION_BACKEND = "translation_backend"   // 翻译后端 ML Kit/Claude/Qwen
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"             // Google AI Studio key(AIza…)
     private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"     // OpenRouter key(sk-or-…)
+    private const val KEY_OPENROUTER_MODEL = "openrouter_model"         // OpenRouter 模型 slug(vendor/model)
     private const val KEY_LLM_CLAUDE_ENABLED = "llm_claude_enabled"     // 云端 LLM 兜底链:Claude 开关
     private const val KEY_LLM_GEMINI_ENABLED = "llm_gemini_enabled"     // 云端 LLM 兜底链:Gemini 开关
     private const val KEY_LLM_OPENROUTER_ENABLED = "llm_openrouter_enabled" // 云端 LLM 兜底链:OpenRouter 开关
@@ -308,6 +309,15 @@ object ApiKeyStore {
 
     fun setOpenRouterKey(context: Context, key: String) {
         getPrefs(context).edit().putString(KEY_OPENROUTER_API_KEY, key.trim()).apply()
+    }
+
+    /** OpenRouter 模型 slug(如 `google/gemini-2.5-flash`、`qwen/qwen-2.5-72b-instruct`)。 */
+    fun getOpenRouterModel(context: Context): String =
+        getPrefs(context).getString(KEY_OPENROUTER_MODEL, null)?.takeIf { it.isNotBlank() }
+            ?: OpenRouterProvider.DEFAULT_MODEL
+
+    fun setOpenRouterModel(context: Context, model: String) {
+        getPrefs(context).edit().putString(KEY_OPENROUTER_MODEL, model.trim()).apply()
     }
 
     /** 某档是否启用(默认全开;实际是否进链还要 [getLlmChain] 校验有无 key)。 */

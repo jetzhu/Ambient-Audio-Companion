@@ -60,6 +60,8 @@ object LlmRouter {
         ApiKeyStore.LlmProviderId.GEMINI ->
             ApiKeyStore.getGeminiKey(context)?.let { GeminiProvider(it) }
         ApiKeyStore.LlmProviderId.OPENROUTER ->
-            ApiKeyStore.getOpenRouterKey(context)?.let { OpenRouterProvider(it) }
+            ApiKeyStore.getOpenRouterKey(context)?.let {
+                OpenRouterProvider(it, ApiKeyStore.getOpenRouterModel(context))
+            }
     }
 }

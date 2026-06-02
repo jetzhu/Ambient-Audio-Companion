@@ -66,6 +66,8 @@
     <string name="set_cloud_llm_desc">Used by translation backend = Claude, and by Q&amp;A. Configure several; they are tried top-to-bottom — if one is rate-limited or errors, the next is used. Keys are stored encrypted on-device only.</string>
     <string name="set_gemini_key">Gemini API Key (Google AI Studio)</string>
     <string name="set_openrouter_key">OpenRouter API Key</string>
+    <string name="set_openrouter_model">OpenRouter model</string>
+    <string name="set_openrouter_model_hint">Model slug, e.g. google/gemini-2.5-flash, qwen/qwen-2.5-72b-instruct, anthropic/claude-sonnet-4.6, openai/gpt-4o (append :free for free variants). Used for translation/Q&amp;A only; does not affect STT.</string>
     <string name="set_fallback_order">Fallback order (tried top to bottom)</string>
     <string name="set_use_provider">Use this provider</string>
     <string name="llm_claude">Claude</string>

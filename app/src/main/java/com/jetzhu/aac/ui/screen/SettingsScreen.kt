@@ -84,6 +84,7 @@ fun SettingsScreen() {
     // 云端 LLM 兜底链:两把新 key + 各档开关 + 顺序
     var geminiKey by remember { mutableStateOf("") }
     var openrouterKey by remember { mutableStateOf("") }
+    var openrouterModel by remember { mutableStateOf(OpenRouterProvider.DEFAULT_MODEL) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var showOrKey by remember { mutableStateOf(false) }
     var claudeOn by remember { mutableStateOf(true) }
@@ -108,6 +109,7 @@ fun SettingsScreen() {
         model = ApiKeyStore.getModel(context)
         geminiKey = ApiKeyStore.getGeminiKey(context).orEmpty()
         openrouterKey = ApiKeyStore.getOpenRouterKey(context).orEmpty()
+        openrouterModel = ApiKeyStore.getOpenRouterModel(context)
         claudeOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.CLAUDE)
         geminiOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI)
         openrouterOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER)
@@ -146,6 +148,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setModel(context, model)
                     ApiKeyStore.setGeminiKey(context, geminiKey)
                     ApiKeyStore.setOpenRouterKey(context, openrouterKey)
+                    ApiKeyStore.setOpenRouterModel(context, openrouterModel)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.CLAUDE, claudeOn)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI, geminiOn)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER, openrouterOn)
@@ -366,11 +369,27 @@ fun SettingsScreen() {
                     }
                 },
             )
+            // OpenRouter 模型 slug(自由填;OpenRouter 有数百模型)
+            Text(stringResource(R.string.set_openrouter_model), style = MaterialTheme.typography.labelMedium)
+            OutlinedTextField(
+                value = openrouterModel,
+                onValueChange = { openrouterModel = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(OpenRouterProvider.DEFAULT_MODEL) },
+                singleLine = true,
+                supportingText = {
+                    Text(
+                        stringResource(R.string.set_openrouter_model_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                },
+            )
             OutlinedButton(
                 enabled = !testing,
                 onClick = {
                     if (openrouterKey.isBlank()) { testOk = false; testMessage = context.getString(R.string.set_need_key); return@OutlinedButton }
-                    testProviderConnectivity(scope, OpenRouterProvider(openrouterKey.trim()), context,
+                    val m = openrouterModel.trim().ifBlank { OpenRouterProvider.DEFAULT_MODEL }
+                    testProviderConnectivity(scope, OpenRouterProvider(openrouterKey.trim(), m), context,
                         onStart = { testing = true; testOk = null; testMessage = null },
                         onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
                 },
@@ -879,6 +898,7 @@ fun SettingsScreen() {
                 model = ClaudeProvider.DEFAULT_MODEL
                 geminiKey = ""
                 openrouterKey = ""
+                openrouterModel = OpenRouterProvider.DEFAULT_MODEL
                 claudeOn = true; geminiOn = true; openrouterOn = true
                 llmOrder = ApiKeyStore.LlmProviderId.entries.toList()
                 dashscopeKey = ""
