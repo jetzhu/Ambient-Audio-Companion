@@ -162,4 +162,5 @@
     别饿死交互;某档耗尽 → 翻译**降级端侧 ML Kit**(不死等);优先级队列(交互插队);TPM/RPD 随后;429 退避+jitter;UI 状态提示。
 - **进度**:**A ✅**(`f9c4394`:翻译批量化,装机实测多段合并一次调用 system=364/user=1534)。
   **B ✅**(`391d40f` core:RateLimiter 令牌桶+AIMD+tryAcquire 跳过,接 LlmRouter/CloudSttRouter;
-  `e70cb78` ui:设置每供应商 RPM 输入,留空=自动)。**C 待开工**(工作负载路由/耗尽降级端侧/优先级)。
+  `e70cb78` ui:设置每供应商 RPM 输入,留空=自动)。**C ✅**(`5c82a6d`:tryAcquire(bulk) 批量为交互
+  预留 30% 容量=轻量优先级;翻译/STT 标 bulk、问答交互享全额;耗尽降级 ML Kit)。**ADR-017 全部完成。**
