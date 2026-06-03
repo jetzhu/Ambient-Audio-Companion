@@ -35,6 +35,8 @@ object LlmRouter {
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
             val rlKey = rlKey(id)
+            // 用户手动 RPM(0=自动忽略)同步给限速器
+            com.jetzhu.aac.core.RateLimiter.configure(rlKey, ApiKeyStore.getRpm(context, rlKey).toDouble())
             // 限速:无令牌/冷却中 → 直接跳过该档(省一次必撞 429 的往返)
             if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) {
                 Logger.i(TAG, "限速跳过 ${id.name}")

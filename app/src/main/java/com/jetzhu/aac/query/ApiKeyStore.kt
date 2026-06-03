@@ -171,6 +171,17 @@ object ApiKeyStore {
         }
     }
 
+    /**
+     * 每供应商速率上限 RPM(B-ui)。key 用 RateLimiter 的桶名:claude/gemini/openrouter/dashscope。
+     * 0 = 自动(由 RateLimiter 用默认 + AIMD 据 429 学习)。
+     */
+    fun getRpm(context: Context, providerKey: String): Int =
+        getPrefs(context).getInt("rpm_$providerKey", 0)
+
+    fun setRpm(context: Context, providerKey: String, rpm: Int) {
+        getPrefs(context).edit().putInt("rpm_$providerKey", rpm.coerceAtLeast(0)).apply()
+    }
+
     /** 是否保留音频落盘(默认 true)。「仅文字」模式 = false:转写照常,音频不编码不落盘。 */
     fun getKeepAudio(context: Context): Boolean =
         getPrefs(context).getBoolean(KEY_KEEP_AUDIO, true)

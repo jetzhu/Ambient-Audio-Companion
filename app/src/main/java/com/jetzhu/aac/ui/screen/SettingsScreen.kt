@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -101,6 +103,12 @@ fun SettingsScreen() {
     var cloudDashscopeOn by remember { mutableStateOf(true) }
     var cloudSttOrder by remember { mutableStateOf(ApiKeyStore.CloudSttProviderId.entries.toList()) }
 
+    // B-ui 速率限制(RPM,空=自动)
+    var rpmClaude by remember { mutableStateOf("") }
+    var rpmGemini by remember { mutableStateOf("") }
+    var rpmOpenrouter by remember { mutableStateOf("") }
+    var rpmDashscope by remember { mutableStateOf("") }
+
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testOk by remember { mutableStateOf<Boolean?>(null) }
@@ -120,6 +128,10 @@ fun SettingsScreen() {
         cloudGeminiOn = ApiKeyStore.isCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI)
         cloudDashscopeOn = ApiKeyStore.isCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.DASHSCOPE)
         cloudSttOrder = ApiKeyStore.getCloudSttOrder(context)
+        rpmClaude = ApiKeyStore.getRpm(context, "claude").let { if (it > 0) it.toString() else "" }
+        rpmGemini = ApiKeyStore.getRpm(context, "gemini").let { if (it > 0) it.toString() else "" }
+        rpmOpenrouter = ApiKeyStore.getRpm(context, "openrouter").let { if (it > 0) it.toString() else "" }
+        rpmDashscope = ApiKeyStore.getRpm(context, "dashscope").let { if (it > 0) it.toString() else "" }
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         keepAudio = ApiKeyStore.getKeepAudio(context)
@@ -161,6 +173,10 @@ fun SettingsScreen() {
                     ApiKeyStore.setCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI, cloudGeminiOn)
                     ApiKeyStore.setCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.DASHSCOPE, cloudDashscopeOn)
                     ApiKeyStore.setCloudSttOrder(context, cloudSttOrder)
+                    ApiKeyStore.setRpm(context, "claude", rpmClaude.trim().toIntOrNull() ?: 0)
+                    ApiKeyStore.setRpm(context, "gemini", rpmGemini.trim().toIntOrNull() ?: 0)
+                    ApiKeyStore.setRpm(context, "openrouter", rpmOpenrouter.trim().toIntOrNull() ?: 0)
+                    ApiKeyStore.setRpm(context, "dashscope", rpmDashscope.trim().toIntOrNull() ?: 0)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setKeepAudio(context, keepAudio)
@@ -965,6 +981,19 @@ fun SettingsScreen() {
             }
         }
 
+        Spacer(Modifier.height(16.dp))
+        // --- 速率限制(RPM,留空=自动;B-ui)---
+        Text(stringResource(R.string.set_rpm), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_rpm_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        RpmField(R.string.llm_claude, "claude", rpmClaude) { rpmClaude = it }
+        RpmField(R.string.llm_gemini, "gemini", rpmGemini) { rpmGemini = it }
+        RpmField(R.string.llm_openrouter, "openrouter", rpmOpenrouter) { rpmOpenrouter = it }
+        RpmField(R.string.stt_dashscope, "dashscope", rpmDashscope) { rpmDashscope = it }
+
         Spacer(Modifier.height(24.dp))
         // --- 数据 ---
         Text(stringResource(R.string.set_data), style = MaterialTheme.typography.titleSmall)
@@ -1001,6 +1030,7 @@ fun SettingsScreen() {
                 dashscopeKey = ""
                 cloudGeminiOn = true; cloudDashscopeOn = true
                 cloudSttOrder = ApiKeyStore.CloudSttProviderId.entries.toList()
+                rpmClaude = ""; rpmGemini = ""; rpmOpenrouter = ""; rpmDashscope = ""
                 selectedProfile = ApiKeyStore.Profile.CUSTOM
                 testMessage = context.getString(R.string.set_cleared)
                 testOk = null
@@ -1011,6 +1041,25 @@ fun SettingsScreen() {
         }
     }
     }
+}
+
+/** RPM 输入框(留空=自动;supportingText 显示当前学到的速率)。 */
+@Composable
+private fun RpmField(labelRes: Int, rlKey: String, value: String, onValue: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValue(it.filter { c -> c.isDigit() }.take(5)) },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(labelRes)) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        supportingText = {
+            Text(
+                stringResource(R.string.set_rpm_hint, com.jetzhu.aac.core.RateLimiter.currentRpm(rlKey).toInt()),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        },
+    )
 }
 
 /**

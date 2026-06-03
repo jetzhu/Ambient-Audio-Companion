@@ -64,6 +64,9 @@
     <string name="set_clear">Clear API credentials</string>
 
     <!-- Settings: cloud LLM fallback chain (translation / Q&A) -->
+    <string name="set_rpm">Rate limit (RPM)</string>
+    <string name="set_rpm_desc">Requests-per-minute cap per provider. Blank = auto (default + learns from 429 backoff). For very low quotas (e.g. Claude 5) set it to avoid startup rejections. 15% headroom is applied automatically.</string>
+    <string name="set_rpm_hint">blank=auto ≈%1$d/min</string>
     <string name="set_cloud_llm">Cloud LLM (translation / Q&amp;A)</string>
     <string name="set_cloud_llm_desc">Used by translation backend = Claude, and by Q&amp;A. Configure several; they are tried top-to-bottom — if one is rate-limited or errors, the next is used. Keys are stored encrypted on-device only.</string>
     <string name="set_gemini_key">Gemini API Key (Google AI Studio)</string>

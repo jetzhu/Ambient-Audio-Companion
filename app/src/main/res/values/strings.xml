@@ -64,6 +64,9 @@
     <string name="set_clear">清除 API 凭据</string>
 
     <!-- 设置:云端 LLM 兜底链(翻译 / 问答) -->
+    <string name="set_rpm">速率限制(RPM)</string>
+    <string name="set_rpm_desc">每供应商每分钟请求上限。留空 = 自动(默认值 + 按 429 退避学习)。额度极低的(如 Claude 5)填上可避免启动期被拒。已自动留 15% 余量。</string>
+    <string name="set_rpm_hint">留空=自动 ≈%1$d/min</string>
     <string name="set_cloud_llm">云端 LLM(翻译 / 问答)</string>
     <string name="set_cloud_llm_desc">用于「翻译后端=Claude」和「问答」。可同时配多家,按下方顺序逐档兜底:某档配额耗尽/出错自动切下一档。各 key 仅加密存本机。</string>
     <string name="set_gemini_key">Gemini API Key(Google AI Studio)</string>
