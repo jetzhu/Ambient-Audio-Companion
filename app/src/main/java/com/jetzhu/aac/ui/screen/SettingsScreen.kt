@@ -192,6 +192,349 @@ fun SettingsScreen() {
         ) {
             Spacer(Modifier.height(4.dp))
 
+        // ============================ 区 B:工作流 ============================
+        Text(
+            stringResource(R.string.set_zone_workflow),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            stringResource(R.string.set_zone_workflow_desc),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // --- 采集:录音切片时长 ---
+        Text(stringResource(R.string.set_slice), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_slice_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.SliceDuration.entries) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = sliceChoice == opt,
+                    onClick = { sliceChoice = opt },
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(opt.hintRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        // --- 采集:录音行为 ---
+        Text(stringResource(R.string.set_rec_behavior), style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.set_autostart), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.set_autostart_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = autoStart, onCheckedChange = { autoStart = it })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // --- 采集:暂停单位 ---
+        Text(stringResource(R.string.set_pause_unit), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_pause_unit_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.PauseDuration.entries) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = pauseChoice == opt,
+                    onClick = { pauseChoice = opt },
+                )
+                Text(
+                    stringResource(R.string.pause_minutes, (opt.ms / 60_000L).toInt()),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // --- 实时转写引擎 ---
+        Text(stringResource(R.string.set_engine), style = MaterialTheme.typography.titleSmall)
+
+        // 实时转写用云端(最高质量,R1+R2+R3):关本地实时,屏亮近实时云端、熄屏>1min延后
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.set_realtime_cloud), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.set_realtime_cloud_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = realtimeCloud, onCheckedChange = { realtimeCloud = it })
+        }
+
+        val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(stringResource(R.string.set_engine_sherpa), style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    stringResource(R.string.set_engine_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
+
+                // --- 模型下载状态 ---
+                val dlStatus by com.jetzhu.aac.stt.ModelDownloader.sherpa.collectAsState()
+                Spacer(Modifier.height(8.dp))
+                val statusText = when (val s = dlStatus) {
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.mdl_ready)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Pending -> stringResource(R.string.mdl_pending)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi -> stringResource(R.string.mdl_waitwifi)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.mdl_downloading, s.pct, s.source)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> stringResource(R.string.mdl_extracting)
+                    is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.mdl_failed, s.msg)
+                }
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                val showDownloadBtn = dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Pending ||
+                    dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi ||
+                    dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Failed
+                if (showDownloadBtn) {
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(context, userInitiated = true)
+                        }
+                    }) { Text(stringResource(R.string.set_dl_model)) }
+                }
+
+                // --- Google SODA bootstrap/fallback ---
+                Spacer(Modifier.height(8.dp))
+                val googleAvail = remember { com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(context) }
+                Text(
+                    if (googleAvail) stringResource(R.string.google_avail) else stringResource(R.string.google_unavail),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (googleAvail) {
+                    OutlinedButton(onClick = {
+                        com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(context, "zh-CN")
+                    }) { Text(stringResource(R.string.google_zh_pack)) }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // --- 转写语言(zh/en/auto):云端 STT / Google SODA 主语言提示;sherpa 双语可忽略 ---
+        Text(stringResource(R.string.set_stt_lang), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_stt_lang_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.TranscriptionLanguage.entries) {
+            val lbl = when (opt) {
+                ApiKeyStore.TranscriptionLanguage.CHINESE -> R.string.stt_lang_zh
+                ApiKeyStore.TranscriptionLanguage.ENGLISH -> R.string.stt_lang_en
+                ApiKeyStore.TranscriptionLanguage.AUTO -> R.string.stt_lang_auto
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = transLang == opt, onClick = { transLang = opt })
+                Text(stringResource(lbl), modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // --- 高质量重转:句子级断句(标点模型) ---
+        Text(stringResource(R.string.set_punct), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_punct_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val punctDl by com.jetzhu.aac.stt.ModelDownloader.punct.collectAsState()
+        val punctMsg = when (val s = punctDl) {
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.punct_ready)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.punct_downloading, s.pct, s.source)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> stringResource(R.string.punct_extracting)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.punct_failed, s.msg)
+            else -> stringResource(R.string.punct_pending)
+        }
+        Text(
+            punctMsg,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (punctDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
+                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        )
+        if (punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Ready &&
+            punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading &&
+            punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting) {
+            OutlinedButton(onClick = {
+                scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensurePunct(context) }
+            }) { Text(stringResource(R.string.set_dl_punct)) }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // --- 高质量重转:离线重转模型 ---
+        Text(stringResource(R.string.set_offline), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_offline_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.OfflineSttModel.entries) {
+            val needsQwenMissing = opt == ApiKeyStore.OfflineSttModel.QWEN_06B && !qwenModelExists
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = offlineSttChoice == opt,
+                    onClick = { if (!needsQwenMissing) offlineSttChoice = opt },
+                    enabled = !needsQwenMissing,
+                )
+                Text(
+                    if (needsQwenMissing) "${stringResource(opt.labelRes)} ${stringResource(R.string.set_not_downloaded)}"
+                    else stringResource(opt.labelRes),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+        }
+        // --- Qwen 模型下载(opt-in,1.35GB)---
+        val qwenDl by com.jetzhu.aac.stt.ModelDownloader.qwen.collectAsState()
+        val qwenText = when (val s = qwenDl) {
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.qwen_ready)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.qwen_downloading, s.pct, s.source)
+            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.qwen_failed, s.msg)
+            else -> stringResource(R.string.qwen_pending)
+        }
+        Text(qwenText, style = MaterialTheme.typography.bodySmall,
+            color = if (qwenDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
+                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        if (qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Ready &&
+            qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading) {
+            OutlinedButton(onClick = {
+                scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureQwen(context) }
+            }) { Text(stringResource(R.string.set_dl_qwen)) }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // --- 翻译 ---
+        Text(stringResource(R.string.set_trans), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_trans_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val transEnabled by TranslationManager.enabled.collectAsState()
+        val transModel by TranslationManager.model.collectAsState()
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.set_trans_enable), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.set_trans_enable_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it) })
+        }
+        if (transEnabled) {
+            // 目标语言已并入时间线顶栏的「显示」模式选择(原文/译·中/译·英/双语·中/双语·英)
+            val transBackend by TranslationManager.backend.collectAsState()
+            Text(stringResource(R.string.set_trans_backend), style = MaterialTheme.typography.labelMedium)
+            for (b in ApiKeyStore.TransBackend.entries) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = transBackend == b,
+                        onClick = { TranslationManager.setBackend(context, b) },
+                    )
+                    Text(stringResource(b.labelRes), modifier = Modifier.padding(start = 4.dp))
+                }
+            }
+            if (transBackend == ApiKeyStore.TransBackend.CLAUDE) {
+                Text(
+                    stringResource(R.string.set_trans_claude_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                // ML Kit(及暂回退到它的 Qwen)需要端侧语言模型
+                val mStatus = transModel
+                val msg = when (mStatus) {
+                    TranslationManager.ModelStatus.READY -> stringResource(R.string.trans_mdl_ready)
+                    TranslationManager.ModelStatus.DOWNLOADING -> stringResource(R.string.trans_mdl_downloading)
+                    TranslationManager.ModelStatus.FAILED -> stringResource(R.string.trans_mdl_failed)
+                    TranslationManager.ModelStatus.UNKNOWN -> stringResource(R.string.trans_mdl_unknown)
+                }
+                Text(
+                    msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (mStatus == TranslationManager.ModelStatus.FAILED)
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+                OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
+                    Text(stringResource(R.string.set_trans_dl))
+                }
+            }
+        }
+
+        // ============================ 区 C:系统与凭据 ============================
+        Spacer(Modifier.height(24.dp))
+        Text(
+            stringResource(R.string.set_zone_system),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            stringResource(R.string.set_zone_system_desc),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         // --- 界面语言 ---
         Text(stringResource(R.string.set_ui_lang), style = MaterialTheme.typography.titleSmall)
         Text(
@@ -229,7 +572,7 @@ fun SettingsScreen() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        // --- API key ---
+        // --- API key(Anthropic / Claude)---
         Text(stringResource(R.string.set_api_key), style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(
             value = apiKey,
@@ -248,7 +591,7 @@ fun SettingsScreen() {
             }
         )
 
-        // --- 模型 ---
+        // --- Claude 模型 ---
         Text(stringResource(R.string.set_model), style = MaterialTheme.typography.titleSmall)
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
@@ -448,233 +791,6 @@ fun SettingsScreen() {
 
         Spacer(Modifier.height(16.dp))
 
-        // --- 录音切片时长 ---
-        Text(stringResource(R.string.set_slice), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_slice_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        for (opt in ApiKeyStore.SliceDuration.entries) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = sliceChoice == opt,
-                    onClick = { sliceChoice = opt },
-                )
-                Column(Modifier.padding(start = 4.dp)) {
-                    Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        stringResource(opt.hintRes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        // --- 录音行为 ---
-        Text(stringResource(R.string.set_rec_behavior), style = MaterialTheme.typography.titleSmall)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.set_autostart), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    stringResource(R.string.set_autostart_desc),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = autoStart, onCheckedChange = { autoStart = it })
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(stringResource(R.string.set_engine), style = MaterialTheme.typography.titleSmall)
-
-        // 实时转写用云端(最高质量,R1+R2+R3):关本地实时,屏亮近实时云端、熄屏>1min延后
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.set_realtime_cloud), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    stringResource(R.string.set_realtime_cloud_desc),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = realtimeCloud, onCheckedChange = { realtimeCloud = it })
-        }
-
-        val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            ),
-        ) {
-            Column(Modifier.padding(12.dp)) {
-                Text(stringResource(R.string.set_engine_sherpa), style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.set_engine_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
-
-                // --- 模型下载状态 ---
-                val dlStatus by com.jetzhu.aac.stt.ModelDownloader.sherpa.collectAsState()
-                Spacer(Modifier.height(8.dp))
-                val statusText = when (val s = dlStatus) {
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.mdl_ready)
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Pending -> stringResource(R.string.mdl_pending)
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi -> stringResource(R.string.mdl_waitwifi)
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.mdl_downloading, s.pct, s.source)
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> stringResource(R.string.mdl_extracting)
-                    is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.mdl_failed, s.msg)
-                }
-                Text(
-                    statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
-                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-                val showDownloadBtn = dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Pending ||
-                    dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.WaitingWifi ||
-                    dlStatus is com.jetzhu.aac.stt.ModelDownloader.Status.Failed
-                if (showDownloadBtn) {
-                    Spacer(Modifier.height(4.dp))
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(context, userInitiated = true)
-                        }
-                    }) { Text(stringResource(R.string.set_dl_model)) }
-                }
-
-                // --- Google SODA bootstrap/fallback ---
-                Spacer(Modifier.height(8.dp))
-                val googleAvail = remember { com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(context) }
-                Text(
-                    if (googleAvail) stringResource(R.string.google_avail) else stringResource(R.string.google_unavail),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (googleAvail) {
-                    OutlinedButton(onClick = {
-                        com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(context, "zh-CN")
-                    }) { Text(stringResource(R.string.google_zh_pack)) }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        // 转写语言(zh/en/auto):云端 STT / Google SODA 主语言提示;sherpa 双语可忽略
-        Text(stringResource(R.string.set_stt_lang), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_stt_lang_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        for (opt in ApiKeyStore.TranscriptionLanguage.entries) {
-            val lbl = when (opt) {
-                ApiKeyStore.TranscriptionLanguage.CHINESE -> R.string.stt_lang_zh
-                ApiKeyStore.TranscriptionLanguage.ENGLISH -> R.string.stt_lang_en
-                ApiKeyStore.TranscriptionLanguage.AUTO -> R.string.stt_lang_auto
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = transLang == opt, onClick = { transLang = opt })
-                Text(stringResource(lbl), modifier = Modifier.padding(start = 4.dp))
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(stringResource(R.string.set_punct), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_punct_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val punctDl by com.jetzhu.aac.stt.ModelDownloader.punct.collectAsState()
-        val punctMsg = when (val s = punctDl) {
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.punct_ready)
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.punct_downloading, s.pct, s.source)
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting -> stringResource(R.string.punct_extracting)
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.punct_failed, s.msg)
-            else -> stringResource(R.string.punct_pending)
-        }
-        Text(
-            punctMsg,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (punctDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
-                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-        )
-        if (punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Ready &&
-            punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading &&
-            punctDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting) {
-            OutlinedButton(onClick = {
-                scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensurePunct(context) }
-            }) { Text(stringResource(R.string.set_dl_punct)) }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(stringResource(R.string.set_offline), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_offline_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        for (opt in ApiKeyStore.OfflineSttModel.entries) {
-            val needsQwenMissing = opt == ApiKeyStore.OfflineSttModel.QWEN_06B && !qwenModelExists
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = offlineSttChoice == opt,
-                    onClick = { if (!needsQwenMissing) offlineSttChoice = opt },
-                    enabled = !needsQwenMissing,
-                )
-                Text(
-                    if (needsQwenMissing) "${stringResource(opt.labelRes)} ${stringResource(R.string.set_not_downloaded)}"
-                    else stringResource(opt.labelRes),
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-        }
-        // --- Qwen 模型下载(opt-in,1.35GB)---
-        val qwenDl by com.jetzhu.aac.stt.ModelDownloader.qwen.collectAsState()
-        val qwenText = when (val s = qwenDl) {
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Ready -> stringResource(R.string.qwen_ready)
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading -> stringResource(R.string.qwen_downloading, s.pct, s.source)
-            is com.jetzhu.aac.stt.ModelDownloader.Status.Failed -> stringResource(R.string.qwen_failed, s.msg)
-            else -> stringResource(R.string.qwen_pending)
-        }
-        Text(qwenText, style = MaterialTheme.typography.bodySmall,
-            color = if (qwenDl is com.jetzhu.aac.stt.ModelDownloader.Status.Failed)
-                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-        if (qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Ready &&
-            qwenDl !is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading) {
-            OutlinedButton(onClick = {
-                scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureQwen(context) }
-            }) { Text(stringResource(R.string.set_dl_qwen)) }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
         // --- 云端 STT(高质量重转兜底链):DashScope key + 开关 + 顺序 ---
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.set_cloud_stt), style = MaterialTheme.typography.titleSmall)
@@ -780,96 +896,8 @@ fun SettingsScreen() {
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        Text(stringResource(R.string.set_trans), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_trans_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val transEnabled by TranslationManager.enabled.collectAsState()
-        val transModel by TranslationManager.model.collectAsState()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.set_trans_enable), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    stringResource(R.string.set_trans_enable_desc),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it) })
-        }
-        if (transEnabled) {
-            // 目标语言已并入时间线顶栏的「显示」模式选择(原文/译·中/译·英/双语·中/双语·英)
-            val transBackend by TranslationManager.backend.collectAsState()
-            Text(stringResource(R.string.set_trans_backend), style = MaterialTheme.typography.labelMedium)
-            for (b in ApiKeyStore.TransBackend.entries) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = transBackend == b,
-                        onClick = { TranslationManager.setBackend(context, b) },
-                    )
-                    Text(stringResource(b.labelRes), modifier = Modifier.padding(start = 4.dp))
-                }
-            }
-            if (transBackend == ApiKeyStore.TransBackend.CLAUDE) {
-                Text(
-                    stringResource(R.string.set_trans_claude_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                // ML Kit(及暂回退到它的 Qwen)需要端侧语言模型
-                val mStatus = transModel
-                val msg = when (mStatus) {
-                    TranslationManager.ModelStatus.READY -> stringResource(R.string.trans_mdl_ready)
-                    TranslationManager.ModelStatus.DOWNLOADING -> stringResource(R.string.trans_mdl_downloading)
-                    TranslationManager.ModelStatus.FAILED -> stringResource(R.string.trans_mdl_failed)
-                    TranslationManager.ModelStatus.UNKNOWN -> stringResource(R.string.trans_mdl_unknown)
-                }
-                Text(
-                    msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (mStatus == TranslationManager.ModelStatus.FAILED)
-                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                )
-                OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
-                    Text(stringResource(R.string.set_trans_dl))
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(stringResource(R.string.set_pause_unit), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_pause_unit_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        for (opt in ApiKeyStore.PauseDuration.entries) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = pauseChoice == opt,
-                    onClick = { pauseChoice = opt },
-                )
-                Text(
-                    stringResource(R.string.pause_minutes, (opt.ms / 60_000L).toInt()),
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-            }
-        }
-
         Spacer(Modifier.height(24.dp))
+        // --- 数据 ---
         Text(stringResource(R.string.set_data), style = MaterialTheme.typography.titleSmall)
 
         OutlinedButton(

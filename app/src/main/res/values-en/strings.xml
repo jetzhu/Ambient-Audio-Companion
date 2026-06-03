@@ -164,6 +164,10 @@
     <string name="offline_cloud">Cloud (Gemini / Qwen3-ASR, best quality · no battery cost)</string>
 
     <!-- Settings: cloud STT (high-quality re-pass fallback chain) -->
+    <string name="set_zone_workflow">Workflow</string>
+    <string name="set_zone_workflow_desc">Capture → realtime STT → transcription language → high-quality re-pass → translation. Most users can leave these.</string>
+    <string name="set_zone_system">System &amp; credentials</string>
+    <string name="set_zone_system_desc">UI language, API keys, data. Set once, rarely touched.</string>
     <string name="set_stt_lang">Transcription language</string>
     <string name="set_stt_lang_desc">Primary-language hint for cloud transcription / Google SODA. On-device sherpa is bilingual auto — you can ignore this.</string>
     <string name="stt_lang_zh">Chinese first</string>

@@ -164,6 +164,10 @@
     <string name="offline_cloud">云端(Gemini / Qwen3-ASR,高质量·不耗本机)</string>
 
     <!-- 设置:云端 STT(高质量重转兜底链) -->
+    <string name="set_zone_workflow">工作流</string>
+    <string name="set_zone_workflow_desc">采集 → 实时转写 → 转写语言 → 高质量重转 → 翻译。普通用户可不动这里。</string>
+    <string name="set_zone_system">系统与凭据</string>
+    <string name="set_zone_system_desc">界面语言、API Keys、数据。配一次基本不用再动。</string>
     <string name="set_stt_lang">转写语言</string>
     <string name="set_stt_lang_desc">云端转写 / Google SODA 的主语言提示。sherpa 端侧双语自动识别,可忽略此项。</string>
     <string name="stt_lang_zh">中文优先</string>
