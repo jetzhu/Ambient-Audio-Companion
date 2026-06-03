@@ -119,3 +119,25 @@
   - R2 ✅ `GeminiAudioProvider.transcribeAndTranslate` 单次出 `{原文,译文}`,经 `TranslationManager.seedTranslation` 注入显示缓存。
   - R3 ✅ `ScreenStateMonitor` + SCREEN_ON/OFF 广播:熄屏>1min 发 needsQwen 空占位,屏亮补跑 `QwenReprocessor.runOnce(forceCloud)`。
 - **待办**:OpenRouter 选模型 UI(让其指 Qwen 等 slug);云端批量重转自动触发(#57);实时云端逐 utterance 调用的延迟/批量优化。
+
+## ADR-016:设置页三区 IA + 用途预设(Profile)体系 + 设置清理
+- **日期**:2026-06-03
+- **背景**:设置页已膨胀成 ~16 段平铺流水账,凭据与工作流混杂;缺转写语言选项;有僵尸设置;
+  且 ADR-013 的 5 类预设一直只在文档里,没有"一键套用"的 UI 落地。
+- **决策**:
+  - **三区 IA**:
+    - **A 用途预设(Profile)**:头部单选 纯本地隐私/极速/最高质量/省钱/仅文字/自定义,一键套餐。
+    - **B 工作流(Advanced)**:按管线阶段分组 —— 1采集 / 2实时转写(引擎) / 3转写语言 / 4高质量重转 / 5翻译 / 6分析·RAG(占位) / 7问答。Profile 设它,用户可手动覆盖。
+    - **C 系统与凭据**:界面语言 · API Keys(Claude/Gemini/OpenRouter+model/DashScope + 测试 + 两条兜底链)· 数据(导出/清除)。与工作流解耦。
+  - **Profile 数据模型**:`enum Profile{PRIVACY,FAST,QUALITY,CHEAP,TEXT_ONLY,CUSTOM}` + `selected_profile`;
+    `applyProfile(p)` 把预设行写进**现有细粒度 pref**(单一真相不变,Profile 只是上层便利层);
+    用户手动改 B 区任一工作流项 → `selected_profile=CUSTOM`(避免静默吞掉用户选择)。
+  - **预设落地**:照 ADR-013/tiered §4 的表;💻 近端 PC 未就的格子暂退化到端侧(Qwen)/云,UI 诚实标注,PC companion 落地后升级。
+  - **清理**:删僵尸 `VAD 灵敏度`(getVadSilenceMs 无 live 消费者,本是喂已退役 Whisper Scheduler);
+    新增**转写语言 zh/en/auto**(接 Google SODA locale + 云端 STT 语言提示;sherpa 双语自动忽略);
+    `TranscriptionLanguage` 去 whisperHint 语义;`getPrimarySttModel` 收编进"实时引擎"单一选择器;
+    更新 `set_intro` 多家凭据文案;新增**仅文字(丢音频)**采集开关。
+  - **一次调用合并规则**:当 `高质量STT` 与 `翻译引擎` 同指一个**多模态 LLM**(目前仅 Gemini)→ 自动合并为一次调用(`transcribeAndTranslate`)并提示;否则分两步。
+- **分阶段**:① IA 重排 + 凭据分区 + 删僵尸 + 补转写语言(低风险,先做)→ ② Profile 体系 →
+  ③ CloudLiveTranscriber v2(标点句界切块,见 §9 细化)→ ④ 仅文字 + 合并规则收尾。
+- **取代**:`set_vad` 设置删除;§4 预设表自此有 UI 载体(Profile)。
