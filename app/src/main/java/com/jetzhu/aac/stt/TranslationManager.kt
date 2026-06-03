@@ -11,10 +11,18 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.LlmRouter
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -31,6 +39,14 @@ import kotlin.coroutines.resumeWithException
  */
 object TranslationManager {
     private const val TAG = "TranslationManager"
+
+    // 阶段A 批量翻译:合并窗 + 单次最多段数(防 TPM 过大)
+    private const val BATCH_WINDOW_MS = 400L
+    private const val MAX_BATCH = 20
+    private val batchScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val batchMutex = Mutex()
+    private data class TReq(val text: String, val deferred: CompletableDeferred<String?>)
+    private val pending = HashMap<String, MutableList<TReq>>()  // target -> 本窗排队请求
 
     enum class ModelStatus { UNKNOWN, DOWNLOADING, READY, FAILED }
 
@@ -141,7 +157,8 @@ object TranslationManager {
         val key = "${backend.name}:$target:$text"
         cache[key]?.let { return it }
         val out = when (backend) {
-            ApiKeyStore.TransBackend.CLAUDE -> cloudTranslate(text, target) ?: mlkitTranslate(text, target)
+            // 云端 LLM:批量化(合并窗内多段一次调用);失败/无 provider → 回退 ML Kit
+            ApiKeyStore.TransBackend.CLAUDE -> cloudTranslateBatched(text, target) ?: mlkitTranslate(text, target)
             // MLKIT 直接走;QWEN_LOCAL 端侧 LLM 未实现 → 暂回退 ML Kit
             else -> mlkitTranslate(text, target)
         }
@@ -163,13 +180,65 @@ object TranslationManager {
     }
 
     /**
-     * 云端 LLM 翻译(质量最佳;走 [LlmRouter] 的兜底链 Claude→Gemini→OpenRouter,顺序/开关由设置定)。
-     * 一档都没配(无任何 key / 全禁用)返回 null → 调用方回退 ML Kit。
+     * 云端 LLM 翻译(批量化,阶段A)。同一目标语言在 [BATCH_WINDOW_MS] 合并窗内的多段攒成**一次**
+     * LLM 调用(N 段→1 次,RPM 大降),走 [LlmRouter] 兜底链。无 provider → null(调用方回退 ML Kit)。
      */
-    private suspend fun cloudTranslate(text: String, target: String): String? {
+    private suspend fun cloudTranslateBatched(text: String, target: String): String? {
         val ctx = appContext ?: return null
         if (!LlmRouter.hasAnyProvider(ctx)) return null
+        val d = CompletableDeferred<String?>()
+        val first: Boolean
+        batchMutex.withLock {
+            val list = pending.getOrPut(target) { mutableListOf() }
+            list.add(TReq(text, d))
+            first = list.size == 1  // 本窗首个请求负责调度刷新
+        }
+        if (first) batchScope.launch { flushAfterWindow(target) }
+        return d.await()
+    }
+
+    /** 等合并窗后取出该 target 的整批,分块(≤MAX_BATCH)各发一次调用。 */
+    private suspend fun flushAfterWindow(target: String) {
+        delay(BATCH_WINDOW_MS)
+        val batch: List<TReq>
+        batchMutex.withLock { batch = pending.remove(target) ?: return }
+        for (chunk in batch.chunked(MAX_BATCH)) {
+            try {
+                translateChunk(target, chunk)
+            } catch (e: Throwable) {
+                Logger.w(TAG, "批量翻译块异常", e)
+                chunk.forEach { if (!it.deferred.isCompleted) it.deferred.complete(null) }
+            }
+        }
+    }
+
+    private suspend fun translateChunk(target: String, chunk: List<TReq>) {
+        val ctx = appContext
+        if (ctx == null) { chunk.forEach { it.deferred.complete(null) }; return }
         val tgtName = if (target == "zh") "Simplified Chinese" else "English"
+        if (chunk.size == 1) {
+            chunk[0].deferred.complete(cloudTranslateOne(ctx, chunk[0].text, tgtName))
+            return
+        }
+        val sys = "You are a professional translator. Translate EACH numbered line below to $tgtName. " +
+            "Input may be noisy speech-to-text — infer intended meaning, produce natural fluent output. " +
+            "Return EXACTLY ${chunk.size} lines in the same order, each formatted as `<number><TAB><translation>`, " +
+            "each translation on a single line (replace internal newlines with spaces), no extra text."
+        val user = chunk.mapIndexed { i, r -> "${i + 1}\t${r.text.replace("\n", " ")}" }.joinToString("\n")
+        when (val r = LlmRouter.ask(ctx, sys, user)) {
+            is AacResult.Success -> {
+                val res = parseNumbered(r.value, chunk.size)
+                chunk.forEachIndexed { i, req -> req.deferred.complete(res[i]?.ifBlank { null }) }
+            }
+            is AacResult.Failure -> {
+                Logger.w(TAG, "批量云端翻译失败: ${r.error.message}")
+                chunk.forEach { it.deferred.complete(null) }
+            }
+        }
+    }
+
+    /** 单段云端翻译(批内仅一段时直走,省解析)。 */
+    private suspend fun cloudTranslateOne(ctx: Context, text: String, tgtName: String): String? {
         val sys = "You are a professional translator. Translate the user's text to $tgtName. " +
             "The input may be noisy speech-to-text; infer the intended meaning and produce a natural, fluent translation. " +
             "Output ONLY the translation — no quotes, no notes, no original text."
@@ -177,6 +246,29 @@ object TranslationManager {
             is AacResult.Success -> r.value.trim().ifBlank { null }
             is AacResult.Failure -> { Logger.w(TAG, "云端翻译失败: ${r.error.message}"); null }
         }
+    }
+
+    /**
+     * 解析批量输出为 n 个译文(按位)。优先认行首编号(`N<tab/./)/:>`),映射到对应序号;
+     * 无编号则按出现顺序兜底。返回长度 n、可空(缺失→null,调用方回退 ML Kit)。
+     */
+    private fun parseNumbered(s: String, n: Int): List<String?> {
+        val byNum = HashMap<Int, String>()
+        val ordered = ArrayList<String>()
+        val re = Regex("^(\\d+)\\s*[\\t.):、]\\s*(.*)$")
+        for (raw in s.trim().lines()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            val m = re.find(line)
+            if (m != null) {
+                val txt = m.groupValues[2].trim()
+                byNum[m.groupValues[1].toInt()] = txt
+                ordered.add(txt)
+            } else {
+                ordered.add(line)
+            }
+        }
+        return (1..n).map { i -> byNum[i] ?: ordered.getOrNull(i - 1) }
     }
 
     // ---- Task.await() 手动包装,免引 kotlinx-coroutines-play-services ----
