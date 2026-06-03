@@ -34,24 +34,40 @@ object LlmRouter {
         }
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
+            val rlKey = rlKey(id)
+            // 限速:无令牌/冷却中 → 直接跳过该档(省一次必撞 429 的往返)
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) {
+                Logger.i(TAG, "限速跳过 ${id.name}")
+                continue
+            }
             val provider = build(context, id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.ask(systemPrompt, userMessage)) {
                 is AacResult.Success -> {
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
                     if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")
                     return r
                 }
                 is AacResult.Failure -> {
+                    val is429 = r.error.message?.contains("429") == true
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = false, is429 = is429)
                     Logger.w(TAG, "${id.name} 失败,尝试下一档: ${r.error.message}")
                     lastFailure = r
                 }
             }
         }
-        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 LLM 全链路失败"))
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 LLM 全链路限速/失败"))
     }
 
     /** 是否至少有一档可用(有 key + 启用)。供 UI 判断是否提示用户配置。 */
     fun hasAnyProvider(context: Context): Boolean = ApiKeyStore.getLlmChain(context).isNotEmpty()
+
+    /** 供应商 → RateLimiter key(Gemini 文本与音频共用 google 项目额度,同桶 "gemini")。 */
+    private fun rlKey(id: ApiKeyStore.LlmProviderId): String = when (id) {
+        ApiKeyStore.LlmProviderId.CLAUDE -> "claude"
+        ApiKeyStore.LlmProviderId.GEMINI -> "gemini"
+        ApiKeyStore.LlmProviderId.OPENROUTER -> "openrouter"
+    }
 
     /** 用对应的 key 构造 provider;无 key 返回 null(由调用方跳过)。 */
     private fun build(context: Context, id: ApiKeyStore.LlmProviderId): LLMProvider? = when (id) {

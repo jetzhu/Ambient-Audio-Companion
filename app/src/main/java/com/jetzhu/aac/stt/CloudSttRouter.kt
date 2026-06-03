@@ -27,20 +27,24 @@ object CloudSttRouter {
         }
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
+            val rlKey = rlKey(id)
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) { Logger.i(TAG, "限速跳过 ${id.name}"); continue }
             val provider = build(context, id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.transcribe(wav, languageHint)) {
                 is AacResult.Success -> {
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
                     if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")
                     return r
                 }
                 is AacResult.Failure -> {
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = false, is429 = r.error.message?.contains("429") == true)
                     Logger.w(TAG, "${id.name} 失败,尝试下一档: ${r.error.message}")
                     lastFailure = r
                 }
             }
         }
-        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路失败"))
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路限速/失败"))
     }
 
     /**
@@ -59,18 +63,28 @@ object CloudSttRouter {
         }
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
+            val rlKey = rlKey(id)
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) { Logger.i(TAG, "限速跳过 ${id.name}"); continue }
             val provider = build(context, id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.transcribeAndTranslate(wav, languageHint, target)) {
-                is AacResult.Success -> return r
-                is AacResult.Failure -> { Logger.w(TAG, "${id.name} 失败: ${r.error.message}"); lastFailure = r }
+                is AacResult.Success -> { com.jetzhu.aac.core.RateLimiter.onResult(rlKey, true, false); return r }
+                is AacResult.Failure -> {
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, false, r.error.message?.contains("429") == true)
+                    Logger.w(TAG, "${id.name} 失败: ${r.error.message}"); lastFailure = r
+                }
             }
         }
-        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路失败"))
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路限速/失败"))
     }
 
     /** 是否至少有一档可用(有 key + 启用)。 */
     fun hasAnyProvider(context: Context): Boolean = ApiKeyStore.getCloudSttChain(context).isNotEmpty()
+
+    private fun rlKey(id: ApiKeyStore.CloudSttProviderId): String = when (id) {
+        ApiKeyStore.CloudSttProviderId.GEMINI -> "gemini"
+        ApiKeyStore.CloudSttProviderId.DASHSCOPE -> "dashscope"
+    }
 
     private fun build(context: Context, id: ApiKeyStore.CloudSttProviderId): CloudSttProvider? = when (id) {
         // Gemini 复用第一刀已存的 Gemini key
