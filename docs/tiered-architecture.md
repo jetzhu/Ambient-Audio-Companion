@@ -128,11 +128,12 @@
 
 **仍待优化(backlog)**:实时云端目前逐 utterance 一次调用(延迟 ~1–2s);云端批量重转的**自动触发**(空闲/充电)仍是 #57;熄屏延后占位依赖屏亮/停止补跑,长期熄屏期间不补。
 
-**R1 细化 — CloudLiveTranscriber v2(标点句界切块,ADR-016 阶段③)**:
-现 v1 用 `VadSegmenter` 纯静音切块,会切出极短碎片 → 云端 LLM 缺上下文易错。
-v2 改为 **sherpa 当 scout**:sherpa 流式产出 token 时间戳 + 标点模型句界 → 据**句子**在录音里的时间窗切音频,
-不足 ~3–5s 的句子向后合并、单块上限 ~15–20s、前后留 ~300–500ms 重叠 → 云端 LLM 拿到**句子对齐、长度受控、带上下文**的段,短句不准消失、延迟有界。
-即"最高质量"下 sherpa 不是关闭,而是降级为 **aligner/scout**(并顺带给即时灰色临时行)。
+**R1 细化 — CloudLiveTranscriber v2(标点句界切块,ADR-016 阶段③)✅ 已实现(`14b0ad3`)**:
+v1 用 `VadSegmenter` 纯静音切块,会切出极短碎片 → 云端 LLM 缺上下文易错。
+v2 改为 **sherpa 当 scout**:sherpa StreamSession 产出标点句界分段 + 时间戳 → `PcmTimeBuffer`(ms→样本,120s 环形)
+据**句子**时间窗 ±400ms 重叠切音频,不足 4s 向后合并(`MIN_CHUNK_MS`)→ 云端 LLM 拿到**句子对齐、长度受控、带上下文**的段;
+sherpa 文本同时作**即时灰色 interim**。无 sherpa 退回 VAD(v1)。
+即"最高质量"下 sherpa 不是关闭,而是降级为 **aligner/scout**。端到端待真 key 联调。
 
 ## 10. 设置页信息架构 + 用途预设(Profile)体系(ADR-016)
 

@@ -141,5 +141,6 @@
 - **分阶段**:① IA 重排 + 凭据分区 + 删僵尸 + 补转写语言(低风险,先做)→ ② Profile 体系 →
   ③ CloudLiveTranscriber v2(标点句界切块,见 §9 细化)→ ④ 仅文字 + 合并规则收尾。
 - **进度**:① ✅(v0.4.1:1a `a1bac5d` + 1b `a61b658`)。② ✅(`4bea86b`:Profile 枚举 + applyProfile +
-  区 A 选择器 + 手动改→CUSTOM;预设映射到现有旋钮,PC 未就退化端侧)。③④ 待开工。
+  区 A 选择器 + 手动改→CUSTOM;预设映射到现有旋钮,PC 未就退化端侧)。③ ✅(`14b0ad3`:CloudLiveTranscriber
+  v2,sherpa scout 句界切块 + PcmTimeBuffer + 4s 最小批量 + 即时 interim;无 sherpa 退回 VAD)。④ 待开工。
 - **取代**:`set_vad` 设置删除;§4 预设表自此有 UI 载体(Profile)。
