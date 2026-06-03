@@ -29,7 +29,7 @@ object CloudSttRouter {
         for ((idx, id) in chain.withIndex()) {
             val rlKey = rlKey(id)
             com.jetzhu.aac.core.RateLimiter.configure(rlKey, ApiKeyStore.getRpm(context, rlKey).toDouble())
-            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) { Logger.i(TAG, "限速跳过 ${id.name}"); continue }
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey, bulk = true)) { Logger.i(TAG, "限速跳过 ${id.name}(批量)"); continue }
             val provider = build(context, id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.transcribe(wav, languageHint)) {
@@ -66,7 +66,7 @@ object CloudSttRouter {
         for ((idx, id) in chain.withIndex()) {
             val rlKey = rlKey(id)
             com.jetzhu.aac.core.RateLimiter.configure(rlKey, ApiKeyStore.getRpm(context, rlKey).toDouble())
-            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) { Logger.i(TAG, "限速跳过 ${id.name}"); continue }
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey, bulk = true)) { Logger.i(TAG, "限速跳过 ${id.name}(批量)"); continue }
             val provider = build(context, id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.transcribeAndTranslate(wav, languageHint, target)) {

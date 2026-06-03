@@ -25,6 +25,7 @@ object LlmRouter {
         context: Context,
         systemPrompt: String,
         userMessage: String,
+        bulk: Boolean = false,   // true=批量/后台(翻译);false=交互(问答)。阶段C:批量为交互预留额度
     ): AacResult<String> {
         val chain = ApiKeyStore.getLlmChain(context)
         if (chain.isEmpty()) {
@@ -37,9 +38,9 @@ object LlmRouter {
             val rlKey = rlKey(id)
             // 用户手动 RPM(0=自动忽略)同步给限速器
             com.jetzhu.aac.core.RateLimiter.configure(rlKey, ApiKeyStore.getRpm(context, rlKey).toDouble())
-            // 限速:无令牌/冷却中 → 直接跳过该档(省一次必撞 429 的往返)
-            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey)) {
-                Logger.i(TAG, "限速跳过 ${id.name}")
+            // 限速:无令牌/冷却中(批量还需留交互余量)→ 直接跳过该档(省一次必撞 429 的往返)
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey, bulk)) {
+                Logger.i(TAG, "限速跳过 ${id.name}${if (bulk) "(批量留余量)" else ""}")
                 continue
             }
             val provider = build(context, id) ?: continue

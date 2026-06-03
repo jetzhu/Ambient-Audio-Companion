@@ -15,6 +15,7 @@ object RateLimiter {
     private const val HEADROOM = 0.15            // 留 15% 余量
     private const val RECOVER_STEP = 1.0         // 成功后加性恢复步长(rpm/次)
     private const val BACKOFF_MS = 20_000L       // 429 无 Retry-After 时的冷却
+    private const val INTERACTIVE_RESERVE = 0.30 // 批量请求需为交互(问答)预留的容量比例(阶段C)
 
     /** 各档默认上限 RPM(无用户设置时);AIMD 会据 429 自动下调。 */
     private val DEFAULTS = mapOf(
@@ -49,8 +50,12 @@ object RateLimiter {
         }
     }
 
-    /** 非阻塞取令牌:有则扣 1 返回 true;无/冷却中返回 false(调用方跳过该档)。 */
-    fun tryAcquire(key: String): Boolean {
+    /**
+     * 非阻塞取令牌:有则扣 1 返回 true;无/冷却中返回 false(调用方跳过该档)。
+     * @param bulk true=批量/后台(翻译·STT):需为交互(问答)预留 [INTERACTIVE_RESERVE] 容量,
+     *   即令牌不足"1+预留"就让路 → 翻译不会把额度榨干、问答总有余量,且批量在低额度档更早跳过转高额度档。
+     */
+    fun tryAcquire(key: String, bulk: Boolean = false): Boolean {
         synchronized(lock) {
             val b = bucket(key)
             val now = System.currentTimeMillis()
@@ -58,7 +63,8 @@ object RateLimiter {
             val dt = now - b.lastMs
             b.lastMs = now
             b.tokens = (b.tokens + b.cap() * dt / 60_000.0).coerceAtMost(b.cap())
-            return if (b.tokens >= 1.0) { b.tokens -= 1.0; true } else false
+            val reserve = if (bulk) b.cap() * INTERACTIVE_RESERVE else 0.0
+            return if (b.tokens >= 1.0 + reserve) { b.tokens -= 1.0; true } else false
         }
     }
 
