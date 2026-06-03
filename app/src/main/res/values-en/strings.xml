@@ -164,6 +164,22 @@
     <string name="offline_cloud">Cloud (Gemini / Qwen3-ASR, best quality · no battery cost)</string>
 
     <!-- Settings: cloud STT (high-quality re-pass fallback chain) -->
+    <!-- Profile (zone A) -->
+    <string name="set_profile">Profile</string>
+    <string name="set_profile_desc">Pick a preset to auto-configure the workflow below. Changing any option switches to Custom.</string>
+    <string name="set_profile_applied">Applied profile: %1$s</string>
+    <string name="profile_privacy">Privacy (local-only)</string>
+    <string name="profile_privacy_desc">All on-device, never networked. High-quality re-pass via on-device Qwen, translation via ML Kit.</string>
+    <string name="profile_fast">Fastest</string>
+    <string name="profile_fast_desc">sherpa realtime + skip re-pass; translation via cloud Gemini. Lowest latency.</string>
+    <string name="profile_quality">Best quality</string>
+    <string name="profile_quality_desc">sherpa realtime + cloud high-quality re-pass (Gemini-audio); cloud LLM translation. Most accurate.</string>
+    <string name="profile_cheap">Cheapest</string>
+    <string name="profile_cheap_desc">On-device where possible (PC companion later); translation via ML Kit. Least token cost.</string>
+    <string name="profile_textonly">Text only</string>
+    <string name="profile_textonly_desc">No re-pass, translation off by default (drop-audio is phase 4).</string>
+    <string name="profile_custom">Custom</string>
+    <string name="profile_custom_desc">You manually adjusted workflow options.</string>
     <string name="set_zone_workflow">Workflow</string>
     <string name="set_zone_workflow_desc">Capture → realtime STT → transcription language → high-quality re-pass → translation. Most users can leave these.</string>
     <string name="set_zone_system">System &amp; credentials</string>

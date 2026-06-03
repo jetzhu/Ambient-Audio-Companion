@@ -48,6 +48,7 @@ object ApiKeyStore {
     private const val KEY_CLOUDSTT_DASHSCOPE_ENABLED = "cloudstt_dashscope_enabled" // 云端 STT:DashScope 开关
     private const val KEY_CLOUDSTT_ORDER = "cloudstt_fallback_order"    // 云端 STT 兜底顺序(CSV)
     private const val KEY_REALTIME_STT_CLOUD = "realtime_stt_cloud"     // 实时转写用云端(关本地,最高质量)
+    private const val KEY_SELECTED_PROFILE = "selected_profile"         // 用途预设(Profile);手动改工作流→CUSTOM
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -147,6 +148,58 @@ object ApiKeyStore {
     private val DEFAULT_CLOUDSTT_ORDER = listOf(
         CloudSttProviderId.GEMINI, CloudSttProviderId.DASHSCOPE,
     )
+
+    /**
+     * 用途预设(ADR-016 区 A)。选一个 → [applyProfile] 自动配置工作流多个选项;
+     * 手动改 B 区任一项 → CUSTOM。映射到现有旋钮(PC 近端未就的格子退化端侧;
+     * 仅文字「丢音频」是阶段④,暂等同 NONE 重转 + 关翻译)。
+     *
+     * @param labelRes 预设名  @param descRes 一行「满足谁/用途」
+     */
+    enum class Profile(val labelRes: Int, val descRes: Int) {
+        PRIVACY(R.string.profile_privacy, R.string.profile_privacy_desc),
+        FAST(R.string.profile_fast, R.string.profile_fast_desc),
+        QUALITY(R.string.profile_quality, R.string.profile_quality_desc),
+        CHEAP(R.string.profile_cheap, R.string.profile_cheap_desc),
+        TEXT_ONLY(R.string.profile_textonly, R.string.profile_textonly_desc),
+        CUSTOM(R.string.profile_custom, R.string.profile_custom_desc);
+        companion object {
+            fun fromName(n: String?): Profile = entries.find { it.name == n } ?: CUSTOM
+            /** 可选(给用户点)的预设 = 除 CUSTOM 外全部 */
+            val selectable: List<Profile> get() = entries.filter { it != CUSTOM }
+        }
+    }
+
+    fun getSelectedProfile(context: Context): Profile =
+        Profile.fromName(getPrefs(context).getString(KEY_SELECTED_PROFILE, null))
+
+    fun setSelectedProfile(context: Context, p: Profile) {
+        getPrefs(context).edit().putString(KEY_SELECTED_PROFILE, p.name).apply()
+    }
+
+    /**
+     * 套用预设:立即写入工作流相关 pref(实时引擎/高质量重转/翻译开关+后端)+ 记录所选预设。
+     * 翻译通过 [setTranslationEnabled]/[setTransBackend] 落盘(UI 经 TranslationManager StateFlow 刷新)。
+     * PC 近端未就 → 「省钱/纯本地隐私」的高质量重转退化为端侧 Qwen。
+     */
+    fun applyProfile(context: Context, p: Profile) {
+        // 实时转写:预设一律端侧 sherpa(云端实时是高级手动项);最高质量靠云端「重转」拿质量。
+        setRealtimeSttCloud(context, false)
+        val offline = when (p) {
+            Profile.PRIVACY, Profile.CHEAP -> OfflineSttModel.QWEN_06B   // 端侧(PC 未就)
+            Profile.QUALITY -> OfflineSttModel.CLOUD                     // 云端高质量重转
+            Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
+        }
+        setOfflineSttModel(context, offline)
+        // 翻译:仅文字默认关;其余开。后端:隐私/省钱→ML Kit;极速/最高质量→云端 LLM。
+        setTranslationEnabled(context, p != Profile.TEXT_ONLY)
+        val backend = when (p) {
+            Profile.FAST, Profile.QUALITY -> TransBackend.CLAUDE        // 云端 LLM 链
+            else -> TransBackend.MLKIT
+        }
+        setTransBackend(context, backend)
+        setSelectedProfile(context, p)
+    }
 
     const val DEFAULT_PRIMARY_LANG = "en"   // 主工作语言:英文(非英文段标记给 Qwen)
     const val DEFAULT_SECONDARY_LANG = "en"

@@ -164,6 +164,22 @@
     <string name="offline_cloud">云端(Gemini / Qwen3-ASR,高质量·不耗本机)</string>
 
     <!-- 设置:云端 STT(高质量重转兜底链) -->
+    <!-- 用途预设(区 A) -->
+    <string name="set_profile">用途预设</string>
+    <string name="set_profile_desc">选一个套餐,自动配置下方工作流。手动改任意项即变「自定义」。</string>
+    <string name="set_profile_applied">已套用预设:%1$s</string>
+    <string name="profile_privacy">纯本地隐私</string>
+    <string name="profile_privacy_desc">全端侧;不出网(隐私优先)。高质量重转用端侧 Qwen,翻译 ML Kit。</string>
+    <string name="profile_fast">极速</string>
+    <string name="profile_fast_desc">sherpa 实时 + 跳过重转;翻译走云端 Gemini。最快。</string>
+    <string name="profile_quality">最高质量</string>
+    <string name="profile_quality_desc">sherpa 实时 + 云端高质量重转(Gemini-audio);翻译云端 LLM。最准。</string>
+    <string name="profile_cheap">省钱</string>
+    <string name="profile_cheap_desc">尽量端侧(近端 PC 就绪后压 PC);翻译 ML Kit。最省 token。</string>
+    <string name="profile_textonly">仅文字</string>
+    <string name="profile_textonly_desc">不做重转、默认关翻译(丢音频留文本是阶段④)。</string>
+    <string name="profile_custom">自定义</string>
+    <string name="profile_custom_desc">你手动调过工作流选项。</string>
     <string name="set_zone_workflow">工作流</string>
     <string name="set_zone_workflow_desc">采集 → 实时转写 → 转写语言 → 高质量重转 → 翻译。普通用户可不动这里。</string>
     <string name="set_zone_system">系统与凭据</string>

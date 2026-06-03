@@ -77,6 +77,7 @@ fun SettingsScreen() {
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
     var realtimeCloud by remember { mutableStateOf(false) }
     var transLang by remember { mutableStateOf(ApiKeyStore.TranscriptionLanguage.AUTO) }
+    var selectedProfile by remember { mutableStateOf(ApiKeyStore.Profile.CUSTOM) }
     var qwenModelExists by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
@@ -124,6 +125,7 @@ fun SettingsScreen() {
         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
         realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
         transLang = ApiKeyStore.getTranscriptionLanguage(context)
+        selectedProfile = ApiKeyStore.getSelectedProfile(context)
         qwenModelExists = com.jetzhu.aac.stt.ModelManager.findLargeModel(
             context, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
         ) != null
@@ -163,6 +165,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
                     ApiKeyStore.setRealtimeSttCloud(context, realtimeCloud)
                     ApiKeyStore.setTranscriptionLanguage(context, transLang)
+                    ApiKeyStore.setSelectedProfile(context, selectedProfile)
                     testOk = null
                     testMessage = context.getString(R.string.set_saved)
                 }) { Text(stringResource(R.string.set_save_apply)) }
@@ -192,7 +195,55 @@ fun SettingsScreen() {
         ) {
             Spacer(Modifier.height(4.dp))
 
+        // ============================ 区 A:用途预设(Profile)============================
+        Text(
+            stringResource(R.string.set_profile),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            stringResource(R.string.set_profile_desc),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (p in ApiKeyStore.Profile.selectable) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = selectedProfile == p,
+                    onClick = {
+                        // 套用预设:写工作流 pref → 刷新本地状态 + TranslationManager 流
+                        ApiKeyStore.applyProfile(context, p)
+                        TranslationManager.init(context)
+                        realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
+                        offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+                        selectedProfile = p
+                        testOk = true
+                        testMessage = context.getString(R.string.set_profile_applied, context.getString(p.labelRes))
+                    },
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(stringResource(p.labelRes), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(p.descRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (selectedProfile == ApiKeyStore.Profile.CUSTOM) {
+            Text(
+                "● ${stringResource(R.string.profile_custom)} — ${stringResource(R.string.profile_custom_desc)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+
         // ============================ 区 B:工作流 ============================
+        Spacer(Modifier.height(20.dp))
         Text(
             stringResource(R.string.set_zone_workflow),
             style = MaterialTheme.typography.titleMedium,
@@ -220,7 +271,7 @@ fun SettingsScreen() {
             ) {
                 RadioButton(
                     selected = sliceChoice == opt,
-                    onClick = { sliceChoice = opt },
+                    onClick = { sliceChoice = opt; selectedProfile = ApiKeyStore.Profile.CUSTOM },
                 )
                 Column(Modifier.padding(start = 4.dp)) {
                     Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
@@ -248,7 +299,7 @@ fun SettingsScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = autoStart, onCheckedChange = { autoStart = it })
+            Switch(checked = autoStart, onCheckedChange = { autoStart = it; selectedProfile = ApiKeyStore.Profile.CUSTOM })
         }
 
         Spacer(Modifier.height(12.dp))
@@ -266,7 +317,7 @@ fun SettingsScreen() {
             ) {
                 RadioButton(
                     selected = pauseChoice == opt,
-                    onClick = { pauseChoice = opt },
+                    onClick = { pauseChoice = opt; selectedProfile = ApiKeyStore.Profile.CUSTOM },
                 )
                 Text(
                     stringResource(R.string.pause_minutes, (opt.ms / 60_000L).toInt()),
@@ -292,7 +343,7 @@ fun SettingsScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = realtimeCloud, onCheckedChange = { realtimeCloud = it })
+            Switch(checked = realtimeCloud, onCheckedChange = { realtimeCloud = it; selectedProfile = ApiKeyStore.Profile.CUSTOM })
         }
 
         val deviceSummary = remember { com.jetzhu.aac.stt.DeviceCapability.deviceSummary() }
@@ -376,7 +427,7 @@ fun SettingsScreen() {
                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RadioButton(selected = transLang == opt, onClick = { transLang = opt })
+                RadioButton(selected = transLang == opt, onClick = { transLang = opt; selectedProfile = ApiKeyStore.Profile.CUSTOM })
                 Text(stringResource(lbl), modifier = Modifier.padding(start = 4.dp))
             }
         }
@@ -427,7 +478,7 @@ fun SettingsScreen() {
             ) {
                 RadioButton(
                     selected = offlineSttChoice == opt,
-                    onClick = { if (!needsQwenMissing) offlineSttChoice = opt },
+                    onClick = { if (!needsQwenMissing) { offlineSttChoice = opt; selectedProfile = ApiKeyStore.Profile.CUSTOM } },
                     enabled = !needsQwenMissing,
                 )
                 Text(
@@ -477,7 +528,7 @@ fun SettingsScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it) })
+            Switch(checked = transEnabled, onCheckedChange = { TranslationManager.setEnabled(context, it); selectedProfile = ApiKeyStore.Profile.CUSTOM })
         }
         if (transEnabled) {
             // 目标语言已并入时间线顶栏的「显示」模式选择(原文/译·中/译·英/双语·中/双语·英)
@@ -490,7 +541,7 @@ fun SettingsScreen() {
                 ) {
                     RadioButton(
                         selected = transBackend == b,
-                        onClick = { TranslationManager.setBackend(context, b) },
+                        onClick = { TranslationManager.setBackend(context, b); selectedProfile = ApiKeyStore.Profile.CUSTOM },
                     )
                     Text(stringResource(b.labelRes), modifier = Modifier.padding(start = 4.dp))
                 }
@@ -931,6 +982,7 @@ fun SettingsScreen() {
                 dashscopeKey = ""
                 cloudGeminiOn = true; cloudDashscopeOn = true
                 cloudSttOrder = ApiKeyStore.CloudSttProviderId.entries.toList()
+                selectedProfile = ApiKeyStore.Profile.CUSTOM
                 testMessage = context.getString(R.string.set_cleared)
                 testOk = null
             },
