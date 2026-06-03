@@ -725,12 +725,14 @@ class RecordingService : Service() {
         onInterim: (String) -> Unit,
     ): LiveTranscriber? {
         val ctx = applicationContext
-        // 最高质量:用户开启「实时转写用云端」且云端链已配 → 云端实时(R1+R2+R3,关本地)
+        // 最高质量:用户开启「实时转写用云端」且云端链已配 → 云端实时(R1+R2+R3,关本地)。
+        // sherpa 就位时作 scout(标点句界切块 + 即时 interim,阶段③);否则退回 VAD 纯静音切块。
         if (ApiKeyStore.isRealtimeSttCloud(ctx) &&
             com.jetzhu.aac.stt.CloudSttRouter.hasAnyProvider(ctx)
         ) {
-            Logger.i(TAG, "实时转写:云端(最高质量)")
-            return com.jetzhu.aac.stt.CloudLiveTranscriber(ctx, onSeg, onInterim)
+            val scout = if (com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(ctx)) getSherpaProvider() else null
+            Logger.i(TAG, "实时转写:云端(最高质量)scout=${if (scout != null) "sherpa句界" else "VAD"}")
+            return com.jetzhu.aac.stt.CloudLiveTranscriber(ctx, onSeg, onInterim, scout = scout)
         }
         if (com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(ctx)) {
             getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg, onInterim) }
