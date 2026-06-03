@@ -203,21 +203,27 @@ object ApiKeyStore {
      * PC 近端未就 → 「省钱/纯本地隐私」的高质量重转退化为端侧 Qwen。
      */
     fun applyProfile(context: Context, p: Profile) {
-        // 实时转写:预设一律端侧 sherpa(云端实时是高级手动项);最高质量靠云端「重转」拿质量。
-        setRealtimeSttCloud(context, false)
+        // 实时转写:**最高质量用云端实时**(sherpa 当 scout 断句 + Gemini-audio 一次出原文+译文);
+        // 其余预设端侧 sherpa 实时。
+        setRealtimeSttCloud(context, p == Profile.QUALITY)
         val offline = when (p) {
             Profile.PRIVACY, Profile.CHEAP -> OfflineSttModel.QWEN_06B   // 端侧(PC 未就)
-            Profile.QUALITY -> OfflineSttModel.CLOUD                     // 云端高质量重转
+            Profile.QUALITY -> OfflineSttModel.CLOUD                     // 云端高质量重转(熄屏延后段也云端补)
             Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
         }
         setOfflineSttModel(context, offline)
         // 翻译:仅文字默认关;其余开。后端:隐私/省钱→ML Kit;极速/最高质量→云端 LLM。
         setTranslationEnabled(context, p != Profile.TEXT_ONLY)
         val backend = when (p) {
-            Profile.FAST, Profile.QUALITY -> TransBackend.CLAUDE        // 云端 LLM 链
+            Profile.FAST, Profile.QUALITY -> TransBackend.CLAUDE        // 云端 LLM 链(最高质量靠它触发 Gemini 一次调用翻译)
             else -> TransBackend.MLKIT
         }
         setTransBackend(context, backend)
+        // 最高质量:高质量 STT 与翻译都**优先 Gemini**(云端 STT 链 + 文本 LLM 链都把 Gemini 排首)
+        if (p == Profile.QUALITY) {
+            setCloudSttOrder(context, listOf(CloudSttProviderId.GEMINI, CloudSttProviderId.DASHSCOPE))
+            setLlmOrder(context, listOf(LlmProviderId.GEMINI, LlmProviderId.CLAUDE, LlmProviderId.OPENROUTER))
+        }
         // 仅文字:丢音频(只留文本);其余保留音频
         setKeepAudio(context, p != Profile.TEXT_ONLY)
         setSelectedProfile(context, p)

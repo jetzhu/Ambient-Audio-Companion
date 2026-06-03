@@ -178,7 +178,7 @@
     <string name="profile_fast">Fastest</string>
     <string name="profile_fast_desc">sherpa realtime + skip re-pass; translation via cloud Gemini. Lowest latency.</string>
     <string name="profile_quality">Best quality</string>
-    <string name="profile_quality_desc">sherpa realtime + cloud high-quality re-pass (Gemini-audio); cloud LLM translation. Most accurate.</string>
+    <string name="profile_quality_desc">Cloud realtime: sherpa sentence-segmentation → Gemini transcribes, and (when translation is on) returns the translation in the same call. Most accurate (needs Gemini key).</string>
     <string name="profile_cheap">Cheapest</string>
     <string name="profile_cheap_desc">On-device where possible (PC companion later); translation via ML Kit. Least token cost.</string>
     <string name="profile_textonly">Text only</string>

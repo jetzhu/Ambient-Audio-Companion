@@ -238,6 +238,8 @@ fun SettingsScreen() {
                         TranslationManager.init(context)
                         realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
                         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+                        llmOrder = ApiKeyStore.getLlmOrder(context)
+                        cloudSttOrder = ApiKeyStore.getCloudSttOrder(context)
                         selectedProfile = p
                         testOk = true
                         testMessage = context.getString(R.string.set_profile_applied, context.getString(p.labelRes))
