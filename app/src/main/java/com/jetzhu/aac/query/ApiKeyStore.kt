@@ -49,6 +49,7 @@ object ApiKeyStore {
     private const val KEY_CLOUDSTT_ORDER = "cloudstt_fallback_order"    // 云端 STT 兜底顺序(CSV)
     private const val KEY_REALTIME_STT_CLOUD = "realtime_stt_cloud"     // 实时转写用云端(关本地,最高质量)
     private const val KEY_SELECTED_PROFILE = "selected_profile"         // 用途预设(Profile);手动改工作流→CUSTOM
+    private const val KEY_KEEP_AUDIO = "keep_audio"                     // 是否保留音频落盘(仅文字模式=false)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -170,6 +171,14 @@ object ApiKeyStore {
         }
     }
 
+    /** 是否保留音频落盘(默认 true)。「仅文字」模式 = false:转写照常,音频不编码不落盘。 */
+    fun getKeepAudio(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_KEEP_AUDIO, true)
+
+    fun setKeepAudio(context: Context, b: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_KEEP_AUDIO, b).apply()
+    }
+
     fun getSelectedProfile(context: Context): Profile =
         Profile.fromName(getPrefs(context).getString(KEY_SELECTED_PROFILE, null))
 
@@ -198,6 +207,8 @@ object ApiKeyStore {
             else -> TransBackend.MLKIT
         }
         setTransBackend(context, backend)
+        // 仅文字:丢音频(只留文本);其余保留音频
+        setKeepAudio(context, p != Profile.TEXT_ONLY)
         setSelectedProfile(context, p)
     }
 

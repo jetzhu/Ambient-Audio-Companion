@@ -73,6 +73,7 @@ fun SettingsScreen() {
     var model by remember { mutableStateOf(ClaudeProvider.DEFAULT_MODEL) }
     var sliceChoice by remember { mutableStateOf(ApiKeyStore.SliceDuration.MEDIUM) }
     var autoStart by remember { mutableStateOf(false) }
+    var keepAudio by remember { mutableStateOf(true) }
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.ONE_MIN) }
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
     var realtimeCloud by remember { mutableStateOf(false) }
@@ -121,6 +122,7 @@ fun SettingsScreen() {
         cloudSttOrder = ApiKeyStore.getCloudSttOrder(context)
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
         autoStart = ApiKeyStore.getAutoStartRecording(context)
+        keepAudio = ApiKeyStore.getKeepAudio(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
         realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
@@ -161,6 +163,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setCloudSttOrder(context, cloudSttOrder)
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
+                    ApiKeyStore.setKeepAudio(context, keepAudio)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
                     ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
                     ApiKeyStore.setRealtimeSttCloud(context, realtimeCloud)
@@ -300,6 +303,21 @@ fun SettingsScreen() {
                 )
             }
             Switch(checked = autoStart, onCheckedChange = { autoStart = it; selectedProfile = ApiKeyStore.Profile.CUSTOM })
+        }
+        // 仅文字(丢音频):转写照常,不保存音频
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.set_textonly), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    stringResource(R.string.set_textonly_desc),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = !keepAudio, onCheckedChange = { keepAudio = !it; selectedProfile = ApiKeyStore.Profile.CUSTOM })
         }
 
         Spacer(Modifier.height(12.dp))
@@ -977,6 +995,7 @@ fun SettingsScreen() {
                 geminiKey = ""
                 openrouterKey = ""
                 openrouterModel = OpenRouterProvider.DEFAULT_MODEL
+                keepAudio = true
                 claudeOn = true; geminiOn = true; openrouterOn = true
                 llmOrder = ApiKeyStore.LlmProviderId.entries.toList()
                 dashscopeKey = ""

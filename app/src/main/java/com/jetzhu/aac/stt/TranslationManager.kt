@@ -76,11 +76,18 @@ object TranslationManager {
     }
 
     /**
-     * 当前生效的翻译目标语言(供云端实时一次调用翻译用):开启翻译 + 模式需翻译时返回
-     * "zh"/"en",否则 null(不翻译)。
+     * 当前生效的翻译目标语言(开启翻译 + 模式需翻译)→ "zh"/"en",否则 null。
      */
     fun activeTarget(): String? =
         if (_enabled.value && _mode.value.translate) _mode.value.target else null
+
+    /**
+     * 「一次调用合并」目标语言(R2 合并规则):仅当翻译后端 = **云端 LLM(CLAUDE)** 时返回
+     * [activeTarget],否则 null。即只有「高质量STT 与 翻译同指云端 LLM」才让 STT 一次出译文;
+     * 后端是 ML Kit / Qwen 端侧时返回 null → STT 只转写,显示层按所选后端单独翻译,不越过用户选择。
+     */
+    fun oneCallTarget(): String? =
+        if (_backend.value == ApiKeyStore.TransBackend.CLAUDE) activeTarget() else null
 
     /**
      * 把一次调用(云端转写+翻译)拿到的译文**注入缓存**,使显示层直接命中、不再二次调用。

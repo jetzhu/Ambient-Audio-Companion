@@ -579,12 +579,19 @@ class RecordingService : Service() {
 
     /** 开启一个新的 OpusEncoder 写新文件 */
     private fun openNewSlice(startMs: Long) {
-        val tmp = File(cacheDir, "recording_tmp_$startMs.opus")
-        if (tmp.exists()) tmp.delete()
-        val enc = OpusEncoder(tmp)
-        enc.start()
-        currentEncoder = enc
-        currentTmpFile = tmp
+        // 仅文字模式:不编码/不落盘音频(转写照常,实时引擎吃内存 PCM)。encoder 留 null。
+        val keepAudio = ApiKeyStore.getKeepAudio(applicationContext)
+        if (keepAudio) {
+            val tmp = File(cacheDir, "recording_tmp_$startMs.opus")
+            if (tmp.exists()) tmp.delete()
+            val enc = OpusEncoder(tmp)
+            enc.start()
+            currentEncoder = enc
+            currentTmpFile = tmp
+        } else {
+            currentEncoder = null
+            currentTmpFile = null
+        }
         currentSliceStartMs = startMs
         inSilenceMs = 0L
         vadAccum = FloatArray(0)
@@ -610,7 +617,7 @@ class RecordingService : Service() {
                 Logger.w(TAG, "占位 recording 行插入失败", e)
             }
         }
-        Logger.i(TAG, "切片开始: ${tmp.name} (rec=$recId)")
+        Logger.i(TAG, "切片开始: rec=$recId (${if (keepAudio) "音频落盘" else "仅文字·丢音频"})")
     }
 
     /** finish encoder + 加密 + 更新占位行(同 id REPLACE)+ 删明文 */

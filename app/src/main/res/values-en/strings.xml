@@ -49,6 +49,8 @@
     <string name="set_testing">Testing…</string>
     <string name="set_slice">Recording slice length</string>
     <string name="set_rec_behavior">Recording behavior</string>
+    <string name="set_textonly">Text only (drop audio)</string>
+    <string name="set_textonly_desc">Keep only the transcript text, don\'t save audio files — saves storage, more private. Trade-off: no high-quality re-pass later (no audio to re-run).</string>
     <string name="set_engine">Realtime transcription engine</string>
     <string name="set_offline">High-quality offline re-pass</string>
     <string name="set_trans">Translation (experimental)</string>

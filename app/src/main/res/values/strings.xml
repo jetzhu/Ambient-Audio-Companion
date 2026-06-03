@@ -49,6 +49,8 @@
     <string name="set_testing">测试中…</string>
     <string name="set_slice">录音切片时长</string>
     <string name="set_rec_behavior">录音行为</string>
+    <string name="set_textonly">仅文字(丢音频)</string>
+    <string name="set_textonly_desc">只保留转写文本,不保存音频文件 — 更省存储、更隐私。代价:之后无法做高质量重转(没音频可重跑)。</string>
     <string name="set_engine">实时转写引擎</string>
     <string name="set_offline">高质量离线重转</string>
     <string name="set_trans">翻译显示(实验)</string>

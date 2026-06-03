@@ -94,6 +94,7 @@ class QwenReprocessor(
                 val byRecording = pending.groupBy { it.recordingId }
                 for ((recId, segs) in byRecording) {
                     val rec = db.recordingDao().getById(recId) ?: continue
+                    if (rec.filePath.isBlank()) continue   // 仅文字模式无音频文件,无法重转
                     val tmpOgg = File(appContext.cacheDir, "reprocess_$recId.opus").also { it.delete() }
                     val plain = when (val r = store.openInputStream(rec.filePath)) {
                         is AacResult.Success -> r.value

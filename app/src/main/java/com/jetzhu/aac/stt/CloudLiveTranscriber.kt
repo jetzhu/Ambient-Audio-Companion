@@ -97,7 +97,8 @@ class CloudLiveTranscriber(
     }
 
     private suspend fun process(job: Job0) {
-        val target = TranslationManager.activeTarget()
+        // 合并规则:仅当翻译后端=云端 LLM 时请求一次出译文(同模型 Gemini);否则 STT 只转写,显示层翻译
+        val target = TranslationManager.oneCallTarget()
         val hint = com.jetzhu.aac.query.ApiKeyStore.getTranscriptionLanguage(context).langCode()
         when (val r = CloudSttRouter.transcribeAndTranslate(context, job.wav, hint, target)) {
             is AacResult.Success -> {
