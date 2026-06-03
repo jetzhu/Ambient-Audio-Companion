@@ -207,9 +207,10 @@ object ApiKeyStore {
         // 其余预设端侧 sherpa 实时。
         setRealtimeSttCloud(context, p == Profile.QUALITY)
         val offline = when (p) {
-            Profile.PRIVACY, Profile.CHEAP -> OfflineSttModel.QWEN_06B   // 端侧(PC 未就)
-            Profile.QUALITY -> OfflineSttModel.CLOUD                     // 云端高质量重转(熄屏延后段也云端补)
-            Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
+            Profile.PRIVACY -> OfflineSttModel.QWEN_06B   // 隐私:端侧高质量重转(为质量付电,不出端)
+            Profile.QUALITY -> OfflineSttModel.CLOUD      // 云端高质量重转(熄屏延后段也云端补)
+            // 省钱:跳过重转 —— 电池/算力也是成本,只 sherpa 实时,最省
+            Profile.CHEAP, Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
         }
         setOfflineSttModel(context, offline)
         // 翻译:仅文字默认关;其余开。后端:隐私/省钱→ML Kit;极速/最高质量→云端 LLM。
