@@ -170,6 +170,9 @@ object ApiKeyStore {
         ENGLISH("en", "英文优先", "英文段最准;中文会被强译"),
         AUTO(null, "自动检测", "推荐双语用户;每段独立判断 zh/en");
 
+        /** 转写语言代码:"zh"/"en"/"auto"。供云端 STT / Google SODA 用(sherpa 双语可忽略)。 */
+        fun langCode(): String = whisperHint ?: "auto"
+
         companion object {
             // 默认 AUTO:英文主语言实时转,非英文自动标记给 Qwen 离线重转(见 LanguageRouter)。
             fun fromKey(key: String?): TranscriptionLanguage =

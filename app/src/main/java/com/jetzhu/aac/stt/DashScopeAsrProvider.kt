@@ -56,7 +56,12 @@ class DashScopeAsrProvider(
                             DsMessage(role = "user", content = listOf(DsContent(audio = dataUrl))),
                         )
                     ),
-                    parameters = DsParams(asrOptions = AsrOptions(enableItn = true)),
+                    parameters = DsParams(
+                        asrOptions = AsrOptions(
+                            enableItn = true,
+                            language = languageHint.takeIf { it == "zh" || it == "en" },
+                        )
+                    ),
                 )
                 val body = json.encodeToString(req)
                 val httpReq = Request.Builder()
@@ -125,6 +130,7 @@ private data class DsParams(
 @Serializable
 private data class AsrOptions(
     @SerialName("enable_itn") val enableItn: Boolean = true,
+    val language: String? = null,
 )
 
 @Serializable

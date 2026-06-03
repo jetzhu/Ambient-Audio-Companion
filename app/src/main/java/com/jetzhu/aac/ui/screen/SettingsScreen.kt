@@ -74,9 +74,9 @@ fun SettingsScreen() {
     var sliceChoice by remember { mutableStateOf(ApiKeyStore.SliceDuration.MEDIUM) }
     var autoStart by remember { mutableStateOf(false) }
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.ONE_MIN) }
-    var vadChoice by remember { mutableStateOf(ApiKeyStore.VadSensitivity.MEETING) }
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
     var realtimeCloud by remember { mutableStateOf(false) }
+    var transLang by remember { mutableStateOf(ApiKeyStore.TranscriptionLanguage.AUTO) }
     var qwenModelExists by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var modelDropdownOpen by remember { mutableStateOf(false) }
@@ -121,9 +121,9 @@ fun SettingsScreen() {
         sliceChoice = ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))
         autoStart = ApiKeyStore.getAutoStartRecording(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
-        vadChoice = ApiKeyStore.VadSensitivity.fromMs(ApiKeyStore.getVadSilenceMs(context))
         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
         realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
+        transLang = ApiKeyStore.getTranscriptionLanguage(context)
         qwenModelExists = com.jetzhu.aac.stt.ModelManager.findLargeModel(
             context, ApiKeyStore.SttModel.QWEN_06B_Q8.modelFileName
         ) != null
@@ -160,9 +160,9 @@ fun SettingsScreen() {
                     ApiKeyStore.setSliceDurationMs(context, sliceChoice.ms)
                     ApiKeyStore.setAutoStartRecording(context, autoStart)
                     ApiKeyStore.setPauseDurationMs(context, pauseChoice.ms)
-                    ApiKeyStore.setVadSilenceMs(context, vadChoice.silenceMs)
                     ApiKeyStore.setOfflineSttModel(context, offlineSttChoice)
                     ApiKeyStore.setRealtimeSttCloud(context, realtimeCloud)
+                    ApiKeyStore.setTranscriptionLanguage(context, transLang)
                     testOk = null
                     testMessage = context.getString(R.string.set_saved)
                 }) { Text(stringResource(R.string.set_save_apply)) }
@@ -579,6 +579,29 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(12.dp))
+        // 转写语言(zh/en/auto):云端 STT / Google SODA 主语言提示;sherpa 双语可忽略
+        Text(stringResource(R.string.set_stt_lang), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.set_stt_lang_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.TranscriptionLanguage.entries) {
+            val lbl = when (opt) {
+                ApiKeyStore.TranscriptionLanguage.CHINESE -> R.string.stt_lang_zh
+                ApiKeyStore.TranscriptionLanguage.ENGLISH -> R.string.stt_lang_en
+                ApiKeyStore.TranscriptionLanguage.AUTO -> R.string.stt_lang_auto
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = transLang == opt, onClick = { transLang = opt })
+                Text(stringResource(lbl), modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.set_punct), style = MaterialTheme.typography.titleSmall)
         Text(
             stringResource(R.string.set_punct_desc),
@@ -819,30 +842,6 @@ fun SettingsScreen() {
                 )
                 OutlinedButton(onClick = { scope.launch { TranslationManager.ensureModel() } }) {
                     Text(stringResource(R.string.set_trans_dl))
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(stringResource(R.string.set_vad), style = MaterialTheme.typography.titleSmall)
-        Text(
-            stringResource(R.string.set_vad_desc),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        for (opt in ApiKeyStore.VadSensitivity.entries) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = vadChoice == opt,
-                    onClick = { vadChoice = opt },
-                )
-                Column(Modifier.padding(start = 4.dp)) {
-                    Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(opt.hintRes), style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

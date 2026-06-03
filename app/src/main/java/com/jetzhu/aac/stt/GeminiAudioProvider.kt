@@ -44,8 +44,15 @@ class GeminiAudioProvider(
         val instruction =
             "Transcribe the audio verbatim. Keep the original language(s) exactly as spoken " +
                 "(may mix Chinese and English); do NOT translate. Output only the transcript text — " +
-                "no timestamps, no speaker labels, no notes, no quotes."
+                "no timestamps, no speaker labels, no notes, no quotes." + langClause(languageHint)
         return rawGenerate(instruction, wav, jsonOut = false)
+    }
+
+    /** 转写语言提示:zh/en 时给一句主语言提示提升准确率;auto 不加。 */
+    private fun langClause(hint: String): String = when (hint) {
+        "zh" -> " The speaker is primarily speaking Chinese."
+        "en" -> " The speaker is primarily speaking English."
+        else -> ""
     }
 
     /**
@@ -66,7 +73,7 @@ class GeminiAudioProvider(
         val tgtName = if (target == "zh") "Simplified Chinese" else "English"
         val instruction =
             "Transcribe the audio verbatim (keep original language(s), may mix Chinese and English), " +
-                "AND translate that transcript to $tgtName. " +
+                "AND translate that transcript to $tgtName.${langClause(languageHint)} " +
                 "Respond with ONLY a JSON object: {\"original\":\"<verbatim transcript>\",\"translated\":\"<$tgtName translation>\"}. " +
                 "No markdown, no code fences, no extra text."
         return when (val r = rawGenerate(instruction, wav, jsonOut = true)) {

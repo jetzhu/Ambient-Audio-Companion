@@ -59,7 +59,8 @@ class CloudLiveTranscriber(
     private suspend fun process(seg: SpeechSegment) {
         val wav = WavEncoder.pcm16Wav(seg.pcm, 16_000)
         val target = TranslationManager.activeTarget()
-        when (val r = CloudSttRouter.transcribeAndTranslate(context, wav, "auto", target)) {
+        val hint = com.jetzhu.aac.query.ApiKeyStore.getTranscriptionLanguage(context).langCode()
+        when (val r = CloudSttRouter.transcribeAndTranslate(context, wav, hint, target)) {
             is AacResult.Success -> {
                 val res = r.value
                 if (res.original.isNotBlank()) {

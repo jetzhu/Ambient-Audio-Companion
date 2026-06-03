@@ -164,6 +164,11 @@
     <string name="offline_cloud">云端(Gemini / Qwen3-ASR,高质量·不耗本机)</string>
 
     <!-- 设置:云端 STT(高质量重转兜底链) -->
+    <string name="set_stt_lang">转写语言</string>
+    <string name="set_stt_lang_desc">云端转写 / Google SODA 的主语言提示。sherpa 端侧双语自动识别,可忽略此项。</string>
+    <string name="stt_lang_zh">中文优先</string>
+    <string name="stt_lang_en">英文优先</string>
+    <string name="stt_lang_auto">自动(中英混说)</string>
     <string name="set_realtime_cloud">实时转写用云端(最高质量)</string>
     <string name="set_realtime_cloud_desc">关闭本地实时转写,改用云端 LLM(Gemini-audio,开翻译时一次出原文+译文)。亮屏看译文时近实时;熄屏超 1 分钟自动转为延后批量处理(省电省钱)。需先在下方配好「云端 STT」。</string>
     <string name="set_cloud_stt">云端 STT(高质量重转)</string>

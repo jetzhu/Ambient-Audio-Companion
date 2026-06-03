@@ -164,6 +164,11 @@
     <string name="offline_cloud">Cloud (Gemini / Qwen3-ASR, best quality · no battery cost)</string>
 
     <!-- Settings: cloud STT (high-quality re-pass fallback chain) -->
+    <string name="set_stt_lang">Transcription language</string>
+    <string name="set_stt_lang_desc">Primary-language hint for cloud transcription / Google SODA. On-device sherpa is bilingual auto — you can ignore this.</string>
+    <string name="stt_lang_zh">Chinese first</string>
+    <string name="stt_lang_en">English first</string>
+    <string name="stt_lang_auto">Auto (zh/en mixed)</string>
     <string name="set_realtime_cloud">Cloud realtime transcription (best quality)</string>
     <string name="set_realtime_cloud_desc">Turn off on-device realtime; use cloud LLM instead (Gemini-audio — when translation is on, one call returns both original + translation). Near-realtime while the screen is on; after the screen is off &gt; 1 min it auto-switches to deferred batch processing (saves battery/cost). Configure Cloud STT below first.</string>
     <string name="set_cloud_stt">Cloud STT (high-quality re-pass)</string>
