@@ -179,8 +179,8 @@
     <string name="profile_fast_desc">sherpa realtime + skip re-pass; translation via cloud Gemini. Lowest latency.</string>
     <string name="profile_quality">Best quality</string>
     <string name="profile_quality_desc">Cloud realtime: sherpa sentence-segmentation → Gemini transcribes, and (when translation is on) returns the translation in the same call. Most accurate (needs Gemini key).</string>
-    <string name="profile_cheap">Cheapest</string>
-    <string name="profile_cheap_desc">All on-device, skip high-quality re-pass (saves battery/compute); ML Kit translation. Cheapest — no tokens, no re-compute.</string>
+    <string name="profile_cheap">Most economical</string>
+    <string name="profile_cheap_desc">All on-device, skip high-quality re-pass (saves battery/compute); ML Kit translation. Cheapest — no tokens, no re-compute. Once a near-end PC companion is set up, it does the high-quality re-pass on 💻 (no tokens, no phone battery).</string>
     <string name="profile_textonly">Text only</string>
     <string name="profile_textonly_desc">No re-pass, translation off by default (drop-audio is phase 4).</string>
     <string name="profile_custom">Custom</string>

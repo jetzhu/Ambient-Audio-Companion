@@ -209,7 +209,8 @@ object ApiKeyStore {
         val offline = when (p) {
             Profile.PRIVACY -> OfflineSttModel.QWEN_06B   // 隐私:端侧高质量重转(为质量付电,不出端)
             Profile.QUALITY -> OfflineSttModel.CLOUD      // 云端高质量重转(熄屏延后段也云端补)
-            // 省钱:跳过重转 —— 电池/算力也是成本,只 sherpa 实时,最省
+            // 最省(CHEAP):跳过重转 —— 电池/算力也是成本,只 sherpa 实时,最省。
+            // TODO(PC companion 落地后):最省改用 💻 近端 PC 高质量重转(零 token + 不耗手机电)。
             Profile.CHEAP, Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
         }
         setOfflineSttModel(context, offline)

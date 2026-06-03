@@ -179,8 +179,8 @@
     <string name="profile_fast_desc">sherpa 实时 + 跳过重转;翻译走云端 Gemini。最快。</string>
     <string name="profile_quality">最高质量</string>
     <string name="profile_quality_desc">开云端实时:sherpa 断句 → Gemini 转写,开翻译时同一次调用出译文。最准(需 Gemini key)。</string>
-    <string name="profile_cheap">省钱</string>
-    <string name="profile_cheap_desc">全端侧、跳过高质量重转(省电省算力);翻译 ML Kit。最省 —— 无 token、无重算。</string>
+    <string name="profile_cheap">最省</string>
+    <string name="profile_cheap_desc">全端侧、跳过高质量重转(省电省算力);翻译 ML Kit。最省 —— 无 token、无重算。近端 PC 就绪后,改由 💻 PC 做高质量重转(零 token、不耗手机电)。</string>
     <string name="profile_textonly">仅文字</string>
     <string name="profile_textonly_desc">不做重转、默认关翻译(丢音频留文本是阶段④)。</string>
     <string name="profile_custom">自定义</string>
