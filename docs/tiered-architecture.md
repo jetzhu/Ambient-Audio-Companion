@@ -98,7 +98,8 @@ companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 
   - **3a ✅ 实例 ID 基座**:daemon 持久 UUID(`data/instance.json`)→ mDNS TXT `id=` + `/health`/`/v1/pair`;手机存 `id`;发现列表**列全部 + 按 id 高亮置顶标「已配对」**+ 显示 `#id6` 短码;配对状态下加「搜索/配对其他 PC」入口。真机 Pixel 6a 验证通过(配前不亮、配后亮)。
   - **3b ✅ 按 id 校验 + 重解析**:`CompanionConnector` 连接前 `/health` 校验服务器 `id`==配对存下的 id(短期缓存避免每段往返);不可达/id 不符→`CompanionDiscovery.resolveById` 按 id 重新 mDNS 解析当前 host:port 写回;`CloudSttRouter` companion 路径失败则作废缓存+重解析重试一次。旧配对(无 id)自愈采纳。真机验证:`:8765↔:9999` 双向漂移均「不可达→按 id 重解析→更新」,放行防火墙后转写往返 77ms 命中。**部署注意**:companion 端口需放行入站防火墙(daemon 启动日志已提示命令;Windows 安装包应装机时自动加)。
   - **3c ✅ `OfflineSttModel.PC_ONLY`**:新增枚举档(只走 companion、`CloudSttRouter.transcribeCompanionOnly` 绝不回退付费云端;`QwenReprocessor` PC_ONLY 档,PC 不在则跳过)。`applyProfile`/`reapplyOfflineForProfile` companion-aware:最省/隐私 **配对后自动切 PC_ONLY、取消配对/停用退回 NONE/端侧 Qwen**(动态,pair/unpair/启停 即时重评估)。设置离线档增「近端 PC」单选(未配对置灰)。真机验证:套最省→自动选 PC_ONLY;触发重转「后端=pc-only」,20 段真实音频(最大 3.4MB/108s)经 companion 命中回写 ✨,全程零云端。
-  - **3d**(待):PIN 加固(开窗/轮换/锁定/短码核对)+ 同步触发(Wi-Fi+充电)+ 回写。
+  - **3d-i ✅ PIN 加固**(daemon):配对窗口(默认关;首启无设备自动开 5min / `--pair` 强制开;到点自动关)+ 每次开窗轮换 PIN + 暴力锁定(连错 5 次→429+60s 指数退避,每次 0.3s 延时)+ 窗口关→403 `pairing_closed` + 启动日志/手机对话框显示 id 短码核对。冒烟 17/17(含锁定/关窗);真机 daemon 已有设备时启动即「🔒 窗口已关」。
+  - **3d-ii**(待):同步触发(Wi-Fi+充电时自动跑 PC_ONLY 重转)+ 回写。
 - **slice 4**(待):TLS(自签 + 配对时 pin 证书指纹)—— 同时关掉 §5.1 里"明文下音频先发后被拒"的最后窗口。
 - **TLS 现状**:slice 1 仅 HTTP,信任局域网;TLS 推迟到 slice 4。
 

@@ -33,7 +33,9 @@ def main() -> None:
         datefmt="%H:%M:%S",
     )
     cfg = load()
-    app = create_app(cfg)
+    # --pair:强制开配对窗口(即使已有配对设备)。默认仅首启(无设备)自动开窗。
+    force_pair = "--pair" in sys.argv
+    app = create_app(cfg, force_pair_window=force_pair)
     # uvicorn 自己装 SIGINT/SIGTERM;lifespan 负责起停 mDNS
     uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="warning")
 

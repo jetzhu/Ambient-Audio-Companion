@@ -51,7 +51,7 @@ def main() -> int:
     from aac_companion.config import load
     from aac_companion.server import create_app
 
-    app = create_app(load())
+    app = create_app(load(), force_pair_window=True)  # 强制开配对窗口(否则已有配对设备时窗口默认关)
     client = TestClient(app)  # 不用 with → 跳过 lifespan(不起 mDNS)
 
     wav = make_sine_wav(seconds=2.0)
@@ -100,6 +100,20 @@ def main() -> int:
     # 7) 坏 WAV → 415
     r = client.post("/v1/transcribe", content=b"not a wav", headers=auth)
     check("坏 WAV → 415", r.status_code == 415, str(r.json()))
+
+    # 8) 暴力锁定:新窗口,连错 5 次 → 第 6 次 429 locked
+    app2 = create_app(load(), force_pair_window=True)
+    c2 = TestClient(app2)
+    codes = [c2.post("/v1/pair", json={"device_name": "x", "pin": "111111"}).status_code for _ in range(5)]
+    check("连错 5 次均 401", all(s == 401 for s in codes), str(codes))
+    r = c2.post("/v1/pair", json={"device_name": "x", "pin": "111111"})
+    check("第 6 次 → 429 locked", r.status_code == 429, str(r.json()))
+
+    # 9) 配对窗口关闭(force=False 且已有配对设备)→ 403 pairing_closed
+    app3 = create_app(load(), force_pair_window=False)
+    c3 = TestClient(app3)
+    r = c3.post("/v1/pair", json={"device_name": "x", "pin": "000000"})
+    check("窗口关 → 403 pairing_closed", r.status_code == 403, str(r.json()))
 
     print("\n" + ("✅ 全部通过" if ok else "❌ 有失败项"))
     return 0 if ok else 1
