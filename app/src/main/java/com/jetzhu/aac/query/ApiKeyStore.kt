@@ -58,6 +58,7 @@ object ApiKeyStore {
     private const val KEY_COMPANION_TOKEN = "companion_token"
     private const val KEY_COMPANION_ENABLED = "companion_enabled"
     private const val KEY_COMPANION_ID = "companion_id"           // 服务器持久实例 ID(slice 3a;只认身份不认 IP)
+    private const val KEY_COMPANION_CERT_FP = "companion_cert_fp" // 自签证书 SHA-256 指纹(slice 4;pin)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -585,7 +586,8 @@ object ApiKeyStore {
             host = host,
             port = p.getInt(KEY_COMPANION_PORT, 8765),
             token = token,
-            id = p.getString(KEY_COMPANION_ID, "") ?: "",   // 旧配对无 id → 空串(下次配对补上)
+            id = p.getString(KEY_COMPANION_ID, "") ?: "",          // 旧配对无 id → 空串
+            certFp = p.getString(KEY_COMPANION_CERT_FP, "") ?: "",  // 旧配对无指纹 → 空串=需重配(slice 4)
         )
     }
 
@@ -596,6 +598,7 @@ object ApiKeyStore {
             .putInt(KEY_COMPANION_PORT, cfg.port)
             .putString(KEY_COMPANION_TOKEN, cfg.token)
             .putString(KEY_COMPANION_ID, cfg.id)
+            .putString(KEY_COMPANION_CERT_FP, cfg.certFp)
             .putBoolean(KEY_COMPANION_ENABLED, true)
             .apply()
     }
@@ -611,7 +614,8 @@ object ApiKeyStore {
     fun clearCompanion(context: Context) {
         getPrefs(context).edit()
             .remove(KEY_COMPANION_NAME).remove(KEY_COMPANION_HOST).remove(KEY_COMPANION_PORT)
-            .remove(KEY_COMPANION_TOKEN).remove(KEY_COMPANION_ID).remove(KEY_COMPANION_ENABLED)
+            .remove(KEY_COMPANION_TOKEN).remove(KEY_COMPANION_ID).remove(KEY_COMPANION_CERT_FP)
+            .remove(KEY_COMPANION_ENABLED)
             .apply()
     }
 

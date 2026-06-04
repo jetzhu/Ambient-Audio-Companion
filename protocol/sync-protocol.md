@@ -13,8 +13,9 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
 
 ## 1. 传输
 
-- **现阶段(v1)**:`http://<host>:<port>`,默认端口 **8765**。同一局域网直连。
-  - TLS 推迟到后续 slice(自签证书 + 配对时 pin 指纹)。POC 阶段仅信任局域网。
+- **`https://<host>:<port>`**,默认端口 **8765**。同一局域网直连。
+  - **TLS(slice 4 ✅)**:daemon 持久**自签证书**;手机配对时 **TOFU 抓证书指纹并 pin**(自签 IP 无公共 CA、不校验主机名,身份靠指纹 + token + 实例 id)。
+    分层信任见 tiered §5.2(现 `LAN_SELFSIGNED`;异地 `REMOTE_CA`/`TUNNEL` 后续可加)。
 - **音频格式**:16 kHz / mono / PCM16 的 **WAV** 字节(手机端 `WavEncoder.pcm16Wav` 直接产出)。
   - v1 用 WAV 简化对齐已有云端 STT 路径;后续可加 Opus 上传省带宽(companion 侧 ffmpeg 解码)。
 - **请求体**:转写端点用 `Content-Type: application/octet-stream`,body = 原始 WAV 字节。
@@ -46,7 +47,8 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
   "protocol": 1,
   "engine": "stub",          // 或 "faster-whisper"
   "ready": true,             // 引擎已就绪可接活
-  "id": "<uuid hex>"         // 持久实例 ID(slice 3a)
+  "id": "<uuid hex>",        // 持久实例 ID(slice 3a)
+  "cert_fp": "<sha256 hex>"  // 自签证书 SHA-256 指纹(slice 4;手机 pin/交叉核对)
 }
 ```
 
@@ -54,7 +56,7 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
 companion 启动时生成/打印一个 6 位 PIN;手机配对时必须出示。
 ```json
 请求 → { "device_name": "Pixel 6a", "pin": "123456" }
-200  → { "token": "<opaque-bearer>", "companion_name": "Jet-PC", "protocol": 1, "id": "<uuid hex>" }
+200  → { "token": "<opaque-bearer>", "companion_name": "Jet-PC", "protocol": 1, "id": "<uuid hex>", "cert_fp": "<sha256 hex>" }
 401  → { "error": "bad_pin" }
 ```
 - 配对态持久化到 `data/paired.json`(gitignore)。同一设备重复配对 = 重新下发 token。
@@ -86,15 +88,16 @@ companion 启动时生成/打印一个 6 位 PIN;手机配对时必须出示。
   本地 LLM 翻译是 companion 后续能力(tiered §1 阶段 4 的 💻 格子)。
 
 ## 5. 错误约定
-- `401` 鉴权失败(无/错 token,或 `/v1/pair` 错 PIN)。
+- `401` 鉴权失败(无/错 token;或 `/v1/pair` 错 PIN → `bad_pin`)。
+- `403` `pairing_closed`:配对窗口未开(slice 3d-i;PC 端 `--pair` 重开)。
+- `429` `locked`:PIN 连错锁定中(slice 3d-i;带 `Retry-After`)。
 - `415` body 不是合法 WAV。
 - `503` 引擎未就绪(模型加载中)。
 - 错误体统一 `{ "error": "<code>", "detail": "<可选人读>" }`。
 
 ## 6. 后续(非 v1)
 - **服务器持久实例 ID**:✅ **3a 已落地** —— daemon 首启生成 UUID 存 `data/instance.json`,进 mDNS TXT `id=` + `/health`/`/v1/pair` 响应;手机配对存下 `id`,发现列表按 `id` 识别「已配对」高亮。
-  **待 3b**:连接前按 `id` 校验 + 不符/不可达则按 `id` 重新 mDNS 解析当前 IP(只认身份不认 IP → 解 IP 漂移 + 防串台,见 tiered §5.1)。
-- TLS:自签证书 + 配对响应回带证书指纹,手机端 pin。
-- Opus 上传(省带宽)、增量/断点续传、批量结果拉取。
-- 回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本文件(JSONL)。
-- 撤销/重配对端点;internet HTTPS(异地用自己的 PC)。
+  **3b ✅**:连接前按 `id` 校验 + 不符/不可达则按 `id` 重新 mDNS 解析当前 IP(只认身份不认 IP → 解 IP 漂移 + 防串台,见 tiered §5.1)。
+- TLS:✅ **slice 4 已落地** —— 自签证书 + 配对 TOFU 抓指纹 pin(见 §1)。
+- **已落地的还有**:3c PC_ONLY 档、3d-i 配对窗口/锁定、3d-ii 重转触发时机。
+- **后续(未做)**:Opus 上传(省带宽)、增量/断点续传、批量结果拉取;回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本 JSONL;撤销/重配对端点;`REMOTE_CA`/`TUNNEL` 异地端点(internet HTTPS / 隧道,见 §5.2)。

@@ -36,8 +36,12 @@ def main() -> None:
     # --pair:强制开配对窗口(即使已有配对设备)。默认仅首启(无设备)自动开窗。
     force_pair = "--pair" in sys.argv
     app = create_app(cfg, force_pair_window=force_pair)
-    # uvicorn 自己装 SIGINT/SIGTERM;lifespan 负责起停 mDNS
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="warning")
+    # uvicorn 自己装 SIGINT/SIGTERM;lifespan 负责起停 mDNS。
+    # slice 4:自签 HTTPS(手机按指纹 pin,见 §5.2)
+    uvicorn.run(
+        app, host=cfg.host, port=cfg.port, log_level="warning",
+        ssl_certfile=cfg.cert_file, ssl_keyfile=cfg.key_file,
+    )
 
 
 if __name__ == "__main__":

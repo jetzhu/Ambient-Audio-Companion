@@ -55,6 +55,7 @@ def create_app(cfg: Config, force_pair_window: bool = False) -> FastAPI:
         log.info(" AAC companion '%s'  v%s  protocol=%d", cfg.name, __version__, PROTOCOL_VERSION)
         log.info(" 引擎:%s   已配对设备:%d", engine.id, pairing.device_count())
         log.info(" 实例 ID: %s   (手机配对界面显示前 6 位 %s 供核对)", cfg.instance_id, cfg.instance_id[:6])
+        log.info(" TLS 自签证书指纹: %s…   (HTTPS;配对时手机 pin)", cfg.cert_fp[:12])
         if _pair_banner[0]:
             log.info(" 🔓 配对窗口已开 %.0f 分钟  PIN: %s   (手机配对时输入;窗口内可配多台)",
                      DEFAULT_WINDOW_S / 60, _pair_banner[1])
@@ -90,6 +91,7 @@ def create_app(cfg: Config, force_pair_window: bool = False) -> FastAPI:
             "engine": engine.id,
             "ready": engine.ready(),
             "id": cfg.instance_id,
+            "cert_fp": cfg.cert_fp,
         }
 
     @app.post("/v1/pair")
@@ -103,7 +105,10 @@ def create_app(cfg: Config, force_pair_window: bool = False) -> FastAPI:
         outcome, token = pairing.attempt_pair(str(body.get("pin", "")), device_name, _now_iso())
         if outcome is PairOutcome.OK:
             log.info("已配对新设备:%s", device_name)
-            return {"token": token, "companion_name": cfg.name, "protocol": PROTOCOL_VERSION, "id": cfg.instance_id}
+            return {
+                "token": token, "companion_name": cfg.name, "protocol": PROTOCOL_VERSION,
+                "id": cfg.instance_id, "cert_fp": cfg.cert_fp,
+            }
         if outcome is PairOutcome.CLOSED:
             log.info("拒绝配对:窗口未开(需 --pair 开窗)")
             return _err(403, "pairing_closed", "pairing window is closed; reopen on the PC")

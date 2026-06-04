@@ -27,12 +27,14 @@ class PcCompanionSttProvider(private val cfg: CompanionConfig) : CloudSttProvide
 
     override val name: String = "pc.companion(${cfg.name})"
 
-    // 局域网直连但 PC 跑大模型可能慢;给足超时
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .callTimeout(180, TimeUnit.SECONDS)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .build()
+    // 局域网直连但 PC 跑大模型可能慢;给足超时。slice 4:HTTPS + 按证书指纹 pin(§5.2)
+    private val http: OkHttpClient = com.jetzhu.aac.companion.CompanionTls.pinned(
+        OkHttpClient.Builder()
+            .callTimeout(180, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS),
+        cfg.certFp,
+    )
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 

@@ -10,6 +10,9 @@ uvicorn[standard]>=0.29
 # 局域网发现(mDNS)
 zeroconf>=0.131
 
+# 自签 TLS 证书(slice 4)
+cryptography>=42.0
+
 # 真转写引擎(可选,较重 ~数百 MB 模型按需下载)。
 # 不装也能跑 —— 默认 stub 引擎用于联调协议/配对/发现;装上后设 AAC_COMPANION_ENGINE=faster-whisper 启用。
 faster-whisper>=1.0

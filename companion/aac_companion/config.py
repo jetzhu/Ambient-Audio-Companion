@@ -32,6 +32,9 @@ class Config:
     compute_type: str    # faster-whisper 计算精度(int8/float16/...)
     pin: str | None      # 配对 PIN;None = 启动时随机生成
     instance_id: str     # 持久实例 ID(UUID hex),只认身份不认 IP(见 identity.py / tiered §5.1)
+    cert_file: str       # 自签 TLS 证书路径(slice 4)
+    key_file: str        # 私钥路径
+    cert_fp: str         # 证书 SHA-256 指纹(hex);配对时回带,手机 pin(§5.2)
 
     @property
     def data_dir(self) -> Path:
@@ -39,9 +42,12 @@ class Config:
 
 
 def load() -> Config:
+    from .cert import generate_or_load_cert
     from .identity import load_or_create_instance_id  # 局部 import,避免循环
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    instance_id = load_or_create_instance_id(DATA_DIR)
+    cert_file, key_file, cert_fp = generate_or_load_cert(DATA_DIR, instance_id)
     return Config(
         host=os.environ.get("AAC_COMPANION_HOST", "0.0.0.0"),
         port=int(os.environ.get("AAC_COMPANION_PORT", "8765")),
@@ -50,5 +56,8 @@ def load() -> Config:
         model=os.environ.get("AAC_COMPANION_MODEL", "base"),
         compute_type=os.environ.get("AAC_COMPANION_COMPUTE", "int8"),
         pin=os.environ.get("AAC_COMPANION_PIN") or None,
-        instance_id=load_or_create_instance_id(DATA_DIR),
+        instance_id=instance_id,
+        cert_file=cert_file,
+        key_file=key_file,
+        cert_fp=cert_fp,
     )

@@ -189,7 +189,10 @@
   **3d-ii ✅** 重转触发时机(用户可控,非硬编码):`RepassTrigger{ASAP/WIFI_CHARGING/MANUAL}`+「立即重转」按钮;RecordingService 30s ticker+屏亮+插电→maybeRunRepass 门控→drain(每轮重读时机);applyProfile 默认最省/最高质量=尽快、隐私=省电;真机 ASAP 自动逐段送 PC 命中回写,不等充电。**slice 3 全部完成。**
   + 新增 `OfflineSttModel.PC_ONLY`(**只走近端 PC、绝不回退付费云端**);「最省」配对后自动切 PC_ONLY、未配对→NONE,「隐私」配对后→PC_ONLY、未配对→端侧 Qwen;
   映射**动态**(配对/取消配对时重评估,非仅选预设那一刻)+ 回写;
-  4 TLS(自签+配对 pin 指纹,关掉明文"先发后拒"窗口)。
+  **4 ✅** TLS(自签 HTTPS + 配对 TOFU 抓证书指纹 pin),按**分层信任**模型(tiered §5.2)实现:
+  daemon 持久自签证书(cert.pem)+ uvicorn HTTPS,health/pair 回带 cert_fp;手机 CompanionTls TOFU 抓指纹(空退回 body)+ 之后 pin 校验(X509TrustManager,不校验主机名);
+  移除 usesCleartextTraffic(代码无 http://)彻底关明文。reach/transport/identity 三层正交,信任按端点(现 LAN_SELFSIGNED,后期 REMOTE_CA/TUNNEL 可加);pin 绑 id 非 IP。
+  真机:HTTPS 配对抓 `50bbb0d6…`→pinned 转写 95ms 命中,空/错指纹被拒。**companion slice 1–4 全部完成。**
 - **同网防串台(已定,slice 3 实现)**:PIN(配对门槛)+ token(调用门槛)已让"连错=401 fail-safe";再加**持久实例 ID**(daemon UUID 进 mDNS TXT `id=`,
   配对存下,连接按 id 校验/重解析)做到**只认身份不认 IP**;TLS 证书 pin(slice 4)再堵明文窗口。发现列表 UX:**永远列全部、绝不按 id 过滤**(换机看得到新的;信任靠 PIN+ID,不靠藏),已配对那台仅高亮置顶标「已配对」(按 id 识别)当便利提示。
   **PIN 加固(C,slice 3)**:配对默认关,**首启自动开窗 5min**(`paired.json` 空时)到点关、`--pair` 重开;每次开窗轮换新 6 位 PIN;失败 **5 次→锁 60s+指数退避**;开窗时 PC 打印 PIN+服务器名+id 短码、手机配对框显示名+id 短码供两边核对(证书指纹随 slice 4)。

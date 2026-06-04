@@ -100,8 +100,8 @@ companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 
   - **3c ✅ `OfflineSttModel.PC_ONLY`**:新增枚举档(只走 companion、`CloudSttRouter.transcribeCompanionOnly` 绝不回退付费云端;`QwenReprocessor` PC_ONLY 档,PC 不在则跳过)。`applyProfile`/`reapplyOfflineForProfile` companion-aware:最省/隐私 **配对后自动切 PC_ONLY、取消配对/停用退回 NONE/端侧 Qwen**(动态,pair/unpair/启停 即时重评估)。设置离线档增「近端 PC」单选(未配对置灰)。真机验证:套最省→自动选 PC_ONLY;触发重转「后端=pc-only」,20 段真实音频(最大 3.4MB/108s)经 companion 命中回写 ✨,全程零云端。
   - **3d-i ✅ PIN 加固**(daemon):配对窗口(默认关;首启无设备自动开 5min / `--pair` 强制开;到点自动关)+ 每次开窗轮换 PIN + 暴力锁定(连错 5 次→429+60s 指数退避,每次 0.3s 延时)+ 窗口关→403 `pairing_closed` + 启动日志/手机对话框显示 id 短码核对。冒烟 17/17(含锁定/关窗);真机 daemon 已有设备时启动即「🔒 窗口已关」。
   - **3d-ii ✅ 重转触发时机(用户可控)**:不再硬编码"仅 Wi-Fi+充电",改为正交设置 `RepassTrigger {ASAP 尽快 / WIFI_CHARGING 省电 / MANUAL 手动}`(与"引擎"独立)+「立即重转」按钮。`RecordingService` 30s ticker + 屏亮 + 插电广播 → `maybeRunRepass`(按时机门控:MANUAL 不自动、WIFI_CHARGING 需充电+不计费 Wi-Fi、ASAP 联网即跑)→ `QwenReprocessor.drain`(每轮重读时机,切手动/掉条件即停;引擎可达性自跳过)。`applyProfile` 默认:最省/最高质量→尽快,隐私→省电。真机:套最省→自动选尽快;ASAP 下 ticker **自动**把实时段(真实音频 ~0.5MB/17s)逐段送 companion「命中」回写 ✨,**不等充电**;切手动即停。
-- **slice 4**(待):TLS(自签 + 配对时 pin 证书指纹)—— 同时关掉 §5.1 里"明文下音频先发后被拒"的最后窗口。
-- **TLS 现状**:slice 1 仅 HTTP,信任局域网;TLS 推迟到 slice 4。
+- **slice 4 ✅ TLS(自签 + 指纹 pin)**:daemon 持久自签证书(`data/cert.pem`,指纹稳)+ uvicorn HTTPS;`/health`/`/v1/pair` 回带 `cert_fp`。手机 `CompanionTls`:配对 TOFU(trust-all 抓握手指纹,空则退回 body `cert_fp`)+ 之后所有调用按指纹 pin(`X509TrustManager`,自签 IP 不校验主机名)。**移除 `usesCleartextTraffic`**(代码内已无 `http://`)→ 彻底关掉明文窗口。按 §5.2 分层信任落地(`LAN_SELFSIGNED` 档),为异地端点留 seam。真机:HTTPS 配对抓指纹 `50bbb0d6…`→ pinned 转写 95ms 命中;空/错指纹被拒(MITM 防护生效)。
+- **companion 功能(slice 1–4)全部完成。**
 
 ### 5.1 多服务器同网防串台(实例 ID 绑定)— 已定,slice 3 实现
 
@@ -127,6 +127,25 @@ companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 
 - **PIN 轮换**:每次开窗**现生成新随机 6 位 PIN**(不复用旧的)并显示。
 - **暴力防护**:连续失败 **5 次 → 锁定冷却 60s 起 + 指数退避**;每次尝试加小固定延迟。全局计数(配对稀有,不按 IP,避免换源绕开)。
 - **身份核对(UI)**:开窗时 PC 端显眼打印 PIN + 服务器名 + **实例 ID 短码**(slice 3 的 `id` 前 6 位);手机配对框显示服务器名 + id 短码,两边短码一核对即确认配对的是自己那台(slice 4 起再加证书指纹)。
+
+### 5.2 分层信任模型(slice 4 ✅ 已实现 `LAN_SELFSIGNED`;异地 HTTPS 端点不冲突)
+
+**三层正交,别混为一谈**:
+1. **可达(reach)**:怎么连到 —— 局域网 mDNS+IP(现在);异地 = 用户配的远程 URL / 隧道(后期)。
+2. **传输安全(transport)**:这一跳的加密 + 防 MITM —— 自签+pin(局域网);真 CA 证书(公网端点);或隧道自带加密(WireGuard/Tailscale)。
+3. **身份+鉴权(identity/auth)**:是不是我那台 + 准不准 —— **实例 id(3a)+ bearer token**,**与传输无关**,LAN/远程/隧道一致。
+
+**slice 4 只动第 2 层的局域网档**;异地端点是第 1 层 + 它自己的第 2 层;第 3 层恒为粘合剂。三者叠加、不冲突。
+
+**关键规则(避免把自己焊死)**:信任要**按端点/连接模式**存,**不是**全局"永远只信这一个指纹"。每台 companion 存一个 `connTrust` 模式:
+- `LAN_SELFSIGNED`(slice 4 实现):pin 配对时抓到的证书 SHA-256 指纹(局域网 IP 无公共 CA)。
+- `REMOTE_CA`(后期):公网域名/DDNS 上真 CA 证书 → 标准校验。
+- `TUNNEL`(后期):隧道已加密,HTTP 可明文走隧道(同"信任链路"),token+id 仍鉴权。
+→ 这是 3b "认身份不认地址"的自然延伸:一个身份(id)可经**多个端点**到达,各带自己的传输/信任;手机优先 LAN(mDNS),离网时回退到配置的远程端点。
+
+**首次配对 = TOFU**:配对时手机用 trust-all(仍 HTTPS 加密)连 daemon,**PIN 通过(带外人工验证)**后抓取实际证书指纹存下 pin;此后所有调用按 pin 校验 → 挡 MITM。PIN + id 短码就是"你 pin 的是对的那台"的带外保证。
+
+**与已建部分的衔接**:pin 绑 **id**(非 IP)→ 3b 的 IP 漂移重解析仍生效(同证书、新 IP、pin 仍匹配);自签证书**持久化**(`data/` 存,像 `instance.json`,指纹跨重启/IP 稳定),CN/SAN 内嵌 id。
 
 ## 6. 同步触发 — 已定
 

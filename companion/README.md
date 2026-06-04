@@ -57,11 +57,13 @@ python -m aac_companion
 .venv\Scripts\python -m tests.smoke_test
 ```
 
-## 状态(slice 进度)
-- **slice 1 ✅**:协议 v1 + daemon(HTTP + mDNS 广播 + 一次性配对 + stub/faster-whisper 引擎)。可 curl 联调。
-- slice 2(待):手机端 `PcCompanionSttProvider` + mDNS 发现 + 配对 UI + 回写 Room。
-- slice 3(待):同步触发(Wi-Fi+充电)+ 接入 `OfflineSttModel=PC` 重转槽。
-- slice 4(待):TLS(自签 + 配对时 pin 证书指纹)。
+## 状态(slice 进度)— **全部完成**(详见 docs/tiered-architecture.md §5 / ADR-018)
+- **slice 1 ✅**:协议 v1 + daemon(mDNS 广播 + 一次性配对 + stub/faster-whisper 引擎)。
+- **slice 2 ✅**:手机端 `PcCompanionSttProvider`(镜像 `CloudSttProvider`)+ mDNS 发现 + 配对 UI。
+- **slice 3 ✅**:实例 ID 绑定 + 按 id 校验/重解析(IP 漂移自愈)+ `OfflineSttModel.PC_ONLY` + PIN 加固(配对窗口/锁定)+ 重转触发时机(尽快/Wi-Fi+充电/手动)+ 立即重转。
+- **slice 4 ✅**:**自签 HTTPS + 配对 TOFU 指纹 pin**(分层信任 §5.2 的 `LAN_SELFSIGNED`);明文已彻底关闭。
+
+> ⚠️ 配对窗口默认关闭:首启(无配对设备)自动开 5 分钟;之后要新配对用 **`python -m aac_companion --pair`** 重开。
 
 ## 版本
-独立版本线:`companion-vX.Y.Z`(手机 app 是 `vX.Y.Z`)。slice 1 = `companion-v0.1.0`。
+独立版本线:`companion-vX.Y.Z`(手机 app 是 `vX.Y.Z`)。slice 1 = `companion-v0.1.0`;slice 2–4 = `companion-v0.2.0`(待打)。

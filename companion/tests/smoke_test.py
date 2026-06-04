@@ -68,6 +68,8 @@ def main() -> int:
     check("health.engine == stub", r.json().get("engine") == "stub")
     iid = r.json().get("id")
     check("health.id 非空(实例 ID)", bool(iid), f"id={iid}")
+    fp = r.json().get("cert_fp")
+    check("health.cert_fp 64 位 hex(自签证书指纹)", isinstance(fp, str) and len(fp) == 64, f"len={len(fp or '')}")
 
     # 2) 未鉴权访问转写 → 401
     r = client.post("/v1/transcribe", content=wav)
