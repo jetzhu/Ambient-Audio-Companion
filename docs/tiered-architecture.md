@@ -147,6 +147,32 @@ companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 
 
 **与已建部分的衔接**:pin 绑 **id**(非 IP)→ 3b 的 IP 漂移重解析仍生效(同证书、新 IP、pin 仍匹配);自签证书**持久化**(`data/` 存,像 `instance.json`,指纹跨重启/IP 稳定),CN/SAN 内嵌 id。
 
+### 5.3 近端 PC 高质量重转引擎 + RAG 输入质量(已定,对应 ADR-019)
+
+companion 重转引擎当前仅 **stub**,需选真引擎。但下游是 **KB/RAG + LLM 问答** → **裸 WER 不是北极星**:
+**实体/专名/数字 + 说话人 + 标点** 对检索质量影响更大(LLM 容忍虚词错,实体错毒化检索)。场景:中英 + **zh↔en 句内混说**、长时多说话人。
+
+**引擎候选(自托管,按机器档)**:
+
+| 档 | zh/zh-en 默认 | 英文(可选,仅实测有差距才加) | diarization |
+|---|---|---|---|
+| **GPU PC** | **FireRedASR2-LLM**(自带 punct/LID/VAD)/ Qwen3-ASR-1.7B | Canary-Qwen-2.5B | Sortformer v2 |
+| **CPU PC** | **FireRedASR2-AED(1.1B)/ Qwen3-ASR-0.6B** + faster-whisper int8 兜底 | Parakeet-TDT-0.6B | pyannote 3.1 |
+
+- **起步默认 = Qwen3-ASR**(已集成,低摩擦);**FireRedASR2 作挑战者,先在自有 zh-en 数据 benchmark 再定最终默认**(用户定)。
+- **不做 per-language 硬路由**(句内混说会切错)→ 用单个 bilingual code-switch-native 模型。
+- **不做 ROVER ensemble** → "max" 档改 **post-ASR LLM GER**(N-best+hotwords→标点+实体订正+顺滑;复用已有 LLM,NE WER 实测可降 ~30%)。
+
+**RAG 输入三大杠杆(比裸 WER 更关键)**:
+1. **context biasing / hotwords** —— 注入用户人名/项目/术语(从联系人 + KB 收割);最高 ROI,top LLM-ASR 均支持热词。
+2. **diarization(谁说的)** —— pyannote 3.1(CPU)/ Sortformer v2(GPU);说话人标签进 RAG 元数据(支持"Alice 说了啥")。
+3. **GER LLM 清洗** —— 见上;"max"质量档。
+
+**引擎选择 PC 侧自管**(PC 才知道自己 CPU/GPU/模型);手机只传 audio + `lang` 提示 + `quality` 提示(由 `RepassTrigger` 派生:尽快→fast,省电/overnight→accurate)。capability detect:GPU→LLM 引擎+Sortformer+overnight GER;CPU→AED/0.6B+pyannote。
+
+**分阶段**:**P1** 引擎(benchmark Qwen3-ASR vs FireRedASR2 定默认)+ hotword 注入;**P2** diarization + 说话人元数据;**P3** opt-in GER pass(丢弃 ROVER)。
+⚠️ 专家评审的具体 SOTA(FireRedASR2 版本/许可/数值)来自早-2026 web,**实现时须自有数据复核**;策略稳健。
+
 ## 6. 同步触发 — 已定
 
 - **现阶段**:仅 **Wi-Fi + 充电** 时自动同步(最省心、最省电)。

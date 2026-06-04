@@ -100,4 +100,6 @@ companion 启动时生成/打印一个 6 位 PIN;手机配对时必须出示。
   **3b ✅**:连接前按 `id` 校验 + 不符/不可达则按 `id` 重新 mDNS 解析当前 IP(只认身份不认 IP → 解 IP 漂移 + 防串台,见 tiered §5.1)。
 - TLS:✅ **slice 4 已落地** —— 自签证书 + 配对 TOFU 抓指纹 pin(见 §1)。
 - **已落地的还有**:3c PC_ONLY 档、3d-i 配对窗口/锁定、3d-ii 重转触发时机。
+- **引擎/RAG 质量增量(ADR-019,未做)**:`/v1/transcribe` 加可选 `?quality=fast|accurate`(由手机 `RepassTrigger` 派生;PC 据此 × 语言 × 自身算力选引擎/模型档);
+  配对或推送时手机下发 **hotword/context 列表**(用户人名/项目/术语,提实体准确度);回写携 **N-best**(供 GER)+ **说话人标签**(diarization 元数据,供 RAG)。引擎选择恒在 **PC 侧**(`lang` 仅作偏置,不硬切)。
 - **后续(未做)**:Opus 上传(省带宽)、增量/断点续传、批量结果拉取;回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本 JSONL;撤销/重配对端点;`REMOTE_CA`/`TUNNEL` 异地端点(internet HTTPS / 隧道,见 §5.2)。

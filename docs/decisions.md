@@ -196,4 +196,26 @@
 - **同网防串台(已定,slice 3 实现)**:PIN(配对门槛)+ token(调用门槛)已让"连错=401 fail-safe";再加**持久实例 ID**(daemon UUID 进 mDNS TXT `id=`,
   配对存下,连接按 id 校验/重解析)做到**只认身份不认 IP**;TLS 证书 pin(slice 4)再堵明文窗口。发现列表 UX:**永远列全部、绝不按 id 过滤**(换机看得到新的;信任靠 PIN+ID,不靠藏),已配对那台仅高亮置顶标「已配对」(按 id 识别)当便利提示。
   **PIN 加固(C,slice 3)**:配对默认关,**首启自动开窗 5min**(`paired.json` 空时)到点关、`--pair` 重开;每次开窗轮换新 6 位 PIN;失败 **5 次→锁 60s+指数退避**;开窗时 PC 打印 PIN+服务器名+id 短码、手机配对框显示名+id 短码供两边核对(证书指纹随 slice 4)。
-- **版本线**:companion 独立 tag `companion-vX.Y.Z`;slice 1 = `companion-v0.1.0`(待用户确认后打)。
+- **版本线**:companion 独立 tag `companion-vX.Y.Z`;slice 1 = `companion-v0.1.0`;slice 2–4 = `companion-v0.2.0`(已打、已推 jetzhu/Ambient-Audio-Companion)。
+
+## ADR-019:companion 高质量重转引擎选型 + RAG 输入质量(hotwords / diarization / GER)
+- **日期**:2026-06-04
+- **背景**:companion 重转引擎当前仅 stub,需选真引擎降 WER;但下游是**知识库/RAG + LLM 问答**,
+  经 ASR 专家评审(2026-06-04)结论:**裸 WER 不是北极星 —— 实体/专名/数字准确度 + 说话人 + 标点**
+  对检索质量影响更大(LLM 容忍虚词错,但实体错会毒化检索)。语言场景:**中英 + zh↔en 句内混说**,长时全天音频,多说话人。
+- **决策(全图)**:
+  - **引擎按机器档可插拔**:GPU 档 zh/zh-en 候选 **FireRedASR2-LLM**(自带 punct/LID/VAD)或 **Qwen3-ASR-1.7B**;
+    CPU 档 **FireRedASR2-AED(1.1B)/ Qwen3-ASR-0.6B / faster-whisper int8**(Qwen3-ASR-1.7B 实际 GPU-only,不在 CPU 承诺)。
+    Qwen3-ASR 已集成 = **起步默认**;**FireRedASR2 作为挑战者,先在自有 zh-en 数据上 benchmark,再定最终默认**(用户定:benchmark first)。
+  - **不做 per-language 硬路由**:zh↔en 句内混说会切错;用**单个 bilingual code-switch-native 模型**。英文专路(Canary-Qwen)仅在实测有差距才加。
+  - **不做 ROVER ensemble**:LLM-decoder 输出对齐脆弱常抬 CER;"max"档改为 **post-ASR LLM GER**(N-best + hotwords → 标点+实体订正+顺滑),复用已有 LLM 通路(实测 NE WER 可降 ~30%)。
+  - **RAG 输入三大杠杆(比裸 WER 更关键)**:① **context biasing / hotwords** —— 注入用户人名/项目/术语(从联系人 + KB 收割),最高 ROI,top LLM-ASR 均支持热词;
+    ② **diarization(谁说的)** —— pyannote 3.1(CPU)/ NVIDIA Sortformer v2(GPU,Mandarin/重叠更强),说话人标签进 RAG 元数据;③ **GER LLM 清洗**(见上)。
+  - **引擎选择 PC 侧自管**(PC 才知道自己 CPU/GPU/装了哪些模型);手机只传 **audio + lang 提示 + quality 提示**(由 `RepassTrigger` 派生:尽快→fast,省电/overnight→accurate)。`lang` 只作热词/路由偏置,不硬切。
+  - **capability detection**:GPU → LLM 引擎 + Sortformer + overnight GER;CPU → AED/0.6B + pyannote,GER 限插电/空闲。
+- **分阶段**:**P1** 引擎(benchmark Qwen3-ASR vs FireRedASR2 定默认)+ **hotword/context 注入**(先上,RAG 最高 ROI);
+  **P2** diarization + 说话人元数据(英文专路仅实测后加);**P3** opt-in **GER pass**(N-best+hotwords)。**丢弃 ROVER**。
+- **否决**:per-language 硬路由(code-switch 不利)、ROVER ensemble、把 Qwen3-ASR-1.7B 当 CPU 可跑、SODA/Google 进 PC 引擎集(那是☁️云端档,违近端免费/私有)。
+- **注意**:专家评审引用了**早-2026 web 来源**的具体 SOTA(FireRedASR2 版本/许可/数值、部分 arXiv ID 在知识截止之后),
+  **实现时须在自有 zh-en 数据复核**;但**策略稳健**(bilingual>router、GER>ROVER、实体/说话人>裸 WER、PC 侧自管引擎)。
+- **协议增量(未做)**:`/v1/transcribe` 加可选 `quality`(fast/accurate);配对/推送时手机下发 **hotword 列表**;回写携 **N-best + 说话人标签**;见 protocol §6。
