@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 判断网络是否计费(首启模型下载只在 Wi-Fi 自动跑)-->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 近端 PC companion(ADR-018):mDNS 发现需多播锁,提升部分设备 NSD 可靠性 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- 来电监听:通话时自动暂停录音(隐私+防录对方)。
          READ_PHONE_STATE 是 runtime permission,需要用户授权才能拿到 OFFHOOK/RINGING。 -->
@@ -35,6 +37,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AAC"
+        android:usesCleartextTraffic="true"
         tools:targetApi="33">
 
         <activity

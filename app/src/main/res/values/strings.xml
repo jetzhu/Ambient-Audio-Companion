@@ -203,6 +203,27 @@
     <string name="set_gemini_reuse_note">Gemini 复用上面「云端 LLM」里的 Gemini key。</string>
     <string name="set_dashscope_warn">⚠ 音频会上传到阿里云(数据出境);默认关,需手动开。</string>
 
+    <!-- 近端 PC companion(ADR-018,slice 2)-->
+    <string name="cancel">取消</string>
+    <string name="set_companion">近端 PC(companion)</string>
+    <string name="set_companion_desc">把高质量重转交给同局域网的自有 PC:不耗手机电、零云端费用、数据不出局域网。配对后,云端 STT 会优先走 PC。需在 PC 上跑 companion(见仓库 companion/)。</string>
+    <string name="companion_search_pair">搜索并配对局域网 PC</string>
+    <string name="companion_test">测试连接</string>
+    <string name="companion_unpair">取消配对</string>
+    <string name="companion_checking">检测中…</string>
+    <string name="companion_ok">在线</string>
+    <string name="companion_unreachable">不可达</string>
+    <string name="companion_pair_title">配对近端 PC</string>
+    <string name="companion_searching">正在搜索局域网内的 companion…</string>
+    <string name="companion_manual">找不到?手动输入地址</string>
+    <string name="companion_host">主机 / IP</string>
+    <string name="companion_port">端口</string>
+    <string name="companion_pin">配对 PIN(6 位)</string>
+    <string name="companion_pin_hint">PIN 在 PC 端 companion 启动日志里。</string>
+    <string name="companion_need_pin">请选目标并输入至少 4 位 PIN</string>
+    <string name="companion_do_pair">配对</string>
+    <string name="companion_pairing">配对中…</string>
+
     <!-- 问答 -->
     <string name="query_desc">选时间窗 → 输入问题 → Claude 基于转写记录回答。v0.1 没上 FTS5,整段时间窗喂给 Claude;200K context 应付一天没问题。</string>
     <string name="query_placeholder">例:今天我说了什么关于 AAC 测试的事?</string>

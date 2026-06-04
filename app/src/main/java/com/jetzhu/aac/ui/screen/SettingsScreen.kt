@@ -103,6 +103,12 @@ fun SettingsScreen() {
     var cloudDashscopeOn by remember { mutableStateOf(true) }
     var cloudSttOrder by remember { mutableStateOf(ApiKeyStore.CloudSttProviderId.entries.toList()) }
 
+    // 近端 PC companion(ADR-018,slice 2)
+    var companionCfg by remember { mutableStateOf(ApiKeyStore.getCompanion(context)) }
+    var companionOn by remember { mutableStateOf(ApiKeyStore.isCompanionEnabled(context)) }
+    var showPairDialog by remember { mutableStateOf(false) }
+    var companionHealth by remember { mutableStateOf<String?>(null) }
+
     // B-ui 速率限制(RPM,空=自动)
     var rpmClaude by remember { mutableStateOf("") }
     var rpmGemini by remember { mutableStateOf("") }
@@ -981,6 +987,70 @@ fun SettingsScreen() {
                     )
                 }
             }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        // --- 近端 PC companion(ADR-018,slice 2):mDNS 发现 + 一次性配对 ---
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.set_companion), style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(R.string.set_companion_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val cfg = companionCfg
+            if (cfg == null) {
+                OutlinedButton(onClick = { showPairDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.companion_search_pair))
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${cfg.name}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${cfg.host}:${cfg.port}" + (companionHealth?.let { "  ·  $it" } ?: ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = companionOn,
+                        onCheckedChange = { on -> companionOn = on; ApiKeyStore.setCompanionEnabled(context, on) },
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            companionHealth = context.getString(R.string.companion_checking)
+                            scope.launch {
+                                companionHealth = when (val r = com.jetzhu.aac.companion.CompanionClient.health(cfg)) {
+                                    is com.jetzhu.aac.core.AacResult.Success ->
+                                        "${context.getString(R.string.companion_ok)} · ${r.value.engine ?: "?"}"
+                                    is com.jetzhu.aac.core.AacResult.Failure ->
+                                        "${context.getString(R.string.companion_unreachable)}: ${r.error.message}"
+                                }
+                            }
+                        },
+                    ) { Text(stringResource(R.string.companion_test)) }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { ApiKeyStore.clearCompanion(context); companionCfg = null; companionHealth = null },
+                    ) { Text(stringResource(R.string.companion_unpair)) }
+                }
+            }
+        }
+
+        if (showPairDialog) {
+            CompanionPairingDialog(
+                onDismiss = { showPairDialog = false },
+                onPaired = { cfg ->
+                    ApiKeyStore.setCompanion(context, cfg)
+                    companionCfg = cfg
+                    companionOn = true
+                    showPairDialog = false
+                },
+            )
         }
 
         Spacer(Modifier.height(16.dp))

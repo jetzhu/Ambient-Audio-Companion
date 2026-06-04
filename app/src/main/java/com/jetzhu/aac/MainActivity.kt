@@ -195,6 +195,20 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "test_companion" -> {
+                // 合成 2s 正弦 WAV → 走 CloudSttRouter.transcribe(应优先命中已配对的近端 PC)。
+                // 独立验证 PcCompanionSttProvider + 路由,不依赖 DB 待重转段状态。
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val sr = 16_000
+                    val pcm = FloatArray(sr * 2) { (0.3 * kotlin.math.sin(2 * Math.PI * 440 * it / sr)).toFloat() }
+                    val wav = com.jetzhu.aac.stt.WavEncoder.pcm16Wav(pcm, sr)
+                    Logger.i(TAG, "test_companion: 合成 WAV ${wav.size}B → CloudSttRouter.transcribe …")
+                    val r = com.jetzhu.aac.stt.CloudSttRouter.transcribe(applicationContext, wav, "auto")
+                    Logger.i(TAG, "test_companion 结果: $r")
+                }
+                return true
+            }
             "set_primary_qwen" -> {
                 com.jetzhu.aac.query.ApiKeyStore.setPrimarySttModel(
                     applicationContext,

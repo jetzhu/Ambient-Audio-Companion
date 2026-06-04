@@ -203,6 +203,27 @@
     <string name="set_gemini_reuse_note">Gemini reuses the Gemini key from Cloud LLM above.</string>
     <string name="set_dashscope_warn">⚠ Audio is uploaded to Alibaba Cloud (data leaves the device); off by default.</string>
 
+    <!-- Near-end PC companion (ADR-018, slice 2) -->
+    <string name="cancel">Cancel</string>
+    <string name="set_companion">Near-end PC (companion)</string>
+    <string name="set_companion_desc">Offload high-quality re-pass to your own PC on the same LAN: no phone battery drain, zero cloud cost, audio never leaves your network. Once paired, cloud STT prefers the PC. Run the companion on your PC (see companion/ in the repo).</string>
+    <string name="companion_search_pair">Search &amp; pair a LAN PC</string>
+    <string name="companion_test">Test connection</string>
+    <string name="companion_unpair">Unpair</string>
+    <string name="companion_checking">Checking…</string>
+    <string name="companion_ok">Online</string>
+    <string name="companion_unreachable">Unreachable</string>
+    <string name="companion_pair_title">Pair a near-end PC</string>
+    <string name="companion_searching">Searching the LAN for a companion…</string>
+    <string name="companion_manual">Not found? Enter address manually</string>
+    <string name="companion_host">Host / IP</string>
+    <string name="companion_port">Port</string>
+    <string name="companion_pin">Pairing PIN (6 digits)</string>
+    <string name="companion_pin_hint">The PIN is in the companion startup log on the PC.</string>
+    <string name="companion_need_pin">Pick a target and enter a PIN (≥4 digits)</string>
+    <string name="companion_do_pair">Pair</string>
+    <string name="companion_pairing">Pairing…</string>
+
     <!-- Ask -->
     <string name="query_desc">Pick a window → ask → Claude answers from your transcripts. v0.1 has no FTS5; the whole window is fed to Claude — a 200K context handles a day fine.</string>
     <string name="query_placeholder">e.g. What did I say about AAC testing today?</string>

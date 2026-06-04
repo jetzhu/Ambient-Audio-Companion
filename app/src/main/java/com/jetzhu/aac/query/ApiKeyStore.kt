@@ -50,6 +50,12 @@ object ApiKeyStore {
     private const val KEY_REALTIME_STT_CLOUD = "realtime_stt_cloud"     // 实时转写用云端(关本地,最高质量)
     private const val KEY_SELECTED_PROFILE = "selected_profile"         // 用途预设(Profile);手动改工作流→CUSTOM
     private const val KEY_KEEP_AUDIO = "keep_audio"                     // 是否保留音频落盘(仅文字模式=false)
+    // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
+    private const val KEY_COMPANION_NAME = "companion_name"
+    private const val KEY_COMPANION_HOST = "companion_host"
+    private const val KEY_COMPANION_PORT = "companion_port"
+    private const val KEY_COMPANION_TOKEN = "companion_token"
+    private const val KEY_COMPANION_ENABLED = "companion_enabled"
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -511,6 +517,50 @@ object ApiKeyStore {
                 CloudSttProviderId.DASHSCOPE -> getDashScopeKey(context) != null
             }
         }
+
+    // --- 近端 PC companion(ADR-018,slice 2)---
+    // companion 不进 CloudSttProviderId 枚举;它是「免费 + 本地」的优先档,由 CloudSttRouter 在云端链之前先试。
+
+    /** 已配对的 companion;未配对(无 host/token)返回 null。 */
+    fun getCompanion(context: Context): com.jetzhu.aac.companion.CompanionConfig? {
+        val p = getPrefs(context)
+        val host = p.getString(KEY_COMPANION_HOST, null)?.takeIf { it.isNotBlank() } ?: return null
+        val token = p.getString(KEY_COMPANION_TOKEN, null)?.takeIf { it.isNotBlank() } ?: return null
+        return com.jetzhu.aac.companion.CompanionConfig(
+            name = p.getString(KEY_COMPANION_NAME, host) ?: host,
+            host = host,
+            port = p.getInt(KEY_COMPANION_PORT, 8765),
+            token = token,
+        )
+    }
+
+    fun setCompanion(context: Context, cfg: com.jetzhu.aac.companion.CompanionConfig) {
+        getPrefs(context).edit()
+            .putString(KEY_COMPANION_NAME, cfg.name)
+            .putString(KEY_COMPANION_HOST, cfg.host)
+            .putInt(KEY_COMPANION_PORT, cfg.port)
+            .putString(KEY_COMPANION_TOKEN, cfg.token)
+            .putBoolean(KEY_COMPANION_ENABLED, true)
+            .apply()
+    }
+
+    fun clearCompanion(context: Context) {
+        getPrefs(context).edit()
+            .remove(KEY_COMPANION_NAME).remove(KEY_COMPANION_HOST).remove(KEY_COMPANION_PORT)
+            .remove(KEY_COMPANION_TOKEN).remove(KEY_COMPANION_ENABLED)
+            .apply()
+    }
+
+    fun isCompanionEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_COMPANION_ENABLED, true)
+
+    fun setCompanionEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_COMPANION_ENABLED, enabled).apply()
+    }
+
+    /** companion 是否当下可用(已配对 + 启用)。CloudSttRouter 用它决定是否优先试 PC。 */
+    fun isCompanionUsable(context: Context): Boolean =
+        isCompanionEnabled(context) && getCompanion(context) != null
 
     fun getSliceDurationMs(context: Context): Long {
         return getPrefs(context).getLong(KEY_SLICE_DURATION_MS, SliceDuration.MEDIUM.ms)
