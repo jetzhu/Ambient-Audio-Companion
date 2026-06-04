@@ -16,7 +16,44 @@ RAG / LLM-Wiki 构建、本地 LLM 问答。完全由用户控制 → 隐私;无
 仅 **Wi-Fi + 充电** 时自动(手机侧策略)。配好 HTTPS 后再加手动 / 随时自动选项。
 
 ## 协议
-与手机端共享的同步契约见 [`../protocol/`](../protocol/)(语言中立,两端照同一份实现)。
+与手机端共享的同步契约见 [`../protocol/sync-protocol.md`](../protocol/sync-protocol.md)(语言中立,两端照同一份实现)。
+**设计要点**:companion 转写端点刻意镜像手机端 `CloudSttProvider` 接口 → 手机端只需加一个
+`PcCompanionSttProvider`,复用整条 `CloudSttRouter` / 离线重转管线。companion = 局域网里的云端 STT provider。
+
+## 运行(slice 1 已可跑)
+
+```bash
+cd companion
+python -m venv .venv
+.venv\Scripts\activate              # Windows;mac/linux: source .venv/bin/activate
+pip install -r requirements.txt     # faster-whisper 较重;只想联调协议可先只装 fastapi uvicorn[standard] zeroconf
+python -m aac_companion
+```
+
+启动后日志会打印**配对 PIN**(手机配对时输入)。环境变量(均可选):
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `AAC_COMPANION_PORT` | `8765` | 监听端口 |
+| `AAC_COMPANION_NAME` | 主机名 | 配对界面显示的友好名 |
+| `AAC_COMPANION_ENGINE` | `stub` | `stub`(无模型占位,联调用)/ `faster-whisper`(真转写) |
+| `AAC_COMPANION_MODEL` | `base` | faster-whisper 模型尺寸(tiny/base/small/medium/large-v3) |
+| `AAC_COMPANION_PIN` | 随机 | 固定配对 PIN(否则每次启动随机) |
+
+### 端点(详见协议文档)
+`GET /health` · `POST /v1/pair` · `POST /v1/transcribe` · `POST /v1/transcribe-translate`
+
+### 冒烟测试
+进程内跑完整 HTTP 链路(无需真端口/模型):
+```bash
+.venv\Scripts\python -m tests.smoke_test
+```
+
+## 状态(slice 进度)
+- **slice 1 ✅**:协议 v1 + daemon(HTTP + mDNS 广播 + 一次性配对 + stub/faster-whisper 引擎)。可 curl 联调。
+- slice 2(待):手机端 `PcCompanionSttProvider` + mDNS 发现 + 配对 UI + 回写 Room。
+- slice 3(待):同步触发(Wi-Fi+充电)+ 接入 `OfflineSttModel=PC` 重转槽。
+- slice 4(待):TLS(自签 + 配对时 pin 证书指纹)。
 
 ## 版本
-独立版本线:`companion-vX.Y.Z`(手机 app 是 `vX.Y.Z`)。
+独立版本线:`companion-vX.Y.Z`(手机 app 是 `vX.Y.Z`)。slice 1 = `companion-v0.1.0`。

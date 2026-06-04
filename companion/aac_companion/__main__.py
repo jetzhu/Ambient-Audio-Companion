@@ -1,0 +1,42 @@
+"""入口:python -m aac_companion
+
+环境变量(均可选):
+  AAC_COMPANION_HOST     绑定地址(默认 0.0.0.0,局域网可达)
+  AAC_COMPANION_PORT     端口(默认 8765)
+  AAC_COMPANION_NAME     友好名(默认主机名)
+  AAC_COMPANION_ENGINE   stub | faster-whisper(默认 stub)
+  AAC_COMPANION_MODEL    faster-whisper 模型尺寸(默认 base)
+  AAC_COMPANION_COMPUTE  faster-whisper 精度(默认 int8)
+  AAC_COMPANION_PIN      固定配对 PIN(默认每次启动随机)
+"""
+from __future__ import annotations
+
+import logging
+import sys
+
+import uvicorn
+
+from .config import load
+from .server import create_app
+
+
+def main() -> None:
+    # Windows 控制台默认 cp1252,打不出中文 → 强制 UTF-8
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    cfg = load()
+    app = create_app(cfg)
+    # uvicorn 自己装 SIGINT/SIGTERM;lifespan 负责起停 mDNS
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

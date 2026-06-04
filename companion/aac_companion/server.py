@@ -1,0 +1,123 @@
+"""FastAPI 应用:/health、/v1/pair、/v1/transcribe、/v1/transcribe-translate。
+
+镜像手机端 CloudSttProvider 接口(见 protocol/sync-protocol.md)。
+"""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI, Header, Request
+from fastapi.responses import JSONResponse
+
+from . import PROTOCOL_VERSION, __version__
+from .config import Config
+from .discovery import Advertiser
+from .engine import BadWav, build_engine
+from .pairing import PairingStore, generate_pin
+
+log = logging.getLogger("aac.server")
+
+
+class _Unauthorized(Exception):
+    """鉴权失败 → 由 exception handler 统一成 401 JSON。"""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _err(status: int, code: str, detail: str | None = None) -> JSONResponse:
+    body = {"error": code}
+    if detail:
+        body["detail"] = detail
+    return JSONResponse(status_code=status, content=body)
+
+
+def create_app(cfg: Config) -> FastAPI:
+    pin = cfg.pin or generate_pin()
+    pairing = PairingStore(cfg.data_dir / "paired.json", pin)
+    engine = build_engine(cfg.engine, cfg.model, cfg.compute_type)
+    advertiser = Advertiser(cfg.name, cfg.port, engine.id)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # 启动:打印 PIN(配对要用)+ 开 mDNS 广播
+        log.info("=" * 52)
+        log.info(" AAC companion '%s'  v%s  protocol=%d", cfg.name, __version__, PROTOCOL_VERSION)
+        log.info(" 引擎:%s   已配对设备:%d", engine.id, pairing.device_count())
+        log.info(" 配对 PIN: %s   (手机配对时输入)", pin)
+        log.info("=" * 52)
+        await advertiser.start()
+        try:
+            yield
+        finally:
+            await advertiser.stop()
+
+    app = FastAPI(title="AAC PC Companion", version=__version__, lifespan=lifespan)
+
+    # ---- 鉴权依赖 ----
+    def require_token(authorization: str | None = Header(default=None)) -> None:
+        token = None
+        if authorization and authorization.lower().startswith("bearer "):
+            token = authorization[7:].strip()
+        if not pairing.is_valid(token):
+            # FastAPI 依赖里抛 → 由下方 exception handler 统一成 401 JSON
+            raise _Unauthorized()
+
+    # ---- 端点 ----
+    @app.get("/health")
+    def health():
+        return {
+            "service": "aac-companion",
+            "version": __version__,
+            "protocol": PROTOCOL_VERSION,
+            "engine": engine.id,
+            "ready": engine.ready(),
+        }
+
+    @app.post("/v1/pair")
+    async def pair(request: Request):
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _err(400, "bad_request", "expected JSON body")
+        if not pairing.verify_pin(str(body.get("pin", ""))):
+            return _err(401, "bad_pin")
+        device_name = str(body.get("device_name", "unknown"))
+        token = pairing.pair(device_name, _now_iso())
+        log.info("已配对新设备:%s", device_name)
+        return {"token": token, "companion_name": cfg.name, "protocol": PROTOCOL_VERSION}
+
+    @app.post("/v1/transcribe", dependencies=[Depends(require_token)])
+    async def transcribe(request: Request, lang: str = "auto"):
+        wav = await request.body()
+        try:
+            r = engine.transcribe(wav, lang)
+        except BadWav as e:
+            return _err(415, "bad_wav", str(e))
+        log.info("/v1/transcribe  %d bytes  lang=%s → %dms  text[%d]", len(wav), lang, r.duration_ms, len(r.text))
+        return {"text": r.text, "lang": r.lang, "duration_ms": r.duration_ms, "engine": engine.id}
+
+    @app.post("/v1/transcribe-translate", dependencies=[Depends(require_token)])
+    async def transcribe_translate(request: Request, lang: str = "auto", target: str | None = None):
+        wav = await request.body()
+        try:
+            r = engine.transcribe(wav, lang)
+        except BadWav as e:
+            return _err(415, "bad_wav", str(e))
+        log.info("/v1/transcribe-translate  %d bytes  lang=%s target=%s → %dms", len(wav), lang, target, r.duration_ms)
+        # POC:companion 暂无本地翻译引擎 → translated=null,手机端再走文本翻译(同 DashScope 档语义)
+        return {
+            "original": r.text,
+            "translated": None,
+            "lang": r.lang,
+            "engine": engine.id,
+        }
+
+    @app.exception_handler(_Unauthorized)
+    async def _unauth_handler(_request: Request, _exc: _Unauthorized):
+        return _err(401, "unauthorized", "missing or invalid bearer token")
+
+    return app

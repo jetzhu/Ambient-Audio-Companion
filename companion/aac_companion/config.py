@@ -1,0 +1,50 @@
+"""companion 配置(环境变量 + data/ 目录)。
+
+所有可调项走 AAC_COMPANION_* 环境变量;运行态(配对 token 等)落 data/(已 gitignore)。
+"""
+from __future__ import annotations
+
+import os
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+
+# data/ 在 companion/ 下(.gitignore 已忽略 companion/data/)
+_PKG_DIR = Path(__file__).resolve().parent
+COMPANION_DIR = _PKG_DIR.parent
+DATA_DIR = COMPANION_DIR / "data"
+
+
+def _default_name() -> str:
+    try:
+        return socket.gethostname() or "AAC-PC"
+    except OSError:
+        return "AAC-PC"
+
+
+@dataclass(frozen=True)
+class Config:
+    host: str            # 绑定地址(0.0.0.0 = 局域网可达)
+    port: int
+    name: str            # 友好名,配对界面显示
+    engine: str          # "stub" | "faster-whisper"
+    model: str           # faster-whisper 模型尺寸(tiny/base/small/...)
+    compute_type: str    # faster-whisper 计算精度(int8/float16/...)
+    pin: str | None      # 配对 PIN;None = 启动时随机生成
+
+    @property
+    def data_dir(self) -> Path:
+        return DATA_DIR
+
+
+def load() -> Config:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return Config(
+        host=os.environ.get("AAC_COMPANION_HOST", "0.0.0.0"),
+        port=int(os.environ.get("AAC_COMPANION_PORT", "8765")),
+        name=os.environ.get("AAC_COMPANION_NAME", _default_name()),
+        engine=os.environ.get("AAC_COMPANION_ENGINE", "stub"),
+        model=os.environ.get("AAC_COMPANION_MODEL", "base"),
+        compute_type=os.environ.get("AAC_COMPANION_COMPUTE", "int8"),
+        pin=os.environ.get("AAC_COMPANION_PIN") or None,
+    )

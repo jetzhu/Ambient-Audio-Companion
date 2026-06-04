@@ -1,0 +1,106 @@
+"""slice 1 冒烟测试:在进程内(FastAPI TestClient)跑完整 HTTP 链路。
+
+不开真端口、不开 mDNS(不进入 lifespan),也不需要真模型(stub 引擎)。
+跑法:
+    cd companion
+    .venv\\Scripts\\python -m tests.smoke_test     (或 python tests/smoke_test.py)
+"""
+from __future__ import annotations
+
+import io
+import math
+import os
+import struct
+import sys
+import wave
+from pathlib import Path
+
+# 确保 companion/ 在 import 路径上(支持 `python tests/smoke_test.py` 与 `-m tests.smoke_test` 两种跑法)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Windows 控制台默认 cp1252,打不出中文 → 强制 UTF-8 输出
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except (AttributeError, ValueError):
+    pass
+
+
+def make_sine_wav(seconds: float = 1.0, freq: float = 440.0, rate: int = 16_000) -> bytes:
+    """生成 16k mono PCM16 的 WAV(对齐手机端 WavEncoder)。"""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        n = int(seconds * rate)
+        frames = bytearray()
+        for i in range(n):
+            v = int(0.3 * 32767 * math.sin(2 * math.pi * freq * i / rate))
+            frames += struct.pack("<h", v)
+        w.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+def main() -> int:
+    # 固定 PIN + stub 引擎,确保可重复
+    os.environ["AAC_COMPANION_PIN"] = "000000"
+    os.environ["AAC_COMPANION_ENGINE"] = "stub"
+
+    from fastapi.testclient import TestClient
+
+    from aac_companion.config import load
+    from aac_companion.server import create_app
+
+    app = create_app(load())
+    client = TestClient(app)  # 不用 with → 跳过 lifespan(不起 mDNS)
+
+    wav = make_sine_wav(seconds=2.0)
+    ok = True
+
+    def check(name: str, cond: bool, extra: str = "") -> None:
+        nonlocal ok
+        ok = ok and cond
+        print(f"  [{'PASS' if cond else 'FAIL'}] {name} {extra}")
+
+    # 1) health
+    r = client.get("/health")
+    check("GET /health 200", r.status_code == 200, str(r.json()))
+    check("health.engine == stub", r.json().get("engine") == "stub")
+
+    # 2) 未鉴权访问转写 → 401
+    r = client.post("/v1/transcribe", content=wav)
+    check("transcribe 无 token → 401", r.status_code == 401, str(r.json()))
+
+    # 3) 错 PIN → 401
+    r = client.post("/v1/pair", json={"device_name": "Pixel 6a", "pin": "999999"})
+    check("pair 错 PIN → 401", r.status_code == 401)
+
+    # 4) 正确配对 → token
+    r = client.post("/v1/pair", json={"device_name": "Pixel 6a", "pin": "000000"})
+    check("pair 正确 → 200", r.status_code == 200)
+    token = r.json().get("token", "")
+    check("拿到 token", bool(token))
+    auth = {"Authorization": f"Bearer {token}"}
+
+    # 5) 带 token 转写 → stub 文本
+    r = client.post("/v1/transcribe?lang=auto", content=wav, headers=auth)
+    check("transcribe 带 token → 200", r.status_code == 200, str(r.json()))
+    body = r.json()
+    check("text 是 stub 占位", body.get("text", "").startswith("[stub"))
+    check("duration_ms ≈ 2000", abs(body.get("duration_ms", 0) - 2000) <= 50, f"got {body.get('duration_ms')}")
+
+    # 6) 一次调用转写+翻译 → translated 为 null(POC 无本地翻译)
+    r = client.post("/v1/transcribe-translate?target=en", content=wav, headers=auth)
+    check("transcribe-translate → 200", r.status_code == 200)
+    check("translated 为 null(POC)", r.json().get("translated") is None)
+
+    # 7) 坏 WAV → 415
+    r = client.post("/v1/transcribe", content=b"not a wav", headers=auth)
+    check("坏 WAV → 415", r.status_code == 415, str(r.json()))
+
+    print("\n" + ("✅ 全部通过" if ok else "❌ 有失败项"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
