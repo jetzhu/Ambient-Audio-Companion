@@ -215,6 +215,8 @@
     <string name="companion_unreachable">不可达</string>
     <string name="companion_pair_title">配对近端 PC</string>
     <string name="companion_searching">正在搜索局域网内的 companion…</string>
+    <string name="companion_paired_badge">已配对</string>
+    <string name="companion_research">搜索 / 配对其他 PC</string>
     <string name="companion_manual">找不到?手动输入地址</string>
     <string name="companion_host">主机 / IP</string>
     <string name="companion_port">端口</string>

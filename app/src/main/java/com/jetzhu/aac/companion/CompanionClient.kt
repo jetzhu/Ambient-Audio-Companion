@@ -49,13 +49,14 @@ object CompanionClient {
                     if (r.token.isNullOrBlank()) {
                         return@withContext AacResult.Failure(AacError.Unknown("配对响应缺 token"))
                     }
-                    Logger.i(TAG, "配对成功:${r.companion_name}@$host:$port")
+                    Logger.i(TAG, "配对成功:${r.companion_name}@$host:$port id=${r.id?.take(6)}")
                     AacResult.Success(
                         CompanionConfig(
                             name = r.companion_name ?: host,
                             host = host,
                             port = port,
                             token = r.token,
+                            id = r.id.orEmpty(),
                         )
                     )
                 }
@@ -86,7 +87,7 @@ object CompanionClient {
 private data class PairReq(val device_name: String, val pin: String)
 
 @Serializable
-private data class PairResp(val token: String? = null, val companion_name: String? = null)
+private data class PairResp(val token: String? = null, val companion_name: String? = null, val id: String? = null)
 
 @Serializable
 private data class ErrResp(val error: String? = null)
@@ -97,4 +98,5 @@ data class HealthInfo(
     val version: String? = null,
     val engine: String? = null,
     val ready: Boolean = false,
+    val id: String? = null,
 )

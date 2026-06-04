@@ -30,7 +30,15 @@ pip install -r requirements.txt     # faster-whisper 较重;只想联调协议�
 python -m aac_companion
 ```
 
-启动后日志会打印**配对 PIN**(手机配对时输入)。环境变量(均可选):
+启动后日志会打印**实例 ID**(前 6 位供手机核对)+ **配对 PIN**(手机配对时输入)。
+
+> ⚠️ **防火墙(Windows)**:首次运行后,若手机搜到/配对成功却**转写连不上**(连接 8s 超时),是 Windows 防火墙挡了入站端口。
+> 管理员 PowerShell 放行一次即可(Windows 安装包应在装机时自动执行):
+> ```powershell
+> New-NetFirewallRule -DisplayName "AAC companion" -Direction Inbound -LocalPort 8765 -Protocol TCP -Action Allow
+> ```
+
+环境变量(均可选):
 
 | 变量 | 默认 | 说明 |
 |---|---|---|

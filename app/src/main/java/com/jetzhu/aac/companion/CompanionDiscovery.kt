@@ -7,6 +7,9 @@ import android.net.wifi.WifiManager
 import com.jetzhu.aac.core.Logger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.ArrayDeque
 
 /** 局域网里发现到的一台 companion。 */
@@ -15,6 +18,7 @@ data class DiscoveredCompanion(
     val host: String,
     val port: Int,
     val engine: String?,
+    val id: String?,   // 服务器持久实例 ID(TXT id=);用于「已配对」识别 + 按 id 重解析
 )
 
 /**
@@ -69,6 +73,22 @@ class CompanionDiscovery(context: Context) {
         }.onFailure { Logger.e(TAG, "discoverServices 异常", it) }
     }
 
+    /**
+     * 一次性:按实例 [targetId] 在局域网里找回这台 companion 的当前 host:port(IP 漂移自愈用)。
+     * 超时(默认 4s)返回 null。内部开一轮发现,命中即停。
+     */
+    suspend fun resolveById(targetId: String, timeoutMs: Long = 4_000L): DiscoveredCompanion? {
+        if (targetId.isBlank()) return null
+        start()
+        return try {
+            withTimeoutOrNull(timeoutMs) {
+                found.mapNotNull { list -> list.firstOrNull { it.id == targetId } }.first()
+            }
+        } finally {
+            stop()
+        }
+    }
+
     fun stop() {
         discoveryListener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         discoveryListener = null
@@ -99,7 +119,8 @@ class CompanionDiscovery(context: Context) {
                 if (!host.isNullOrBlank()) {
                     val engine = serviceInfo.attributes["engine"]?.let { String(it) }
                     val display = serviceInfo.attributes["name"]?.let { String(it) } ?: serviceInfo.serviceName
-                    val item = DiscoveredCompanion(display, host, serviceInfo.port, engine)
+                    val id = serviceInfo.attributes["id"]?.let { String(it) }
+                    val item = DiscoveredCompanion(display, host, serviceInfo.port, engine, id)
                     // 按 host:port 去重 + 更新
                     _found.value = (_found.value.filterNot { it.host == item.host && it.port == item.port } + item)
                         .sortedBy { it.name }

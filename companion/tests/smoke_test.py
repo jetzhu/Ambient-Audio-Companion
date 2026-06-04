@@ -66,6 +66,8 @@ def main() -> int:
     r = client.get("/health")
     check("GET /health 200", r.status_code == 200, str(r.json()))
     check("health.engine == stub", r.json().get("engine") == "stub")
+    iid = r.json().get("id")
+    check("health.id 非空(实例 ID)", bool(iid), f"id={iid}")
 
     # 2) 未鉴权访问转写 → 401
     r = client.post("/v1/transcribe", content=wav)
@@ -80,6 +82,7 @@ def main() -> int:
     check("pair 正确 → 200", r.status_code == 200)
     token = r.json().get("token", "")
     check("拿到 token", bool(token))
+    check("pair.id == health.id(配对回带实例 ID)", r.json().get("id") == iid, f"pair.id={r.json().get('id')}")
     auth = {"Authorization": f"Bearer {token}"}
 
     # 5) 带 token 转写 → stub 文本

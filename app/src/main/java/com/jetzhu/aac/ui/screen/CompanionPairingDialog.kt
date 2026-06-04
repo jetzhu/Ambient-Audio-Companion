@@ -1,5 +1,6 @@
 package com.jetzhu.aac.ui.screen
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun CompanionPairingDialog(
+    pairedId: String?,                 // 已配对那台的实例 id(用于高亮置顶 + 「已配对」标);未配对传 null
     onDismiss: () -> Unit,
     onPaired: (CompanionConfig) -> Unit,
 ) {
@@ -103,14 +105,33 @@ fun CompanionPairingDialog(
                         CircularProgressIndicator(Modifier.padding(end = 8.dp), strokeWidth = 2.dp)
                         Text(stringResource(R.string.companion_searching), style = MaterialTheme.typography.bodySmall)
                     }
-                    Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                        found.forEach { c ->
+                    Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                        // 永远列全部、绝不过滤;已配对那台(按 id)置顶 + 高亮 + 标「已配对」(tiered §5.1)
+                        val ordered = found.sortedByDescending { !pairedId.isNullOrBlank() && it.id == pairedId }
+                        ordered.forEach { c ->
+                            val isPaired = !pairedId.isNullOrBlank() && c.id == pairedId
                             Column(
-                                Modifier.fillMaxWidth().clickable { choose(c) }.padding(vertical = 8.dp)
+                                Modifier.fillMaxWidth()
+                                    .clickable { choose(c) }
+                                    .background(
+                                        if (isPaired) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surface
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
                             ) {
-                                Text(c.name, style = MaterialTheme.typography.bodyLarge)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(c.name, style = MaterialTheme.typography.bodyLarge)
+                                    if (isPaired) {
+                                        Text(
+                                            "  ✓ ${stringResource(R.string.companion_paired_badge)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    "${c.host}:${c.port}" + (c.engine?.let { "  ·  $it" } ?: ""),
+                                    "${c.host}:${c.port}" + (c.engine?.let { "  ·  $it" } ?: "") +
+                                        (c.id?.take(6)?.let { "  ·  #$it" } ?: ""),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

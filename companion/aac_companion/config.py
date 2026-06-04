@@ -31,6 +31,7 @@ class Config:
     model: str           # faster-whisper 模型尺寸(tiny/base/small/...)
     compute_type: str    # faster-whisper 计算精度(int8/float16/...)
     pin: str | None      # 配对 PIN;None = 启动时随机生成
+    instance_id: str     # 持久实例 ID(UUID hex),只认身份不认 IP(见 identity.py / tiered §5.1)
 
     @property
     def data_dir(self) -> Path:
@@ -38,6 +39,8 @@ class Config:
 
 
 def load() -> Config:
+    from .identity import load_or_create_instance_id  # 局部 import,避免循环
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     return Config(
         host=os.environ.get("AAC_COMPANION_HOST", "0.0.0.0"),
@@ -47,4 +50,5 @@ def load() -> Config:
         model=os.environ.get("AAC_COMPANION_MODEL", "base"),
         compute_type=os.environ.get("AAC_COMPANION_COMPUTE", "int8"),
         pin=os.environ.get("AAC_COMPANION_PIN") or None,
+        instance_id=load_or_create_instance_id(DATA_DIR),
     )

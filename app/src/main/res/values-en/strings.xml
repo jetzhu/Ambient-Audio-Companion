@@ -215,6 +215,8 @@
     <string name="companion_unreachable">Unreachable</string>
     <string name="companion_pair_title">Pair a near-end PC</string>
     <string name="companion_searching">Searching the LAN for a companion…</string>
+    <string name="companion_paired_badge">paired</string>
+    <string name="companion_research">Search / pair another PC</string>
     <string name="companion_manual">Not found? Enter address manually</string>
     <string name="companion_host">Host / IP</string>
     <string name="companion_port">Port</string>

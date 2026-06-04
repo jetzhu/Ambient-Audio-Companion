@@ -27,6 +27,7 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
   - `v=1`          协议版本
   - `name=<标签>`   companion 友好名(给手机配对界面显示)
   - `engine=<id>`  当前转写引擎(`stub` / `faster-whisper`)
+  - `id=<uuid>`    服务器持久实例 ID(slice 3a;只认身份不认 IP — 手机配对存下,据此识别「已配对」+ 按 id 重解析,见 tiered §5.1)
 - 手机扫到后,用解析出的 `host:port` 走下面的 HTTP API。
 
 ## 3. 鉴权
@@ -44,7 +45,8 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
   "version": "0.1.0",        // companion 自身版本(companion-vX.Y.Z 线)
   "protocol": 1,
   "engine": "stub",          // 或 "faster-whisper"
-  "ready": true              // 引擎已就绪可接活
+  "ready": true,             // 引擎已就绪可接活
+  "id": "<uuid hex>"         // 持久实例 ID(slice 3a)
 }
 ```
 
@@ -52,7 +54,7 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
 companion 启动时生成/打印一个 6 位 PIN;手机配对时必须出示。
 ```json
 请求 → { "device_name": "Pixel 6a", "pin": "123456" }
-200  → { "token": "<opaque-bearer>", "companion_name": "Jet-PC", "protocol": 1 }
+200  → { "token": "<opaque-bearer>", "companion_name": "Jet-PC", "protocol": 1, "id": "<uuid hex>" }
 401  → { "error": "bad_pin" }
 ```
 - 配对态持久化到 `data/paired.json`(gitignore)。同一设备重复配对 = 重新下发 token。
@@ -90,8 +92,8 @@ companion 启动时生成/打印一个 6 位 PIN;手机配对时必须出示。
 - 错误体统一 `{ "error": "<code>", "detail": "<可选人读>" }`。
 
 ## 6. 后续(非 v1)
-- **服务器持久实例 ID(slice 3)**:daemon 首启生成 UUID 存 `data/`,加进 mDNS TXT `id=<uuid>` 与 `/health`/`/v1/pair` 响应。
-  手机配对时存下 `id`;连接前按 `id` 校验,不符则按 `id` 重新 mDNS 解析当前 IP。**只认身份不认 IP** → 解 IP 漂移 + 同网多服务器防串台(见 tiered §5.1)。
+- **服务器持久实例 ID**:✅ **3a 已落地** —— daemon 首启生成 UUID 存 `data/instance.json`,进 mDNS TXT `id=` + `/health`/`/v1/pair` 响应;手机配对存下 `id`,发现列表按 `id` 识别「已配对」高亮。
+  **待 3b**:连接前按 `id` 校验 + 不符/不可达则按 `id` 重新 mDNS 解析当前 IP(只认身份不认 IP → 解 IP 漂移 + 防串台,见 tiered §5.1)。
 - TLS:自签证书 + 配对响应回带证书指纹,手机端 pin。
 - Opus 上传(省带宽)、增量/断点续传、批量结果拉取。
 - 回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本文件(JSONL)。

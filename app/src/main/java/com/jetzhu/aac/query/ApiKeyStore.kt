@@ -56,6 +56,7 @@ object ApiKeyStore {
     private const val KEY_COMPANION_PORT = "companion_port"
     private const val KEY_COMPANION_TOKEN = "companion_token"
     private const val KEY_COMPANION_ENABLED = "companion_enabled"
+    private const val KEY_COMPANION_ID = "companion_id"           // 服务器持久实例 ID(slice 3a;只认身份不认 IP)
 
     /** VAD 句尾静音三档预设 */
     enum class VadSensitivity(val silenceMs: Int, val labelRes: Int, val hintRes: Int) {
@@ -531,6 +532,7 @@ object ApiKeyStore {
             host = host,
             port = p.getInt(KEY_COMPANION_PORT, 8765),
             token = token,
+            id = p.getString(KEY_COMPANION_ID, "") ?: "",   // 旧配对无 id → 空串(下次配对补上)
         )
     }
 
@@ -540,14 +542,23 @@ object ApiKeyStore {
             .putString(KEY_COMPANION_HOST, cfg.host)
             .putInt(KEY_COMPANION_PORT, cfg.port)
             .putString(KEY_COMPANION_TOKEN, cfg.token)
+            .putString(KEY_COMPANION_ID, cfg.id)
             .putBoolean(KEY_COMPANION_ENABLED, true)
+            .apply()
+    }
+
+    /** 仅更新已配对 companion 的当前 host:port(按 id 重解析后写回,token/id 不变)。 */
+    fun updateCompanionAddress(context: Context, host: String, port: Int) {
+        getPrefs(context).edit()
+            .putString(KEY_COMPANION_HOST, host)
+            .putInt(KEY_COMPANION_PORT, port)
             .apply()
     }
 
     fun clearCompanion(context: Context) {
         getPrefs(context).edit()
             .remove(KEY_COMPANION_NAME).remove(KEY_COMPANION_HOST).remove(KEY_COMPANION_PORT)
-            .remove(KEY_COMPANION_TOKEN).remove(KEY_COMPANION_ENABLED)
+            .remove(KEY_COMPANION_TOKEN).remove(KEY_COMPANION_ID).remove(KEY_COMPANION_ENABLED)
             .apply()
     }
 

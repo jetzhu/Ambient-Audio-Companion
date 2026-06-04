@@ -63,7 +63,7 @@
 | **纯本地隐私** | 📱sherpa | 📱端侧 Qwen | 📱ML Kit | 留 | 隐私① |
 | **极速** | 📱sherpa(即时) | **跳过(NONE)** | ☁️云端 LLM(**不钉死链序**,默认 Claude 首,用户可调) | 留 | 速度② |
 | **最高质量** | ☁️**云端实时**(sherpa 断句 scout → Gemini-audio) | ☁️云端(Gemini 首) | ☁️**Gemini**(开翻译时**一次调用**同出译文;LLM 链 Gemini 首) | 留 | 准确④ |
-| **最省** | 📱sherpa | **跳过(NONE)**;PC 就绪后→💻PC 重转 | 📱ML Kit | 留 | 价格③(含省电) |
+| **最省** | 📱sherpa | 无 PC→**跳过(NONE)**;有 PC→💻**PC_ONLY 重转**(只走近端 PC,**不回退付费云端**) | 📱ML Kit | 留 | 价格③(含省电) |
 | **仅文字** | 📱sherpa | —(NONE) | 默认关 | **丢音频** | 不能录音⑤ |
 
 **关键差异/确认点**:
@@ -71,7 +71,9 @@
 - **翻译后端=云端 LLM** 仅「极速 / 最高质量」;「隐私 / 最省」= ML Kit;「仅文字」默认关。
 - **链顺序重排 Gemini 首**仅「最高质量」;其余沿用用户当前链序(默认 Claude 首)—— 即**极速翻译引擎不钉死**(确认)。
 - **分析·RAG** 未实现;**问答**恒走云端 LLM 兜底链(`LlmRouter`,不随预设变)。
-- 💻 **近端 PC 未就**:「隐私」高质量重转用**端侧 Qwen**(为质量付电,不出端);「最省」**跳过重转**(电池/算力也是成本)—— 两者由此区分。**PC companion 落地后**:两者高质量重转都升级到 **💻 PC**(用户自有机器,零 token + 不耗手机电);「最省」尤其受益(零成本拿回质量)。
+- 💻 **近端 PC 未就**:「隐私」高质量重转用**端侧 Qwen**(为质量付电,不出端);「最省」**跳过重转**(电池/算力也是成本)—— 两者由此区分。
+  **PC companion 落地后(slice 3,已定 = 新增 `OfflineSttModel.PC_ONLY`)**:两者**配对 PC 后自动切 💻 PC_ONLY 重转**(用户自有机器,零 token + 不耗手机电),**未配对**则各自退化(「最省」→ NONE,「隐私」→ 端侧 Qwen)。
+  **PC_ONLY 只走近端 PC,绝不回退付费云端 STT**——否则 PC 掉线会偷偷产生 token 费用(违背「最省」)/ 把音频送出局域网(违背「隐私」)。映射**动态**:配对/取消配对时重新评估,不止"选预设那一刻"(代码当前仍是静态 NONE,见 `applyProfile` TODO,slice 3 补)。
 - 「仅文字」= 转写照常(吃内存 PCM),**不编码/不落盘音频**;无音频则无法事后高质量重转。
 
 ## 5. PC Companion(近端服务器)— 已定方案 + POC 进行中
@@ -92,8 +94,11 @@ companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 
   + `CompanionClient`(配对/探活)+ 配对对话框(发现列表/手动输入/PIN)。`CloudSttRouter` 在云端链前**优先试 PC**(无速率限制)。
   真机联调通过:Pixel 6a 发现 Jet-PC → PIN 配对 → 探活 `在线·stub` → **转写** WAV 经 `CloudSttRouter`「companion 命中」往返 92ms
   (debug action `test_companion` 合成 WAV → daemon 收 64044B/2000ms)。(明文 HTTP + `usesCleartextTraffic`,TLS 是 slice 4。)
-- **slice 3**(待):①**服务器持久实例 ID + 按 ID 绑定**(见 §5.1,防串台 + 解 IP 漂移);
-  ②同步触发(Wi-Fi+充电)+ 接入 `OfflineSttModel=PC` 重转槽 → 解锁「最省」💻 升级路径。
+- **slice 3**(进行中,见 §5.1)拆 4 小步:
+  - **3a ✅ 实例 ID 基座**:daemon 持久 UUID(`data/instance.json`)→ mDNS TXT `id=` + `/health`/`/v1/pair`;手机存 `id`;发现列表**列全部 + 按 id 高亮置顶标「已配对」**+ 显示 `#id6` 短码;配对状态下加「搜索/配对其他 PC」入口。真机 Pixel 6a 验证通过(配前不亮、配后亮)。
+  - **3b ✅ 按 id 校验 + 重解析**:`CompanionConnector` 连接前 `/health` 校验服务器 `id`==配对存下的 id(短期缓存避免每段往返);不可达/id 不符→`CompanionDiscovery.resolveById` 按 id 重新 mDNS 解析当前 host:port 写回;`CloudSttRouter` companion 路径失败则作废缓存+重解析重试一次。旧配对(无 id)自愈采纳。真机验证:`:8765↔:9999` 双向漂移均「不可达→按 id 重解析→更新」,放行防火墙后转写往返 77ms 命中。**部署注意**:companion 端口需放行入站防火墙(daemon 启动日志已提示命令;Windows 安装包应装机时自动加)。
+  - **3c**(待):`OfflineSttModel.PC_ONLY`(只走 PC、不回退付费云端)+ 最省/隐私配对后自动切、动态重评估。
+  - **3d**(待):PIN 加固(开窗/轮换/锁定/短码核对)+ 同步触发(Wi-Fi+充电)+ 回写。
 - **slice 4**(待):TLS(自签 + 配对时 pin 证书指纹)—— 同时关掉 §5.1 里"明文下音频先发后被拒"的最后窗口。
 - **TLS 现状**:slice 1 仅 HTTP,信任局域网;TLS 推迟到 slice 4。
 

@@ -39,7 +39,7 @@ def create_app(cfg: Config) -> FastAPI:
     pin = cfg.pin or generate_pin()
     pairing = PairingStore(cfg.data_dir / "paired.json", pin)
     engine = build_engine(cfg.engine, cfg.model, cfg.compute_type)
-    advertiser = Advertiser(cfg.name, cfg.port, engine.id)
+    advertiser = Advertiser(cfg.name, cfg.port, engine.id, cfg.instance_id)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -47,7 +47,10 @@ def create_app(cfg: Config) -> FastAPI:
         log.info("=" * 52)
         log.info(" AAC companion '%s'  v%s  protocol=%d", cfg.name, __version__, PROTOCOL_VERSION)
         log.info(" 引擎:%s   已配对设备:%d", engine.id, pairing.device_count())
+        log.info(" 实例 ID: %s   (手机配对界面显示前 6 位 %s 供核对)", cfg.instance_id, cfg.instance_id[:6])
         log.info(" 配对 PIN: %s   (手机配对时输入)", pin)
+        log.info(" ⚠ 手机连不上?需放行入站端口 %d(管理员 PowerShell):", cfg.port)
+        log.info('   New-NetFirewallRule -DisplayName "AAC companion" -Direction Inbound -LocalPort %d -Protocol TCP -Action Allow', cfg.port)
         log.info("=" * 52)
         await advertiser.start()
         try:
@@ -75,6 +78,7 @@ def create_app(cfg: Config) -> FastAPI:
             "protocol": PROTOCOL_VERSION,
             "engine": engine.id,
             "ready": engine.ready(),
+            "id": cfg.instance_id,
         }
 
     @app.post("/v1/pair")
@@ -88,7 +92,7 @@ def create_app(cfg: Config) -> FastAPI:
         device_name = str(body.get("device_name", "unknown"))
         token = pairing.pair(device_name, _now_iso())
         log.info("已配对新设备:%s", device_name)
-        return {"token": token, "companion_name": cfg.name, "protocol": PROTOCOL_VERSION}
+        return {"token": token, "companion_name": cfg.name, "protocol": PROTOCOL_VERSION, "id": cfg.instance_id}
 
     @app.post("/v1/transcribe", dependencies=[Depends(require_token)])
     async def transcribe(request: Request, lang: str = "auto"):

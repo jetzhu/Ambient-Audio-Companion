@@ -182,7 +182,11 @@
 - **slice 切分**:**1 ✅** daemon+协议(冒烟 12/12 + 真服务启动+mDNS 验证);
   **2 ✅** 手机 `PcCompanionSttProvider`(镜像接口)+`CompanionDiscovery`(NSD)+`CompanionClient`(配对/探活)+配对对话框;
   `CloudSttRouter` 云端链前优先试 PC(无限速);真机 Pixel 6a 发现→PIN 配对→探活 `在线·stub` 通过。
-  3 ①**服务器持久实例 ID + 按 ID 绑定**(防同网多服务器串台 + 解 IP 漂移,见 tiered §5.1)②同步触发(Wi-Fi+充电)+「最省/隐私」配对后自动 `OfflineSttModel=CLOUD` 走 PC + 回写;
+  3(拆 4 小步)**3a ✅** 实例 ID 基座(daemon 持久 UUID→TXT/health/pair;手机存 id;发现列表列全部+按 id 高亮「已配对」+#id6 短码;真机验证)、
+  **3b ✅** 连接按 id 校验+重解析(`CompanionConnector`+`resolveById`;IP 漂移自愈+不发错机器;真机双向漂移验证,放行防火墙后往返 77ms。部署注意:companion 端口需放行入站防火墙,daemon 日志已提示)、
+  **3c** `OfflineSttModel.PC_ONLY`、**3d** PIN 加固 + ②同步触发(Wi-Fi+充电)
+  + 新增 `OfflineSttModel.PC_ONLY`(**只走近端 PC、绝不回退付费云端**);「最省」配对后自动切 PC_ONLY、未配对→NONE,「隐私」配对后→PC_ONLY、未配对→端侧 Qwen;
+  映射**动态**(配对/取消配对时重评估,非仅选预设那一刻)+ 回写;
   4 TLS(自签+配对 pin 指纹,关掉明文"先发后拒"窗口)。
 - **同网防串台(已定,slice 3 实现)**:PIN(配对门槛)+ token(调用门槛)已让"连错=401 fail-safe";再加**持久实例 ID**(daemon UUID 进 mDNS TXT `id=`,
   配对存下,连接按 id 校验/重解析)做到**只认身份不认 IP**;TLS 证书 pin(slice 4)再堵明文窗口。发现列表 UX:**永远列全部、绝不按 id 过滤**(换机看得到新的;信任靠 PIN+ID,不靠藏),已配对那台仅高亮置顶标「已配对」(按 id 识别)当便利提示。

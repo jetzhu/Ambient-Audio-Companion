@@ -20,12 +20,11 @@ object CloudSttRouter {
         languageHint: String = "auto",
     ): AacResult<String> {
         var lastFailure: AacResult.Failure? = null
-        // 近端 PC 优先(免费/本地/不耗手机电),无速率限制
-        companion(context)?.let { p ->
-            when (val r = p.transcribe(wav, languageHint)) {
-                is AacResult.Success -> { Logger.i(TAG, "companion 命中"); return r }
-                is AacResult.Failure -> { Logger.w(TAG, "companion 失败,落云端: ${r.error.message}"); lastFailure = r }
-            }
+        // 近端 PC 优先(免费/本地/不耗手机电),无速率限制;含 id 校验 + 按 id 重解析重试(3b)
+        when (val r = companionFirst(context) { it.transcribe(wav, languageHint) }) {
+            is AacResult.Success -> return r
+            is AacResult.Failure -> { lastFailure = r; Logger.w(TAG, "companion 不可用,落云端") }
+            null -> {} // 未配对/未启用 companion
         }
         val chain = ApiKeyStore.getCloudSttChain(context)
         if (chain.isEmpty()) {
@@ -66,12 +65,11 @@ object CloudSttRouter {
         target: String? = null,
     ): AacResult<CloudSttResult> {
         var lastFailure: AacResult.Failure? = null
-        // 近端 PC 优先(若 companion 支持一次调用翻译则直接出译文;否则 translated=null 调用方再翻)
-        companion(context)?.let { p ->
-            when (val r = p.transcribeAndTranslate(wav, languageHint, target)) {
-                is AacResult.Success -> { Logger.i(TAG, "companion 命中"); return r }
-                is AacResult.Failure -> { Logger.w(TAG, "companion 失败,落云端: ${r.error.message}"); lastFailure = r }
-            }
+        // 近端 PC 优先(若 companion 支持一次调用翻译则直接出译文;否则 translated=null 调用方再翻);含 id 校验+重解析重试(3b)
+        when (val r = companionFirst(context) { it.transcribeAndTranslate(wav, languageHint, target) }) {
+            is AacResult.Success -> return r
+            is AacResult.Failure -> { lastFailure = r; Logger.w(TAG, "companion 不可用,落云端") }
+            null -> {}
         }
         val chain = ApiKeyStore.getCloudSttChain(context)
         if (chain.isEmpty()) {
@@ -98,11 +96,34 @@ object CloudSttRouter {
     fun hasAnyProvider(context: Context): Boolean =
         ApiKeyStore.isCompanionUsable(context) || ApiKeyStore.getCloudSttChain(context).isNotEmpty()
 
-    /** 已配对+启用 → 返回近端 PC provider(优先档,无速率限制);否则 null。 */
-    private fun companion(context: Context): PcCompanionSttProvider? =
+    /** 已配对+启用 → 校验 id/重解析后返回近端 PC provider(优先档,无速率限制);否则 null。 */
+    private suspend fun companion(context: Context): PcCompanionSttProvider? =
         if (ApiKeyStore.isCompanionUsable(context))
-            ApiKeyStore.getCompanion(context)?.let { PcCompanionSttProvider(it) }
+            com.jetzhu.aac.companion.CompanionConnector.current(context)?.let { PcCompanionSttProvider(it) }
         else null
+
+    /**
+     * companion 优先调用:失败 → 作废验证缓存 → 按 id 重解析 → 重试一次(3b)。
+     * 返回 null = 未配对/未启用 companion(调用方落云端链);否则返回结果(成功或重试后仍失败)。
+     */
+    private suspend fun <T> companionFirst(
+        context: Context,
+        call: suspend (PcCompanionSttProvider) -> AacResult<T>,
+    ): AacResult<T>? {
+        val pc = companion(context) ?: return null
+        when (val r = call(pc)) {
+            is AacResult.Success -> { Logger.i(TAG, "companion 命中"); return r }
+            is AacResult.Failure -> {
+                Logger.w(TAG, "companion 失败,作废缓存按 id 重解析重试: ${r.error.message}")
+                com.jetzhu.aac.companion.CompanionConnector.invalidate()
+                val pc2 = companion(context) ?: return r   // 重解析失败 → 返回首次失败
+                return when (val r2 = call(pc2)) {
+                    is AacResult.Success -> { Logger.i(TAG, "companion 重解析后命中"); r2 }
+                    is AacResult.Failure -> { Logger.w(TAG, "companion 重试仍失败: ${r2.error.message}"); r2 }
+                }
+            }
+        }
+    }
 
     private fun rlKey(id: ApiKeyStore.CloudSttProviderId): String = when (id) {
         ApiKeyStore.CloudSttProviderId.GEMINI -> "gemini"

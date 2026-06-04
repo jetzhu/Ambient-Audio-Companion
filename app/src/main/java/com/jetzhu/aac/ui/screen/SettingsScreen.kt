@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1038,11 +1039,15 @@ fun SettingsScreen() {
                         onClick = { ApiKeyStore.clearCompanion(context); companionCfg = null; companionHealth = null },
                     ) { Text(stringResource(R.string.companion_unpair)) }
                 }
+                TextButton(onClick = { showPairDialog = true }) {
+                    Text(stringResource(R.string.companion_research))
+                }
             }
         }
 
         if (showPairDialog) {
             CompanionPairingDialog(
+                pairedId = companionCfg?.id,
                 onDismiss = { showPairDialog = false },
                 onPaired = { cfg ->
                     ApiKeyStore.setCompanion(context, cfg)

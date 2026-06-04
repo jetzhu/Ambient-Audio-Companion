@@ -33,12 +33,13 @@ def _primary_ipv4() -> str:
 
 
 class Advertiser:
-    def __init__(self, name: str, port: int, engine_id: str):
+    def __init__(self, name: str, port: int, engine_id: str, instance_id: str):
         self._azc: AsyncZeroconf | None = None
         self._info: ServiceInfo | None = None
         self._name = name
         self._port = port
         self._engine_id = engine_id
+        self._instance_id = instance_id
 
     async def start(self) -> None:
         ip = _primary_ipv4()
@@ -53,6 +54,7 @@ class Advertiser:
                 "v": str(PROTOCOL_VERSION),
                 "name": self._name,
                 "engine": self._engine_id,
+                "id": self._instance_id,
             },
             server=f"{socket.gethostname()}.local.",
         )
