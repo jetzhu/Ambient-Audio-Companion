@@ -117,7 +117,9 @@ class RecordingService : Service() {
                 Intent.ACTION_SCREEN_ON -> {
                     com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOn()
                     maybeReprocessDeferred()
+                    maybeRunRepass("screen-on")
                 }
+                Intent.ACTION_POWER_CONNECTED -> maybeRunRepass("power-connected")
                 Intent.ACTION_SCREEN_OFF -> com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOff()
             }
         }
@@ -144,10 +146,70 @@ class RecordingService : Service() {
             android.content.IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_POWER_CONNECTED)   // 3d-ii:插充电 → 触发省电档重转
             },
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        // 3d-ii 周期 tick:每 30s 按"重转时机"设置检查并 drain(ASAP 持续补质量 / Wi-Fi+充电 条件就绪即跑)
+        serviceScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                maybeRunRepass("tick")
+            }
+        }
         Logger.i(TAG, "RecordingService onCreate")
+    }
+
+    // 3d-ii 高质量重转触发:防止并发 drain 堆叠
+    private val repassDraining = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 是否在充电(BatteryManager)。 */
+    private fun isCharging(): Boolean =
+        (getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager)?.isCharging == true
+
+    /** 是否在不计费的 Wi-Fi(用于"省电:Wi-Fi+充电"判断 + 避免蜂窝流量)。 */
+    private fun isUnmeteredWifi(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    /**
+     * 按用户「重转触发时机」设置(3d-ii)自动跑高质量重转。
+     * MANUAL→不自动;WIFI_CHARGING→仅充电+Wi-Fi;ASAP→联网即跑(引擎可达性由 QwenReprocessor 自行跳过)。
+     * 引擎=NONE 直接跳过。drain 单飞(repassDraining 守卫)。
+     */
+    private fun maybeRunRepass(reason: String) {
+        if (ApiKeyStore.getOfflineSttModel(applicationContext) == ApiKeyStore.OfflineSttModel.NONE) return
+        val trigger = ApiKeyStore.getRepassTrigger(applicationContext)
+        val gateOk = when (trigger) {
+            ApiKeyStore.RepassTrigger.MANUAL -> return
+            ApiKeyStore.RepassTrigger.WIFI_CHARGING -> isCharging() && isUnmeteredWifi()
+            ApiKeyStore.RepassTrigger.ASAP -> true
+        }
+        if (!gateOk) return
+        if (!repassDraining.compareAndSet(false, true)) return  // 已在跑
+        serviceScope.launch {
+            try {
+                val n = com.jetzhu.aac.stt.QwenReprocessor(applicationContext).drain(
+                    shouldContinue = {
+                        // 每轮重读设置:切到「手动」即停;WIFI_CHARGING 条件掉了也停;ASAP 跑到清空
+                        when (ApiKeyStore.getRepassTrigger(applicationContext)) {
+                            ApiKeyStore.RepassTrigger.MANUAL -> false
+                            ApiKeyStore.RepassTrigger.WIFI_CHARGING -> isCharging() && isUnmeteredWifi()
+                            ApiKeyStore.RepassTrigger.ASAP -> true
+                        }
+                    }
+                )
+                if (n > 0) Logger.i(TAG, "重转 drain($reason/${trigger.key}) 完成 $n 段")
+            } catch (e: Throwable) {
+                Logger.w(TAG, "重转 drain 异常", e)
+            } finally {
+                repassDraining.set(false)
+            }
+        }
     }
 
     /** 屏亮时:若处于云端实时模式,补跑一次云端批量重转,填熄屏期间的延后占位段(R3)。 */

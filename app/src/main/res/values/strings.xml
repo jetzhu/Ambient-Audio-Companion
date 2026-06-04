@@ -169,6 +169,18 @@
     <string name="offline_cloud">云端(Gemini / Qwen3-ASR,高质量·不耗本机)</string>
     <string name="offline_pc_only">近端 PC(💻 自有机器·零 token·不出局域网)</string>
     <string name="offline_pc_only_need_pair">(需先配对近端 PC)</string>
+    <!-- 重转触发时机(3d-ii)-->
+    <string name="repass_trigger_title">高质量重转 · 触发时机</string>
+    <string name="repass_trigger_desc">实时转写快但有误码;高质量重转何时跑由你定(与上面"引擎"独立)。</string>
+    <string name="repass_asap">尽快(联网即跑)</string>
+    <string name="repass_asap_hint">段一就绪就重转。近端 PC:几乎零手机成本;端侧 Qwen:耗电发热;云端:花 token/流量。</string>
+    <string name="repass_wifi_charging">省电:Wi-Fi + 充电</string>
+    <string name="repass_wifi_charging_hint">仅插电 + 连 Wi-Fi 时自动跑(最省电;白天采集、回家自动补质量)。</string>
+    <string name="repass_manual">手动</string>
+    <string name="repass_manual_hint">只在你点「立即重转」时跑。</string>
+    <string name="repass_now">立即重转</string>
+    <string name="repass_now_running">重转中…</string>
+    <string name="repass_now_done">已重转 %1$d 段</string>
 
     <!-- 设置:云端 STT(高质量重转兜底链) -->
     <!-- 用途预设(区 A) -->

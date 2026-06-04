@@ -40,6 +40,26 @@ class QwenReprocessor(
     private val store = EncryptedFileStore(appContext)
 
     /**
+     * 连续跑 [runOnce] 直到无待重转段(或非 Done 结果/达 [maxRounds])。返回累计处理段数。
+     * @param shouldContinue 每轮前回调:返回 false 提前停(如充电/Wi-Fi 条件变化)。
+     */
+    suspend fun drain(
+        forceCloud: Boolean = false,
+        maxRounds: Int = 100,
+        shouldContinue: () -> Boolean = { true },
+    ): Int {
+        var total = 0
+        repeat(maxRounds) {
+            if (!shouldContinue()) return total
+            when (val r = runOnce(forceCloud)) {
+                is RunResult.Done -> { total += r.processed; if (r.processed == 0) return total }
+                else -> return total   // NoModel / Disabled / InitFailed / Cancelled → 停
+            }
+        }
+        return total
+    }
+
+    /**
      * @param forceCloud true = 无视 [ApiKeyStore.getOfflineSttModel] 设置,强制走云端链
      *   (用于实时云端模式熄屏延后产生的占位段补全)。云端链未配置则 NoModel。
      */

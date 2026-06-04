@@ -32,6 +32,7 @@ object ApiKeyStore {
     private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"             // VAD 句尾静音阈值
     private const val KEY_PRIMARY_STT = "primary_stt_model"             // 主(实时)STT 模型
     private const val KEY_OFFLINE_STT = "offline_stt_model"             // 高质量离线重转模型
+    private const val KEY_REPASS_TRIGGER = "repass_trigger"             // 高质量重转触发时机(尽快/Wi-Fi+充电/手动)
     private const val KEY_STT_INPUT_LOCALE = "stt_input_locale"         // Google SODA 输入识别语言(仅 Google 用)
     private const val KEY_TRANSLATION_ENABLED = "translation_enabled"   // 输出翻译总开关(默认关)
     private const val KEY_TRANSLATION_MODE = "translation_mode"         // 扁平 5 选项(含目标语言)
@@ -214,6 +215,11 @@ object ApiKeyStore {
         // 其余预设端侧 sherpa 实时。
         setRealtimeSttCloud(context, p == Profile.QUALITY)
         setOfflineSttModel(context, offlineForProfile(context, p))
+        // 重转触发时机(默认):最省/最高质量 → 尽快;隐私 → 省电(Wi-Fi+充电);其余无重转无所谓
+        setRepassTrigger(context, when (p) {
+            Profile.CHEAP, Profile.QUALITY -> RepassTrigger.ASAP
+            else -> RepassTrigger.WIFI_CHARGING
+        })
         // 翻译:仅文字默认关;其余开。后端:隐私/省钱→ML Kit;极速/最高质量→云端 LLM。
         setTranslationEnabled(context, p != Profile.TEXT_ONLY)
         val backend = when (p) {
@@ -358,6 +364,29 @@ object ApiKeyStore {
         companion object {
             fun fromKey(key: String?): OfflineSttModel = entries.find { it.key == key } ?: NONE
         }
+    }
+
+    /**
+     * 高质量重转**触发时机**(与"用哪个引擎"正交,slice 3d-ii)。
+     * - ASAP 尽快:联网/PC 可达即跑(端侧 Qwen 会耗电、云端会花 token/流量;PC_ONLY 几乎零手机成本)。
+     * - WIFI_CHARGING 省电:仅 Wi-Fi + 充电时自动跑(默认更省;"白天采集回家补质量")。
+     * - MANUAL 手动:只在用户点「立即重转」时跑。
+     */
+    enum class RepassTrigger(val key: String, val labelRes: Int, val hintRes: Int) {
+        ASAP("asap", R.string.repass_asap, R.string.repass_asap_hint),
+        WIFI_CHARGING("wifi_charging", R.string.repass_wifi_charging, R.string.repass_wifi_charging_hint),
+        MANUAL("manual", R.string.repass_manual, R.string.repass_manual_hint);
+
+        companion object {
+            fun fromKey(key: String?): RepassTrigger = entries.find { it.key == key } ?: WIFI_CHARGING
+        }
+    }
+
+    fun getRepassTrigger(context: Context): RepassTrigger =
+        RepassTrigger.fromKey(getPrefs(context).getString(KEY_REPASS_TRIGGER, null))
+
+    fun setRepassTrigger(context: Context, t: RepassTrigger) {
+        getPrefs(context).edit().putString(KEY_REPASS_TRIGGER, t.key).apply()
     }
 
     /** 录音切片时长选项 */

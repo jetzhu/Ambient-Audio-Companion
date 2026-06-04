@@ -94,12 +94,12 @@ companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 
   + `CompanionClient`(配对/探活)+ 配对对话框(发现列表/手动输入/PIN)。`CloudSttRouter` 在云端链前**优先试 PC**(无速率限制)。
   真机联调通过:Pixel 6a 发现 Jet-PC → PIN 配对 → 探活 `在线·stub` → **转写** WAV 经 `CloudSttRouter`「companion 命中」往返 92ms
   (debug action `test_companion` 合成 WAV → daemon 收 64044B/2000ms)。(明文 HTTP + `usesCleartextTraffic`,TLS 是 slice 4。)
-- **slice 3**(进行中,见 §5.1)拆 4 小步:
+- **slice 3 ✅**(全 5 小步完成,见 §5.1):
   - **3a ✅ 实例 ID 基座**:daemon 持久 UUID(`data/instance.json`)→ mDNS TXT `id=` + `/health`/`/v1/pair`;手机存 `id`;发现列表**列全部 + 按 id 高亮置顶标「已配对」**+ 显示 `#id6` 短码;配对状态下加「搜索/配对其他 PC」入口。真机 Pixel 6a 验证通过(配前不亮、配后亮)。
   - **3b ✅ 按 id 校验 + 重解析**:`CompanionConnector` 连接前 `/health` 校验服务器 `id`==配对存下的 id(短期缓存避免每段往返);不可达/id 不符→`CompanionDiscovery.resolveById` 按 id 重新 mDNS 解析当前 host:port 写回;`CloudSttRouter` companion 路径失败则作废缓存+重解析重试一次。旧配对(无 id)自愈采纳。真机验证:`:8765↔:9999` 双向漂移均「不可达→按 id 重解析→更新」,放行防火墙后转写往返 77ms 命中。**部署注意**:companion 端口需放行入站防火墙(daemon 启动日志已提示命令;Windows 安装包应装机时自动加)。
   - **3c ✅ `OfflineSttModel.PC_ONLY`**:新增枚举档(只走 companion、`CloudSttRouter.transcribeCompanionOnly` 绝不回退付费云端;`QwenReprocessor` PC_ONLY 档,PC 不在则跳过)。`applyProfile`/`reapplyOfflineForProfile` companion-aware:最省/隐私 **配对后自动切 PC_ONLY、取消配对/停用退回 NONE/端侧 Qwen**(动态,pair/unpair/启停 即时重评估)。设置离线档增「近端 PC」单选(未配对置灰)。真机验证:套最省→自动选 PC_ONLY;触发重转「后端=pc-only」,20 段真实音频(最大 3.4MB/108s)经 companion 命中回写 ✨,全程零云端。
   - **3d-i ✅ PIN 加固**(daemon):配对窗口(默认关;首启无设备自动开 5min / `--pair` 强制开;到点自动关)+ 每次开窗轮换 PIN + 暴力锁定(连错 5 次→429+60s 指数退避,每次 0.3s 延时)+ 窗口关→403 `pairing_closed` + 启动日志/手机对话框显示 id 短码核对。冒烟 17/17(含锁定/关窗);真机 daemon 已有设备时启动即「🔒 窗口已关」。
-  - **3d-ii**(待):同步触发(Wi-Fi+充电时自动跑 PC_ONLY 重转)+ 回写。
+  - **3d-ii ✅ 重转触发时机(用户可控)**:不再硬编码"仅 Wi-Fi+充电",改为正交设置 `RepassTrigger {ASAP 尽快 / WIFI_CHARGING 省电 / MANUAL 手动}`(与"引擎"独立)+「立即重转」按钮。`RecordingService` 30s ticker + 屏亮 + 插电广播 → `maybeRunRepass`(按时机门控:MANUAL 不自动、WIFI_CHARGING 需充电+不计费 Wi-Fi、ASAP 联网即跑)→ `QwenReprocessor.drain`(每轮重读时机,切手动/掉条件即停;引擎可达性自跳过)。`applyProfile` 默认:最省/最高质量→尽快,隐私→省电。真机:套最省→自动选尽快;ASAP 下 ticker **自动**把实时段(真实音频 ~0.5MB/17s)逐段送 companion「命中」回写 ✨,**不等充电**;切手动即停。
 - **slice 4**(待):TLS(自签 + 配对时 pin 证书指纹)—— 同时关掉 §5.1 里"明文下音频先发后被拒"的最后窗口。
 - **TLS 现状**:slice 1 仅 HTTP,信任局域网;TLS 推迟到 slice 4。
 

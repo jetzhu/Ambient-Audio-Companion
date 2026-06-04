@@ -186,7 +186,7 @@
   **3b ✅** 连接按 id 校验+重解析(`CompanionConnector`+`resolveById`;IP 漂移自愈+不发错机器;真机双向漂移验证,放行防火墙后往返 77ms。部署注意:companion 端口需放行入站防火墙,daemon 日志已提示)、
   **3c ✅** `OfflineSttModel.PC_ONLY`(只走 companion 不回退付费云端;applyProfile/reapplyOfflineForProfile companion-aware:最省/隐私配对后自动切 PC_ONLY、动态重评估;真机 20 段真实音频经 companion 回写 ✨,零云端)、
   **3d-i ✅** PIN 加固(daemon:配对窗口默认关/首启或 --pair 开 5min/到点关、每窗轮换 PIN、连错 5 次锁 429+60s 指数退避、关窗 403、id 短码核对;冒烟 17/17)、
-  **3d-ii** ②同步触发(Wi-Fi+充电自动跑 PC_ONLY 重转)+ 回写
+  **3d-ii ✅** 重转触发时机(用户可控,非硬编码):`RepassTrigger{ASAP/WIFI_CHARGING/MANUAL}`+「立即重转」按钮;RecordingService 30s ticker+屏亮+插电→maybeRunRepass 门控→drain(每轮重读时机);applyProfile 默认最省/最高质量=尽快、隐私=省电;真机 ASAP 自动逐段送 PC 命中回写,不等充电。**slice 3 全部完成。**
   + 新增 `OfflineSttModel.PC_ONLY`(**只走近端 PC、绝不回退付费云端**);「最省」配对后自动切 PC_ONLY、未配对→NONE,「隐私」配对后→PC_ONLY、未配对→端侧 Qwen;
   映射**动态**(配对/取消配对时重评估,非仅选预设那一刻)+ 回写;
   4 TLS(自签+配对 pin 指纹,关掉明文"先发后拒"窗口)。

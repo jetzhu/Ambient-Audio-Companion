@@ -169,6 +169,18 @@
     <string name="offline_cloud">Cloud (Gemini / Qwen3-ASR, best quality · no battery cost)</string>
     <string name="offline_pc_only">Near-end PC (💻 your machine · zero token · stays on LAN)</string>
     <string name="offline_pc_only_need_pair">(pair a near-end PC first)</string>
+    <!-- Re-pass trigger timing (3d-ii) -->
+    <string name="repass_trigger_title">High-quality re-pass · when to run</string>
+    <string name="repass_trigger_desc">Live STT is fast but error-prone; you choose when the high-quality re-pass runs (independent of the engine above).</string>
+    <string name="repass_asap">ASAP (run when online)</string>
+    <string name="repass_asap_hint">Re-pass as soon as segments are ready. Near-end PC: almost no phone cost; on-device Qwen: battery/heat; cloud: tokens/data.</string>
+    <string name="repass_wifi_charging">Battery-saver: Wi-Fi + charging</string>
+    <string name="repass_wifi_charging_hint">Auto-run only when plugged in + on Wi-Fi (most efficient; capture by day, top up quality at home).</string>
+    <string name="repass_manual">Manual</string>
+    <string name="repass_manual_hint">Only runs when you tap "Re-pass now".</string>
+    <string name="repass_now">Re-pass now</string>
+    <string name="repass_now_running">Re-passing…</string>
+    <string name="repass_now_done">Re-passed %1$d segments</string>
 
     <!-- Settings: cloud STT (high-quality re-pass fallback chain) -->
     <!-- Profile (zone A) -->

@@ -79,6 +79,8 @@ fun SettingsScreen() {
     var keepAudio by remember { mutableStateOf(true) }
     var pauseChoice by remember { mutableStateOf(ApiKeyStore.PauseDuration.ONE_MIN) }
     var offlineSttChoice by remember { mutableStateOf(ApiKeyStore.OfflineSttModel.NONE) }
+    var repassTrigger by remember { mutableStateOf(ApiKeyStore.RepassTrigger.WIFI_CHARGING) }
+    var repassRunning by remember { mutableStateOf(false) }
     var realtimeCloud by remember { mutableStateOf(false) }
     var transLang by remember { mutableStateOf(ApiKeyStore.TranscriptionLanguage.AUTO) }
     var selectedProfile by remember { mutableStateOf(ApiKeyStore.Profile.CUSTOM) }
@@ -144,6 +146,7 @@ fun SettingsScreen() {
         keepAudio = ApiKeyStore.getKeepAudio(context)
         pauseChoice = ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))
         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+        repassTrigger = ApiKeyStore.getRepassTrigger(context)
         realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
         transLang = ApiKeyStore.getTranscriptionLanguage(context)
         selectedProfile = ApiKeyStore.getSelectedProfile(context)
@@ -245,6 +248,7 @@ fun SettingsScreen() {
                         TranslationManager.init(context)
                         realtimeCloud = ApiKeyStore.isRealtimeSttCloud(context)
                         offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+                        repassTrigger = ApiKeyStore.getRepassTrigger(context)
                         llmOrder = ApiKeyStore.getLlmOrder(context)
                         cloudSttOrder = ApiKeyStore.getCloudSttOrder(context)
                         selectedProfile = p
@@ -553,6 +557,55 @@ fun SettingsScreen() {
                 scope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureQwen(context) }
             }) { Text(stringResource(R.string.set_dl_qwen)) }
         }
+
+        // --- 重转触发时机(3d-ii)+ 立即重转 ---
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.repass_trigger_title), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(R.string.repass_trigger_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val repassDisabled = offlineSttChoice == ApiKeyStore.OfflineSttModel.NONE
+        for (opt in ApiKeyStore.RepassTrigger.entries) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = repassTrigger == opt,
+                    enabled = !repassDisabled,
+                    onClick = {
+                        repassTrigger = opt
+                        ApiKeyStore.setRepassTrigger(context, opt)
+                        selectedProfile = ApiKeyStore.Profile.CUSTOM
+                    },
+                )
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(stringResource(opt.labelRes), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(opt.hintRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        OutlinedButton(
+            enabled = !repassDisabled && !repassRunning,
+            onClick = {
+                repassRunning = true
+                scope.launch {
+                    try {
+                        val n = com.jetzhu.aac.stt.QwenReprocessor(context).drain()
+                        testOk = true; testMessage = context.getString(R.string.repass_now_done, n)
+                    } catch (e: Throwable) {
+                        testOk = false; testMessage = "重转失败: ${e.message}"
+                    } finally { repassRunning = false }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (repassRunning) stringResource(R.string.repass_now_running) else stringResource(R.string.repass_now)) }
 
         Spacer(Modifier.height(12.dp))
         // --- 翻译 ---
