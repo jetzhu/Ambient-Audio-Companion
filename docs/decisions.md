@@ -184,7 +184,8 @@
   `CloudSttRouter` 云端链前优先试 PC(无限速);真机 Pixel 6a 发现→PIN 配对→探活 `在线·stub` 通过。
   3(拆 4 小步)**3a ✅** 实例 ID 基座(daemon 持久 UUID→TXT/health/pair;手机存 id;发现列表列全部+按 id 高亮「已配对」+#id6 短码;真机验证)、
   **3b ✅** 连接按 id 校验+重解析(`CompanionConnector`+`resolveById`;IP 漂移自愈+不发错机器;真机双向漂移验证,放行防火墙后往返 77ms。部署注意:companion 端口需放行入站防火墙,daemon 日志已提示)、
-  **3c** `OfflineSttModel.PC_ONLY`、**3d** PIN 加固 + ②同步触发(Wi-Fi+充电)
+  **3c ✅** `OfflineSttModel.PC_ONLY`(只走 companion 不回退付费云端;applyProfile/reapplyOfflineForProfile companion-aware:最省/隐私配对后自动切 PC_ONLY、动态重评估;真机 20 段真实音频经 companion 回写 ✨,零云端)、
+  **3d** PIN 加固 + ②同步触发(Wi-Fi+充电)
   + 新增 `OfflineSttModel.PC_ONLY`(**只走近端 PC、绝不回退付费云端**);「最省」配对后自动切 PC_ONLY、未配对→NONE,「隐私」配对后→PC_ONLY、未配对→端侧 Qwen;
   映射**动态**(配对/取消配对时重评估,非仅选预设那一刻)+ 回写;
   4 TLS(自签+配对 pin 指纹,关掉明文"先发后拒"窗口)。

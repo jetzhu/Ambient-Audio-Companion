@@ -79,6 +79,14 @@ class QwenReprocessor(
                     }
                     CloudTranscriber(appContext)
                 }
+                ApiKeyStore.OfflineSttModel.PC_ONLY -> {
+                    // 仅近端 PC:未配对/未启用则跳过(绝不回退付费云端)
+                    if (!ApiKeyStore.isCompanionUsable(appContext)) {
+                        Logger.i(TAG, "PC_ONLY 但近端 PC 未配对/未启用 → 跳过本轮")
+                        return@withContext RunResult.NoModel
+                    }
+                    PcOnlyTranscriber(appContext)
+                }
             }
 
             val pending = db.transcriptDao().listPendingQwenReprocess(limit = maxSegments)
@@ -182,6 +190,14 @@ class QwenReprocessor(
         override val name = "cloud-chain"
         override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
             CloudSttRouter.transcribe(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")
+        override suspend fun close() {}
+    }
+
+    /** 仅近端 PC(PC_ONLY)。只走 companion,绝不回退付费云端。 */
+    private class PcOnlyTranscriber(private val ctx: Context) : SegmentTranscriber {
+        override val name = "pc-only"
+        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
+            CloudSttRouter.transcribeCompanionOnly(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")
         override suspend fun close() {}
     }
 

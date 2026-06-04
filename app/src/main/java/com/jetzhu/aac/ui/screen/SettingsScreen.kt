@@ -515,18 +515,23 @@ fun SettingsScreen() {
         )
         for (opt in ApiKeyStore.OfflineSttModel.entries) {
             val needsQwenMissing = opt == ApiKeyStore.OfflineSttModel.QWEN_06B && !qwenModelExists
+            val needsCompanion = opt == ApiKeyStore.OfflineSttModel.PC_ONLY && companionCfg == null
+            val disabled = needsQwenMissing || needsCompanion
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RadioButton(
                     selected = offlineSttChoice == opt,
-                    onClick = { if (!needsQwenMissing) { offlineSttChoice = opt; selectedProfile = ApiKeyStore.Profile.CUSTOM } },
-                    enabled = !needsQwenMissing,
+                    onClick = { if (!disabled) { offlineSttChoice = opt; selectedProfile = ApiKeyStore.Profile.CUSTOM } },
+                    enabled = !disabled,
                 )
                 Text(
-                    if (needsQwenMissing) "${stringResource(opt.labelRes)} ${stringResource(R.string.set_not_downloaded)}"
-                    else stringResource(opt.labelRes),
+                    when {
+                        needsQwenMissing -> "${stringResource(opt.labelRes)} ${stringResource(R.string.set_not_downloaded)}"
+                        needsCompanion -> "${stringResource(opt.labelRes)} ${stringResource(R.string.offline_pc_only_need_pair)}"
+                        else -> stringResource(opt.labelRes)
+                    },
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }
@@ -1016,7 +1021,14 @@ fun SettingsScreen() {
                     }
                     Switch(
                         checked = companionOn,
-                        onCheckedChange = { on -> companionOn = on; ApiKeyStore.setCompanionEnabled(context, on) },
+                        onCheckedChange = { on ->
+                            companionOn = on
+                            ApiKeyStore.setCompanionEnabled(context, on)
+                            // 启停近端 PC → 最省/隐私 重评估离线重转档(PC_ONLY ↔ NONE/Qwen)
+                            if (ApiKeyStore.reapplyOfflineForProfile(context)) {
+                                offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+                            }
+                        },
                     )
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1036,7 +1048,13 @@ fun SettingsScreen() {
                     ) { Text(stringResource(R.string.companion_test)) }
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
-                        onClick = { ApiKeyStore.clearCompanion(context); companionCfg = null; companionHealth = null },
+                        onClick = {
+                            ApiKeyStore.clearCompanion(context); companionCfg = null; companionHealth = null
+                            // 取消配对 → 最省/隐私 退回 NONE/端侧 Qwen
+                            if (ApiKeyStore.reapplyOfflineForProfile(context)) {
+                                offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+                            }
+                        },
                     ) { Text(stringResource(R.string.companion_unpair)) }
                 }
                 TextButton(onClick = { showPairDialog = true }) {
@@ -1054,6 +1072,10 @@ fun SettingsScreen() {
                     companionCfg = cfg
                     companionOn = true
                     showPairDialog = false
+                    // 最省/隐私:配对后自动切到 PC_ONLY(动态重评估)
+                    if (ApiKeyStore.reapplyOfflineForProfile(context)) {
+                        offlineSttChoice = ApiKeyStore.getOfflineSttModel(context)
+                    }
                 },
             )
         }

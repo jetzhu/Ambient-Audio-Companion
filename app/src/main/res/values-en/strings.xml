@@ -167,6 +167,8 @@
     <string name="offline_none">No offline re-pass</string>
     <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0 (on-device · slow, drains battery)</string>
     <string name="offline_cloud">Cloud (Gemini / Qwen3-ASR, best quality · no battery cost)</string>
+    <string name="offline_pc_only">Near-end PC (💻 your machine · zero token · stays on LAN)</string>
+    <string name="offline_pc_only_need_pair">(pair a near-end PC first)</string>
 
     <!-- Settings: cloud STT (high-quality re-pass fallback chain) -->
     <!-- Profile (zone A) -->

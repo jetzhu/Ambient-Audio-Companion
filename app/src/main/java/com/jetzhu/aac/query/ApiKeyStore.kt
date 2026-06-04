@@ -213,14 +213,7 @@ object ApiKeyStore {
         // 实时转写:**最高质量用云端实时**(sherpa 当 scout 断句 + Gemini-audio 一次出原文+译文);
         // 其余预设端侧 sherpa 实时。
         setRealtimeSttCloud(context, p == Profile.QUALITY)
-        val offline = when (p) {
-            Profile.PRIVACY -> OfflineSttModel.QWEN_06B   // 隐私:端侧高质量重转(为质量付电,不出端)
-            Profile.QUALITY -> OfflineSttModel.CLOUD      // 云端高质量重转(熄屏延后段也云端补)
-            // 最省(CHEAP):跳过重转 —— 电池/算力也是成本,只 sherpa 实时,最省。
-            // TODO(PC companion 落地后):最省改用 💻 近端 PC 高质量重转(零 token + 不耗手机电)。
-            Profile.CHEAP, Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
-        }
-        setOfflineSttModel(context, offline)
+        setOfflineSttModel(context, offlineForProfile(context, p))
         // 翻译:仅文字默认关;其余开。后端:隐私/省钱→ML Kit;极速/最高质量→云端 LLM。
         setTranslationEnabled(context, p != Profile.TEXT_ONLY)
         val backend = when (p) {
@@ -236,6 +229,34 @@ object ApiKeyStore {
         // 仅文字:丢音频(只留文本);其余保留音频
         setKeepAudio(context, p != Profile.TEXT_ONLY)
         setSelectedProfile(context, p)
+    }
+
+    /**
+     * 预设对应的高质量重转档(companion-aware,见 tiered §5.1)。
+     * - 最高质量 → 云端链(CLOUD,允许付费云端)。
+     * - 隐私 → 配对 PC 则 **PC_ONLY**(零 token、不出局域网),否则端侧 Qwen。
+     * - 最省 → 配对 PC 则 **PC_ONLY**(零 token、不耗手机电),否则跳过(NONE)。
+     * - 极速/仅文字/自定义 → NONE。
+     * PC_ONLY **只走近端 PC,绝不回退付费云端**(省钱/隐私必须)。
+     */
+    private fun offlineForProfile(context: Context, p: Profile): OfflineSttModel = when (p) {
+        Profile.QUALITY -> OfflineSttModel.CLOUD
+        Profile.PRIVACY -> if (isCompanionUsable(context)) OfflineSttModel.PC_ONLY else OfflineSttModel.QWEN_06B
+        Profile.CHEAP -> if (isCompanionUsable(context)) OfflineSttModel.PC_ONLY else OfflineSttModel.NONE
+        Profile.FAST, Profile.TEXT_ONLY, Profile.CUSTOM -> OfflineSttModel.NONE
+    }
+
+    /**
+     * 配对/取消配对后调用:**动态**重算离线重转档。仅对 最省/隐私 生效(它们有 PC_ONLY 升级);
+     * 其他预设 / CUSTOM 不动(尊重用户手选)。返回是否改变了设置。
+     */
+    fun reapplyOfflineForProfile(context: Context): Boolean {
+        val p = getSelectedProfile(context)
+        if (p != Profile.CHEAP && p != Profile.PRIVACY) return false
+        val want = offlineForProfile(context, p)
+        if (getOfflineSttModel(context) == want) return false
+        setOfflineSttModel(context, want)
+        return true
     }
 
     const val DEFAULT_PRIMARY_LANG = "en"   // 主工作语言:英文(非英文段标记给 Qwen)
@@ -329,7 +350,10 @@ object ApiKeyStore {
     enum class OfflineSttModel(val key: String, val labelRes: Int, val backingModel: SttModel?) {
         NONE("none", R.string.offline_none, null),
         QWEN_06B("qwen3_asr_0.6b_q8_0", R.string.offline_qwen, SttModel.QWEN_06B_Q8),
-        CLOUD("cloud_stt_chain", R.string.offline_cloud, null);
+        CLOUD("cloud_stt_chain", R.string.offline_cloud, null),
+        // 仅近端 PC:只走已配对的 companion,**绝不回退付费云端**(省钱/隐私必须;PC 不在则跳过)。
+        // 最省/隐私配对 PC 后自动切此档(见 applyProfile + reapplyOfflineForProfile)。
+        PC_ONLY("pc_only", R.string.offline_pc_only, null);
 
         companion object {
             fun fromKey(key: String?): OfflineSttModel = entries.find { it.key == key } ?: NONE

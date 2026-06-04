@@ -92,6 +92,22 @@ object CloudSttRouter {
         return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 STT 全链路限速/失败"))
     }
 
+    /**
+     * 仅近端 PC 转写(`OfflineSttModel.PC_ONLY`):只走已配对 companion(含 id 校验/重解析),
+     * **绝不回退付费云端**(省钱/隐私必须)。companion 未配对/不可达 → Failure(调用方跳过该段)。
+     */
+    suspend fun transcribeCompanionOnly(
+        context: Context,
+        wav: ByteArray,
+        languageHint: String = "auto",
+    ): AacResult<String> {
+        if (!ApiKeyStore.isCompanionUsable(context)) {
+            return AacResult.Failure(AacError.Unknown("近端 PC 未配对/未启用"))
+        }
+        return companionFirst(context) { it.transcribe(wav, languageHint) }
+            ?: AacResult.Failure(AacError.Unknown("近端 PC 不可用(重解析失败)"))
+    }
+
     /** 是否至少有一档可用(近端 PC,或有 key + 启用的云端档)。 */
     fun hasAnyProvider(context: Context): Boolean =
         ApiKeyStore.isCompanionUsable(context) || ApiKeyStore.getCloudSttChain(context).isNotEmpty()

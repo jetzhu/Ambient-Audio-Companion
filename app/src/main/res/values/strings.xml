@@ -167,6 +167,8 @@
     <string name="offline_none">不做离线重转</string>
     <string name="offline_qwen">Qwen3-ASR-0.6B Q8_0(端侧·耗电慢)</string>
     <string name="offline_cloud">云端(Gemini / Qwen3-ASR,高质量·不耗本机)</string>
+    <string name="offline_pc_only">近端 PC(💻 自有机器·零 token·不出局域网)</string>
+    <string name="offline_pc_only_need_pair">(需先配对近端 PC)</string>
 
     <!-- 设置:云端 STT(高质量重转兜底链) -->
     <!-- 用途预设(区 A) -->
