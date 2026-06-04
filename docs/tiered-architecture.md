@@ -74,12 +74,53 @@
 - 💻 **近端 PC 未就**:「隐私」高质量重转用**端侧 Qwen**(为质量付电,不出端);「最省」**跳过重转**(电池/算力也是成本)—— 两者由此区分。**PC companion 落地后**:两者高质量重转都升级到 **💻 PC**(用户自有机器,零 token + 不耗手机电);「最省」尤其受益(零成本拿回质量)。
 - 「仅文字」= 转写照常(吃内存 PCM),**不编码/不落盘音频**;无音频则无法事后高质量重转。
 
-## 5. PC Companion(近端服务器)— 已定方案
+## 5. PC Companion(近端服务器)— 已定方案 + POC 进行中
 
-- **形态**:跨平台小 daemon(Python 或 Go)。
+- **形态**:跨平台小 daemon(**Python**,见 ADR-014)。
 - **发现/连接**:LAN 上 **mDNS 发现** + **HTTPS / 局域网直连**;**手机配对一次**。
 - **首版 = 最小同步 POC**:手机把加密切片**推**到 PC,PC 做转写后**回写转写段**给手机。
 - **后期**:支持 internet 上的 HTTPS 连接(异地也能用自己的 PC)。
+
+**关键设计**:companion 转写端点**镜像手机端 `CloudSttProvider` 接口**(`transcribe` / `transcribeAndTranslate`)
+→ 手机端只加一个 `PcCompanionSttProvider`,复用整条 `CloudSttRouter` / 离线重转管线。
+companion 本质 = **住在局域网里的云端 STT provider**。协议 v1 见 [`../protocol/sync-protocol.md`](../protocol/sync-protocol.md)。
+
+**POC slice 进度**(对应 ADR-018):
+- **slice 1 ✅**:协议 v1 + Python daemon(`companion/`):HTTP(`/health` `/v1/pair` `/v1/transcribe` `/v1/transcribe-translate`)
+  + mDNS 广播(`_aac-sync._tcp.`)+ 一次性 PIN 配对 + bearer token + 可插拔引擎(stub / faster-whisper)。冒烟 12/12 通过,真服务启动+mDNS 验证 OK。
+- **slice 2 ✅**:手机端 `PcCompanionSttProvider`(镜像 `CloudSttProvider`)+ `CompanionDiscovery`(NSD mDNS)
+  + `CompanionClient`(配对/探活)+ 配对对话框(发现列表/手动输入/PIN)。`CloudSttRouter` 在云端链前**优先试 PC**(无速率限制)。
+  真机联调通过:Pixel 6a 发现 Jet-PC → PIN 配对 → 探活 `在线·stub` → **转写** WAV 经 `CloudSttRouter`「companion 命中」往返 92ms
+  (debug action `test_companion` 合成 WAV → daemon 收 64044B/2000ms)。(明文 HTTP + `usesCleartextTraffic`,TLS 是 slice 4。)
+- **slice 3**(待):①**服务器持久实例 ID + 按 ID 绑定**(见 §5.1,防串台 + 解 IP 漂移);
+  ②同步触发(Wi-Fi+充电)+ 接入 `OfflineSttModel=PC` 重转槽 → 解锁「最省」💻 升级路径。
+- **slice 4**(待):TLS(自签 + 配对时 pin 证书指纹)—— 同时关掉 §5.1 里"明文下音频先发后被拒"的最后窗口。
+- **TLS 现状**:slice 1 仅 HTTP,信任局域网;TLS 推迟到 slice 4。
+
+### 5.1 多服务器同网防串台(实例 ID 绑定)— 已定,slice 3 实现
+
+**场景**:单位 Wi-Fi 上你和同事各跑各的 companion。必须保证**你的 App 只连你配对过的那台**,音频绝不发到同事的 PC(反之亦然)。
+
+**已有两道天然隔离(slice 2 就有)**:
+- **配对门槛 = PIN**:只能配上你知道 PIN 的那台(PIN 在该服务器启动日志);同事没你的 PIN,配不上你的。
+- **调用门槛 = token**:配对换的 bearer token 只存在签发它的那台 `paired.json` 里;请求打到别人服务器 → 不认 token → 401。**fail-safe:连错只失败,不静默串。**
+
+**残留风险**:① 配对当下在发现列表里选错(PIN 兜底,选错配不成);② **IP 漂移/复用**——存的是配对当时的固定 IP,DHCP 重分配后该 IP 可能落到别的机器(甚至同事的);明文 HTTP 下音频 body 是**先发出去、再被 401 拒**,过了一遍别人机器。
+
+**方案 A(slice 3)— 持久实例 ID,把连接跟 IP 解耦**:
+- daemon 首次启动生成 **UUID** 存 `data/`(进程重启/IP 变都不变),写进 mDNS TXT `id=`。
+- 配对时手机除 token 外**存下该 `id`**。
+- 连接前/重连时**校验 `id` 一致**;不一致或 IP 不可达 → **按 `id` 重新 mDNS 解析**找回"我那台"的当前 IP。→ IP 漂移与"连到别人机器"一并解决,**只认身份不认 IP**。
+
+**方案 B(slice 4)— TLS + 证书指纹 pin**:配对时回带服务器自签证书指纹,手机 pin;之后**TLS 握手阶段**即比对,错服务器握手就被拒,**音频在出手机前被拦**,关掉明文"先发后拒"窗口。
+
+**发现列表 UX(已定)**:**永远列出全部**扫到的 companion,**绝不按 id 过滤**(换机器/加新机都看得到)——**信任靠 PIN + ID 兜底**(slice 4 起再加证书指纹),不靠"藏起别人那台"。已配对的那台仅做**高亮 + 置顶 + 标「已配对」当便利提示**(按 `id` 识别,非名字/IP),不影响"看到全部"。
+
+**方案 C — PIN 加固(已定,主体 slice 3;证书指纹核对随 slice 4)**:
+- **配对窗口**:默认**关闭**;**首启自动开窗 5 分钟**(尤其 `paired.json` 为空=还没配过任何设备时),到点自动关;之后要再配用 **`--pair` 重开**。窗口内可配多台,窗口外 `/v1/pair` 一律拒(不论 PIN 对错)。
+- **PIN 轮换**:每次开窗**现生成新随机 6 位 PIN**(不复用旧的)并显示。
+- **暴力防护**:连续失败 **5 次 → 锁定冷却 60s 起 + 指数退避**;每次尝试加小固定延迟。全局计数(配对稀有,不按 IP,避免换源绕开)。
+- **身份核对(UI)**:开窗时 PC 端显眼打印 PIN + 服务器名 + **实例 ID 短码**(slice 3 的 `id` 前 6 位);手机配对框显示服务器名 + id 短码,两边短码一核对即确认配对的是自己那台(slice 4 起再加证书指纹)。
 
 ## 6. 同步触发 — 已定
 

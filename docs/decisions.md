@@ -164,3 +164,27 @@
   **B ✅**(`391d40f` core:RateLimiter 令牌桶+AIMD+tryAcquire 跳过,接 LlmRouter/CloudSttRouter;
   `e70cb78` ui:设置每供应商 RPM 输入,留空=自动)。**C ✅**(`5c82a6d`:tryAcquire(bulk) 批量为交互
   预留 30% 容量=轻量优先级;翻译/STT 标 bulk、问答交互享全额;耗尽降级 ML Kit)。**ADR-017 全部完成。**
+
+## ADR-018:PC companion POC — 协议 v1 + Python daemon(镜像 CloudSttProvider)
+- **日期**:2026-06-03
+- **背景**:ADR-013/014 定了近端 PC 层(解隐私/准确/省钱三类用户 + 「最省」💻 升级路径),
+  但 `companion/`、`protocol/` 一直是占位骨架。本次开工最小同步 POC。
+- **关键设计**:companion 的转写端点**刻意镜像手机端 `CloudSttProvider` 接口**
+  (`transcribe(wav,lang)` + `transcribeAndTranslate(wav,lang,target)`)。
+  → 手机侧只需一个 `PcCompanionSttProvider : CloudSttProvider`,POST WAV 到局域网 daemon,
+  **复用整条 `CloudSttRouter` / 离线重转管线**。companion 本质 = 住在局域网里的云端 STT provider。
+  好处:两端契约小、手机侧改动极小、companion 可直接顶替/并列云端 STT。
+- **协议 v1**(`protocol/sync-protocol.md`):HTTP(TLS 推迟到 slice 4,先信任局域网);
+  WAV(16k mono PCM16,对齐 `WavEncoder`)走 `application/octet-stream`;mDNS `_aac-sync._tcp.`(TXT v/name/engine);
+  一次性 PIN 配对下发 bearer token(`data/paired.json` 持久化);`translated=null` 时手机端再走文本翻译(同 DashScope 档语义)。
+- **daemon 选型**:FastAPI + uvicorn + zeroconf(AsyncZeroconf,避免同步注册阻塞 uvicorn 事件循环);
+  引擎可插拔 —— **stub**(无模型,联调协议/配对/发现)/ **faster-whisper**(真转写,模型懒加载)。
+- **slice 切分**:**1 ✅** daemon+协议(冒烟 12/12 + 真服务启动+mDNS 验证);
+  **2 ✅** 手机 `PcCompanionSttProvider`(镜像接口)+`CompanionDiscovery`(NSD)+`CompanionClient`(配对/探活)+配对对话框;
+  `CloudSttRouter` 云端链前优先试 PC(无限速);真机 Pixel 6a 发现→PIN 配对→探活 `在线·stub` 通过。
+  3 ①**服务器持久实例 ID + 按 ID 绑定**(防同网多服务器串台 + 解 IP 漂移,见 tiered §5.1)②同步触发(Wi-Fi+充电)+「最省/隐私」配对后自动 `OfflineSttModel=CLOUD` 走 PC + 回写;
+  4 TLS(自签+配对 pin 指纹,关掉明文"先发后拒"窗口)。
+- **同网防串台(已定,slice 3 实现)**:PIN(配对门槛)+ token(调用门槛)已让"连错=401 fail-safe";再加**持久实例 ID**(daemon UUID 进 mDNS TXT `id=`,
+  配对存下,连接按 id 校验/重解析)做到**只认身份不认 IP**;TLS 证书 pin(slice 4)再堵明文窗口。发现列表 UX:**永远列全部、绝不按 id 过滤**(换机看得到新的;信任靠 PIN+ID,不靠藏),已配对那台仅高亮置顶标「已配对」(按 id 识别)当便利提示。
+  **PIN 加固(C,slice 3)**:配对默认关,**首启自动开窗 5min**(`paired.json` 空时)到点关、`--pair` 重开;每次开窗轮换新 6 位 PIN;失败 **5 次→锁 60s+指数退避**;开窗时 PC 打印 PIN+服务器名+id 短码、手机配对框显示名+id 短码供两边核对(证书指纹随 slice 4)。
+- **版本线**:companion 独立 tag `companion-vX.Y.Z`;slice 1 = `companion-v0.1.0`(待用户确认后打)。
