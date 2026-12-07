@@ -1,16 +1,18 @@
 package com.jetzhu.aac.data
 
-import android.app.Application
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.jetzhu.aac.records.NoteInput
 import com.jetzhu.aac.records.RecordKind
 import com.jetzhu.aac.records.RecordStore
 import com.jetzhu.aac.records.SaveResult
 import com.jetzhu.aac.records.SearchRequest
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -18,8 +20,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
 /**
  * 数据库升级测试。库里是用户的全部记录,而且已经去掉了"迁移缺失就清库"的兜底,
@@ -30,23 +30,22 @@ import org.robolectric.annotation.Config
  *
  * 改表之后:加新的 Migration、把新版本号加进 [upgradeFrom] 的调用,这里才会覆盖到。
  */
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@RunWith(AndroidJUnit4::class)
 class AacDatabaseMigrationTest {
 
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
-    fun `upgrade from v4 keeps recordings and transcripts`() = upgradeFrom(4)
+    fun upgrade_from_v4_keeps_recordings_and_transcripts() = upgradeFrom(4)
 
     @Test
-    fun `upgrade from v3 keeps recordings and transcripts`() = upgradeFrom(3)
+    fun upgrade_from_v3_keeps_recordings_and_transcripts() = upgradeFrom(3)
 
     @Test
-    fun `upgrade from v2 keeps recordings and transcripts`() = upgradeFrom(2)
+    fun upgrade_from_v2_keeps_recordings_and_transcripts() = upgradeFrom(2)
 
     @Test
-    fun `a missing migration fails loudly and leaves the data alone`() {
+    fun a_missing_migration_fails_loudly_and_leaves_the_data_alone() {
         // 比如用户装回了旧版本(降级),或者以后有人改了表却忘了写 Migration
         val name = "future.db"
         val file = createOldDatabase(name, 4)
@@ -71,6 +70,7 @@ class AacDatabaseMigrationTest {
                 raw.compileStatement("SELECT text FROM transcript_segments").simpleQueryForString(),
             )
         }
+        ctx.deleteDatabase(name)
     }
 
     // ------------------------------------------------------------------ helpers
@@ -107,19 +107,28 @@ class AacDatabaseMigrationTest {
             }
         } finally {
             db.close()
+            ctx.deleteDatabase(name)
         }
     }
 
-    private fun schemaDir(): File {
-        // 单元测试的工作目录是模块目录(app/)
-        val dir = File("schemas/" + AacDatabase::class.java.name)
-        check(dir.isDirectory) { "找不到导出的 schema: ${dir.absolutePath}" }
-        return dir
+    /**
+     * 读导出的旧版 schema。设备上:schema 打进了测试 APK 的 assets;
+     * JVM 上:直接读模块目录(单元测试的工作目录是 app/)。
+     */
+    private fun schemaJson(version: Int): String {
+        val name = AacDatabase::class.java.name + "/$version.json"
+        return try {
+            InstrumentationRegistry.getInstrumentation().context.assets.open(name)
+                .bufferedReader().use { it.readText() }
+        } catch (e: IOException) {
+            File("schemas/$name").readText()
+        }
     }
 
     /** 按导出的 schema 建一个 [version] 版的库,写一条录音 + 一段转写。 */
     private fun createOldDatabase(name: String, version: Int): File {
-        val schema = JSONObject(File(schemaDir(), "$version.json").readText()).getJSONObject("database")
+        val schema = JSONObject(schemaJson(version)).getJSONObject("database")
+        ctx.deleteDatabase(name) // 设备上数据库文件会留到下一次运行
         val file = ctx.getDatabasePath(name)
         file.parentFile!!.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { raw ->

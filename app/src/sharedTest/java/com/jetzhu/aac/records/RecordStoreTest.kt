@@ -1,9 +1,9 @@
 package com.jetzhu.aac.records
 
-import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.RecordingEntity
 import com.jetzhu.aac.data.TranscriptSegmentEntity
@@ -17,15 +17,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
 /**
  * 记录库的规则 + 检索,跑在 Robolectric 的真实 SQLite 上(含 FTS4),不需要手机。
  * application 换成空的 Application:AacApplication.onCreate 会起一堆和这里无关的东西。
  */
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@RunWith(AndroidJUnit4::class)
 class RecordStoreTest {
 
     private lateinit var db: AacDatabase
@@ -104,7 +101,7 @@ class RecordStoreTest {
     // ---------------------------------------------------------------- 笔记
 
     @Test
-    fun `generated note round trips with items in order and is searchable`() = runBlocking {
+    fun generated_note_round_trips_with_items_in_order_and_is_searchable() = runBlocking {
         val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
 
         val loaded = store.note(id)!!
@@ -134,7 +131,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `regenerating a note replaces its items and its index entry`() = runBlocking {
+    fun regenerating_a_note_replaces_its_items_and_its_index_entry() = runBlocking {
         val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
         clock += 60_000
         val again = store.saveGeneratedNote(
@@ -160,7 +157,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `generator cannot overwrite a note the user edited`() = runBlocking {
+    fun generator_cannot_overwrite_a_note_the_user_edited() = runBlocking {
         val id = (store.saveGeneratedNote(noteInput(provisional = true)) as SaveResult.Saved).id
         assertTrue(store.note(id)!!.note.provisional)
 
@@ -178,7 +175,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `ticking an action item counts as a user edit`() = runBlocking {
+    fun ticking_an_action_item_counts_as_a_user_edit() = runBlocking {
         val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
         val action = store.note(id)!!.items.single { it.kind == NoteItemKind.ACTION }
         clock += 5_000
@@ -194,7 +191,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `deleted note leaves an empty tombstone that generators cannot revive`() = runBlocking {
+    fun deleted_note_leaves_an_empty_tombstone_that_generators_cannot_revive() = runBlocking {
         val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
         val pageId = (store.saveGeneratedPage(PageInput(PageKind.DAY, "2027-01-15", "1 月 15 日", "…")) as SaveResult.Saved).id
         store.link(RecordRef(RecordKind.PAGE, pageId), LinkRelation.CONTAINS, RecordRef(RecordKind.NOTE, id))
@@ -225,7 +222,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `notesBetween returns notes overlapping the range in time order`() = runBlocking {
+    fun notesBetween_returns_notes_overlapping_the_range_in_time_order() = runBlocking {
         val a = (store.saveGeneratedNote(noteInput(title = "A", startMs = 1_000, endMs = 2_000)) as SaveResult.Saved).id
         val b = (store.saveGeneratedNote(noteInput(title = "B", startMs = 3_000, endMs = 4_000)) as SaveResult.Saved).id
         val c = (store.saveGeneratedNote(noteInput(title = "C", startMs = 5_000, endMs = 6_000)) as SaveResult.Saved).id
@@ -237,7 +234,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `items can be listed by kind across notes`() = runBlocking {
+    fun items_can_be_listed_by_kind_across_notes() = runBlocking {
         store.saveGeneratedNote(
             noteInput(
                 title = "A", startMs = 1_000, endMs = 2_000,
@@ -263,14 +260,14 @@ class RecordStoreTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun `note with end before start is rejected`() {
+    fun note_with_end_before_start_is_rejected() {
         runBlocking { store.saveGeneratedNote(noteInput(startMs = 2_000, endMs = 1_000)) }
     }
 
     // ---------------------------------------------------------------- 页面
 
     @Test
-    fun `a page natural key maps to exactly one row`() = runBlocking {
+    fun a_page_natural_key_maps_to_exactly_one_row() = runBlocking {
         val first = store.saveGeneratedPage(
             PageInput(PageKind.PERSON, "alice", "Alice", "财务负责人。", startMs = t0, generator = "m1", provisional = true)
         ) as SaveResult.Saved
@@ -299,7 +296,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `page edits and deletes follow the same rules as notes`() = runBlocking {
+    fun page_edits_and_deletes_follow_the_same_rules_as_notes() = runBlocking {
         val id = (store.saveGeneratedPage(PageInput(PageKind.DAY, "2027-01-15", "1 月 15 日", "上午开了预算会。")) as SaveResult.Saved).id
 
         store.saveUserPage(PageInput(PageKind.DAY, "2027-01-15", "1 月 15 日", "我补充:下午去了医院。"))
@@ -327,7 +324,7 @@ class RecordStoreTest {
     // ---------------------------------------------------------------- 链接
 
     @Test
-    fun `links are idempotent and navigable both ways and replaceable`() = runBlocking {
+    fun links_are_idempotent_and_navigable_both_ways_and_replaceable() = runBlocking {
         val day = RecordRef(RecordKind.PAGE, "day-1")
         val n1 = RecordRef(RecordKind.NOTE, "n1")
         val n2 = RecordRef(RecordKind.NOTE, "n2")
@@ -358,7 +355,7 @@ class RecordStoreTest {
     // ---------------------------------------------------------------- 转写检索
 
     @Test
-    fun `transcript segments are indexed on demand and found by chinese phrase`() = runBlocking {
+    fun transcript_segments_are_indexed_on_demand_and_found_by_chinese_phrase() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "今天和Alice讨论了第三季度的预算", offsetMs = 10_000)
         addSegment("r1", "预留的时间不够,计算一下", offsetMs = 20_000) // 有"预"有"算"但不相邻
@@ -385,7 +382,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `english is case insensitive and stemmed`() = runBlocking {
+    fun english_is_case_insensitive_and_stemmed() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "We had two Meetings about the Q3 budget.")
         val s2 = addSegment("r1", "nothing relevant here")
@@ -395,7 +392,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `long numbers match exactly`() = runBlocking {
+    fun long_numbers_match_exactly() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "我的电话是13812345678,订单号 A20270115008")
         addSegment("r1", "他的电话是13899995678")
@@ -405,7 +402,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `time range and kind filters apply`() = runBlocking {
+    fun time_range_and_kind_filters_apply() = runBlocking {
         addRecording("r1", startTime = 1_000_000)
         addRecording("r2", startTime = 9_000_000)
         val early = addSegment("r1", "预算初稿")
@@ -426,7 +423,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `retranscribed text replaces the realtime text in the index`() = runBlocking {
+    fun retranscribed_text_replaces_the_realtime_text_in_the_index() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "我们讨论了鱼算") // 实时转写听错了
         assertEquals(listOf("$s1"), search("鱼算").map { it.refId })
@@ -447,7 +444,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `retranscriptions written in the same millisecond out of id order are not missed`() = runBlocking {
+    fun retranscriptions_written_in_the_same_millisecond_out_of_id_order_are_not_missed() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "甲 原文")
         val s2 = addSegment("r1", "乙 原文")
@@ -462,7 +459,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `placeholder segment becomes searchable once it is transcribed`() = runBlocking {
+    fun placeholder_segment_becomes_searchable_once_it_is_transcribed() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "") // 非英文占位段,等离线重转
         assertEquals(emptyList<SearchHit>(), search("预算"))
@@ -471,7 +468,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `segments of a deleted recording vanish from results and the index heals itself`() = runBlocking {
+    fun segments_of_a_deleted_recording_vanish_from_results_and_the_index_heals_itself() = runBlocking {
         addRecording("r1")
         addRecording("r2")
         addSegment("r1", "预算一")
@@ -484,7 +481,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `results are ranked by relevance then recency`() = runBlocking {
+    fun results_are_ranked_by_relevance_then_recency() = runBlocking {
         addRecording("r1")
         // "会议"很常见,"预算"很少见
         repeat(8) { addSegment("r1", "例行会议第${it}次", offsetMs = it * 1_000L) }
@@ -500,7 +497,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `loose mode finds relevant records from a whole question`() = runBlocking {
+    fun loose_mode_finds_relevant_records_from_a_whole_question() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "第三季度的预算定在五十万")
         addSegment("r1", "午饭吃了面条")
@@ -514,7 +511,7 @@ class RecordStoreTest {
     }
 
     @Test
-    fun `fts syntax in queries is harmless`() = runBlocking {
+    fun fts_syntax_in_queries_is_harmless() = runBlocking {
         addRecording("r1")
         addSegment("r1", "foo bar baz")
         val nasty = listOf(
@@ -536,7 +533,7 @@ class RecordStoreTest {
     // ---------------------------------------------------------------- 重建
 
     @Test
-    fun `rebuild recreates the index from the source tables`() = runBlocking {
+    fun rebuild_recreates_the_index_from_the_source_tables() = runBlocking {
         addRecording("r1")
         val s1 = addSegment("r1", "预算讨论 with Alice")
         val s2 = addSegment("r1", "听错的文本")

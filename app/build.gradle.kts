@@ -18,6 +18,8 @@ android {
         versionCode = 13
         versionName = "0.4.5"
 
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         ndk {
             // 玩具版只支持 arm64-v8a:覆盖所有测试设备(Pixel 6a / Nova 9 / S21 / S26),
             // 避免 32 位 + x86_64 让 APK 翻倍。Step 5 朋友测试也都是 64 位 ARM 手机。
@@ -76,6 +78,14 @@ android {
             // Robolectric 需要 manifest / 资源
             isIncludeAndroidResources = true
         }
+    }
+    sourceSets {
+        // 同一套测试两处跑:JVM(Robolectric)和真机 / 模拟器。共用的放 src/sharedTest。
+        // 约束:方法名不能带空格(设备上的 DEX 不允许),Robolectric 的配置放 robolectric.properties。
+        getByName("test").java.srcDir("src/sharedTest/java")
+        getByName("androidTest").java.srcDir("src/sharedTest/java")
+        // 升级测试在设备上从测试 APK 的 assets 里读旧版 schema
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
     packaging {
         resources {
@@ -140,4 +150,11 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.ext.junit)
+
+    // 设备上跑同一套测试:bash scripts/dev.sh device-test
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }

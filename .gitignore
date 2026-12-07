@@ -59,6 +59,9 @@ companion/config.local.*
 companion/*.pem
 companion/data/
 
+# 本机开发环境路径(JAVA_HOME / ANDROID_HOME,见 docs/dev-setup-linux.md)
+scripts/dev-env.local.sh
+
 # 系统
 Thumbs.db
 *.swp
