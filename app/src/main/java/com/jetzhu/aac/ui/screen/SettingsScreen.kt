@@ -1147,6 +1147,10 @@ fun SettingsScreen() {
         RpmField(R.string.stt_dashscope, "dashscope", rpmDashscope) { rpmDashscope = it }
 
         Spacer(Modifier.height(24.dp))
+        // --- 存储与清理(音频保留期 / 文字空间上限)---
+        StorageSettingsSection()
+
+        Spacer(Modifier.height(24.dp))
         // --- 数据 ---
         Text(stringResource(R.string.set_data), style = MaterialTheme.typography.titleSmall)
 

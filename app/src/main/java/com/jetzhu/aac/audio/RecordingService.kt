@@ -119,7 +119,10 @@ class RecordingService : Service() {
                     maybeReprocessDeferred()
                     maybeRunRepass("screen-on")
                 }
-                Intent.ACTION_POWER_CONNECTED -> maybeRunRepass("power-connected")
+                Intent.ACTION_POWER_CONNECTED -> {
+                    maybeRunRepass("power-connected")
+                    maybeRunRetention("power-connected")
+                }
                 Intent.ACTION_SCREEN_OFF -> com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOff()
             }
         }
@@ -155,6 +158,7 @@ class RecordingService : Service() {
             while (true) {
                 kotlinx.coroutines.delay(30_000)
                 maybeRunRepass("tick")
+                maybeRunRetention("tick")
             }
         }
         Logger.i(TAG, "RecordingService onCreate")
@@ -209,6 +213,16 @@ class RecordingService : Service() {
             } finally {
                 repassDraining.set(false)
             }
+        }
+    }
+
+    /**
+     * 保留与清理(CAP-7):删过期音频;充电时顺带检查文字空间上限。
+     * RetentionRunner 自己限频(12 小时一次),这里只管触发。
+     */
+    private fun maybeRunRetention(reason: String) {
+        serviceScope.launch {
+            com.jetzhu.aac.records.RetentionRunner.maybeRun(applicationContext, isCharging(), reason)
         }
     }
 

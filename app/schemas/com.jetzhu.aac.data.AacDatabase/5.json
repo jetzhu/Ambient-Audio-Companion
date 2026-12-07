@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 5,
-    "identityHash": "7325f9e4b3766e630437fe34bdd2706c",
+    "identityHash": "cf91f58b349224faf2be2c07af9fcb51",
     "entities": [
       {
         "tableName": "recordings",
@@ -741,12 +741,44 @@
         },
         "indices": [],
         "foreignKeys": []
+      },
+      {
+        "tableName": "capture_archive",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`captureId` TEXT NOT NULL, `audioConfirmedAt` INTEGER, `textConfirmedAt` INTEGER, PRIMARY KEY(`captureId`))",
+        "fields": [
+          {
+            "fieldPath": "captureId",
+            "columnName": "captureId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "audioConfirmedAt",
+            "columnName": "audioConfirmedAt",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "textConfirmedAt",
+            "columnName": "textConfirmedAt",
+            "affinity": "INTEGER",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "captureId"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
       }
     ],
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7325f9e4b3766e630437fe34bdd2706c')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'cf91f58b349224faf2be2c07af9fcb51')"
     ]
   }
 }

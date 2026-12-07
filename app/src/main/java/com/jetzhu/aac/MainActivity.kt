@@ -223,6 +223,21 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "retention_status" -> {
+                // 保留与清理的现状和预演(只统计,不删任何东西)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val s = com.jetzhu.aac.records.RetentionRunner.status(applicationContext)
+                        Logger.i(TAG, "retention_status 策略: ${s.policy}")
+                        Logger.i(TAG, "retention_status 音频: ${s.audio} 预演: ${s.audioPreview}")
+                        Logger.i(TAG, "retention_status 文字: ${s.text} 已清到: ${s.textPrunedThroughMs}")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "retention_status 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
             "records_rebuild" -> {
                 // 从转写 / 笔记 / 页面整个重建检索索引(索引是派生数据,重建不丢任何记录)
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)

@@ -116,6 +116,26 @@ abstract class SearchDao {
     )
     protected abstract suspend fun listOrphanSegmentDocIds(segmentKind: String): List<Long>
 
+    /** 删掉某条采集的全部转写段的索引条目(在删采集之前调用)。返回删掉的条数。 */
+    @Transaction
+    open suspend fun deleteSegmentDocsOfRecording(segmentKind: String, recordingId: String): Int {
+        val docIds = listSegmentDocIdsOfRecording(segmentKind, recordingId)
+        for (docId in docIds) {
+            deleteFts(docId)
+            deleteDocRow(docId)
+        }
+        return docIds.size
+    }
+
+    @Query(
+        """
+        SELECT docId FROM search_docs
+        WHERE kind = :segmentKind
+          AND refId IN (SELECT CAST(id AS TEXT) FROM transcript_segments WHERE recordingId = :recordingId)
+        """
+    )
+    protected abstract suspend fun listSegmentDocIdsOfRecording(segmentKind: String, recordingId: String): List<Long>
+
     /** 整个索引清空(重建前)。 */
     @Transaction
     open suspend fun clearIndex() {

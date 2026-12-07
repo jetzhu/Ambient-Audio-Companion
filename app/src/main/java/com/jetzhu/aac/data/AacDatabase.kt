@@ -19,6 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SearchDocEntity::class,
         SearchFtsEntity::class,
         StoreMetaEntity::class,
+        CaptureArchiveEntity::class,
     ],
     version = 5,
     exportSchema = true, // 导出到 app/schemas/,用于校验 Migration SQL
@@ -36,6 +37,8 @@ abstract class AacDatabase : RoomDatabase() {
     abstract fun recordLinkDao(): RecordLinkDao
 
     abstract fun searchDao(): SearchDao
+
+    abstract fun retentionDao(): RetentionDao
 
     companion object {
         private const val DB_NAME = "aac.db"
@@ -99,7 +102,8 @@ abstract class AacDatabase : RoomDatabase() {
 
         /**
          * v4 → v5:记录库 + 检索索引(protocol/records.md)。
-         * 只**新建**表:notes / note_items / pages / record_links / search_docs / search_fts / store_meta。
+         * 只**新建**表:notes / note_items / pages / record_links(记录)、search_docs / search_fts /
+         * store_meta(检索索引)、capture_archive(PC 确认账本,清理用)。
          * recordings 和 transcript_segments 一个字节不动 —— 已有的录音和转写不受影响。
          *
          * SQL 逐字取自 Room 导出的 app/schemas/…/5.json(createSql)。改实体后必须同步这里,
@@ -126,6 +130,7 @@ abstract class AacDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS `index_search_docs_timeMs` ON `search_docs` (`timeMs`)",
                     "CREATE VIRTUAL TABLE IF NOT EXISTS `search_fts` USING FTS4(`body` TEXT NOT NULL, tokenize=porter)",
                     "CREATE TABLE IF NOT EXISTS `store_meta` (`name` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`name`))",
+                    "CREATE TABLE IF NOT EXISTS `capture_archive` (`captureId` TEXT NOT NULL, `audioConfirmedAt` INTEGER, `textConfirmedAt` INTEGER, PRIMARY KEY(`captureId`))",
                 )
                 statements.forEach(db::execSQL)
             }

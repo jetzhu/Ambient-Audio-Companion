@@ -279,7 +279,7 @@
     <string name="consent_intro">AAC is a prototype by jet, shared by invitation with family and close friends only. It records continuously, turns speech into text, and lets you ask an AI about it. Please read everything below — what it does and where your data goes — before deciding to use it.</string>
     <string name="consent_do_title">What the app does</string>
     <string name="consent_do_1">1. Records continuously in the background (persistent notification); pauses automatically during phone calls (needs the phone permission)</string>
-    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore</string>
+    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore. Audio past the retention period is deleted automatically (30 days by default, adjustable in Settings; with a paired PC, only after the PC has stored it); transcripts are kept</string>
     <string name="consent_do_3">3. Transcribes speech to text, on the phone and offline by default</string>
     <string name="consent_do_4">4. When you ask a question, the AI you configured answers from your transcripts</string>
     <string name="consent_data_title">Where data goes</string>
@@ -306,4 +306,40 @@
     <string name="consent_ack_others">I\'ll decide when to record, and won\'t record others\' conversations without permission. Any legal issue is my responsibility.</string>
     <string name="consent_decline">Decline, exit</string>
     <string name="consent_accept">Agree, start using</string>
+
+    <!-- Storage and clean-up (CAP-7 / STO-3 / STO-3a) -->
+    <string name="retention_title">Storage and clean-up</string>
+    <string name="retention_status_audio">Audio: %1$d recordings, %2$s</string>
+    <string name="retention_status_text">Text records: %1$s of %2$s</string>
+    <string name="retention_audio_title">Keep audio for</string>
+    <string name="retention_audio_desc_phone">Audio older than this is deleted automatically; the transcript is always kept. Recordings that are not fully transcribed yet are not deleted.</string>
+    <string name="retention_audio_desc_pc">Paired with a computer: audio is deleted from the phone only after the computer confirms it has saved it. The computer side does not save audio in this version, so no audio is deleted for now.</string>
+    <string name="retention_audio_7d">7 days</string>
+    <string name="retention_audio_30d">30 days</string>
+    <string name="retention_audio_90d">90 days</string>
+    <string name="retention_audio_365d">1 year</string>
+    <string name="retention_audio_forever">Forever (never delete automatically)</string>
+    <string name="retention_default_suffix">(default)</string>
+    <string name="retention_text_title">Text storage limit</string>
+    <string name="retention_text_desc">Transcripts, notes and the search index are small; years of normal use stay under 1 GB. Over the limit: with a paired computer, the oldest records the computer has saved are removed from the phone (still available from the computer); without one, nothing is deleted and you get a warning.</string>
+    <string name="retention_text_250m">250 MB</string>
+    <string name="retention_text_500m">500 MB</string>
+    <string name="retention_text_1g">1 GB</string>
+    <string name="retention_text_2g">2 GB</string>
+    <string name="retention_text_5g">5 GB</string>
+    <string name="retention_preview">Cleaning up now would delete the audio of %1$d recordings and free %2$s</string>
+    <string name="retention_preview_none">No audio to clean up right now</string>
+    <string name="retention_waiting_pc">%1$d recordings are past the limit and waiting for the computer to confirm</string>
+    <string name="retention_waiting_transcript">%1$d recordings are past the limit but not fully transcribed, so their audio is kept</string>
+    <string name="retention_grace">Automatic clean-up starts on %1$s; until then you can change the settings above or clean up manually</string>
+    <string name="retention_text_over_phone_only">Text records are over the limit. Without a paired computer nothing is deleted automatically; you can raise the limit.</string>
+    <string name="retention_text_over_blocked">Text records are over the limit, but the computer has not confirmed the oldest ones yet, so nothing can be removed.</string>
+    <string name="retention_pruned_through">Text records older than %1$s were removed from the phone and are still on the computer</string>
+    <string name="retention_run_now">Clean up now</string>
+    <string name="retention_running">Cleaning up…</string>
+    <string name="retention_confirm_title">Delete expired audio?</string>
+    <string name="retention_confirm_body">This deletes the audio of %1$d recordings (%2$s) and cannot be undone. The transcripts are kept.</string>
+    <string name="retention_confirm_ok">Delete</string>
+    <string name="retention_done">Deleted the audio of %1$d recordings, freed %2$s</string>
+    <string name="retention_done_failed">Deleted the audio of %1$d recordings, freed %2$s; %3$d could not be deleted</string>
 </resources>

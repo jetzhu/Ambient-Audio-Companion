@@ -29,6 +29,10 @@ object ApiKeyStore {
     private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
     private const val KEY_CONSENT_VERSION = "consent_version"    // 已同意的同意屏文本版本(见 CONSENT_VERSION)
     private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
+    private const val KEY_AUDIO_RETENTION = "audio_retention"           // 音频保留期(未设 = 按有无 PC 取默认)
+    private const val KEY_TEXT_BUDGET = "text_budget"                   // 手机上文字记录的空间上限
+    private const val KEY_RETENTION_SINCE = "retention_active_since"    // 本机第一次启用自动清理的时间(缓冲期起点)
+    private const val KEY_RETENTION_LAST_RUN = "retention_last_run"     // 上次自动清理的时间
     private const val KEY_PAUSE_DURATION_MS = "pause_duration_ms"       // 每次暂停时长
     private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"             // VAD 句尾静音阈值
     private const val KEY_PRIMARY_STT = "primary_stt_model"             // 主(实时)STT 模型
@@ -198,6 +202,71 @@ object ApiKeyStore {
 
     fun setKeepAudio(context: Context, b: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_KEEP_AUDIO, b).apply()
+    }
+
+    // --- 保留与清理(CAP-7 / STO-3 / STO-3a;规则见 records/RetentionManager)---
+
+    /** 音频在手机上保留多久。转写不受影响:被清的只是音频。 */
+    enum class AudioRetention(val key: String, val days: Int?, val labelRes: Int) {
+        DAYS_7("7d", 7, R.string.retention_audio_7d),
+        DAYS_30("30d", 30, R.string.retention_audio_30d),
+        DAYS_90("90d", 90, R.string.retention_audio_90d),
+        DAYS_365("365d", 365, R.string.retention_audio_365d),
+        FOREVER("forever", null, R.string.retention_audio_forever);
+
+        companion object {
+            fun fromKey(key: String?): AudioRetention? = entries.find { it.key == key }
+        }
+    }
+
+    /** 没选过时的默认:有 PC 留 7 天(PC 是完整存档),只有手机留 30 天。 */
+    fun defaultAudioRetention(context: Context): AudioRetention =
+        if (getCompanion(context) != null) AudioRetention.DAYS_7 else AudioRetention.DAYS_30
+
+    fun getAudioRetention(context: Context): AudioRetention =
+        AudioRetention.fromKey(getPrefs(context).getString(KEY_AUDIO_RETENTION, null))
+            ?: defaultAudioRetention(context)
+
+    fun setAudioRetention(context: Context, r: AudioRetention) {
+        getPrefs(context).edit().putString(KEY_AUDIO_RETENTION, r.key).apply()
+    }
+
+    /** 手机上文字记录(转写 + 笔记 + 页面 + 检索索引)的空间上限。默认 1 GB。 */
+    enum class TextBudget(val key: String, val bytes: Long, val labelRes: Int) {
+        MB_250("250m", 250L shl 20, R.string.retention_text_250m),
+        MB_500("500m", 500L shl 20, R.string.retention_text_500m),
+        GB_1("1g", 1L shl 30, R.string.retention_text_1g),
+        GB_2("2g", 2L shl 30, R.string.retention_text_2g),
+        GB_5("5g", 5L shl 30, R.string.retention_text_5g);
+
+        companion object {
+            fun fromKey(key: String?): TextBudget = entries.find { it.key == key } ?: GB_1
+        }
+    }
+
+    fun getTextBudget(context: Context): TextBudget =
+        TextBudget.fromKey(getPrefs(context).getString(KEY_TEXT_BUDGET, null))
+
+    fun setTextBudget(context: Context, b: TextBudget) {
+        getPrefs(context).edit().putString(KEY_TEXT_BUDGET, b.key).apply()
+    }
+
+    /**
+     * 本机第一次启用自动清理的时间;第一次调用时记下当前时间。
+     * 自动清理从这之后过一段缓冲期才开始删音频,让刚升级上来的用户有时间先看一眼设置。
+     */
+    fun getRetentionActiveSince(context: Context, now: Long = System.currentTimeMillis()): Long {
+        val p = getPrefs(context)
+        val saved = p.getLong(KEY_RETENTION_SINCE, 0L)
+        if (saved > 0L) return saved
+        p.edit().putLong(KEY_RETENTION_SINCE, now).apply()
+        return now
+    }
+
+    fun getRetentionLastRun(context: Context): Long = getPrefs(context).getLong(KEY_RETENTION_LAST_RUN, 0L)
+
+    fun setRetentionLastRun(context: Context, at: Long) {
+        getPrefs(context).edit().putLong(KEY_RETENTION_LAST_RUN, at).apply()
     }
 
     fun getSelectedProfile(context: Context): Profile =
