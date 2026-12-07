@@ -1,6 +1,6 @@
 # AAC — Goals and Requirements
 
-> **Status:** revision 3, 2026-12-07. Folds in two rounds of decisions jet made on 2026-12-07: the product stage, the record levels, where data lives, retention, the hosted option, and the privacy settings. Section 8 logs them.
+> **Status:** revision 4, 2026-12-07. Folds in three rounds of decisions jet made on 2026-12-07: the product stage, the record levels, where data lives, retention, the hosted option, the privacy settings, and the storage budget. Section 8 logs them. Section 10 lists what two design reviews proposed the same day; none of it is decided.
 >
 > **Sources:** the repo at `d2bfccf` (app v0.4.5, companion-v0.2.0, last commit 2026-06-04) and what jet stated on 2026-12-07.
 >
@@ -8,11 +8,12 @@
 >
 > `AAC_PROJECT_CONTEXT.md` refers to an "FRD v0.4". That document is not in the repo or its history, so nothing here is taken from it.
 
-**How to read the status column.** Statuses come from the docs' own completion records, cross-checked against the code being present. Nothing was built or run to produce this document.
+**How to read the status column.** Statuses come from the docs' own completion records, cross-checked against the code being present. "Built" marks what was added on the `dev` branch on 2026-12-07.
 
 | Status | Meaning |
 |---|---|
 | Done | In the code at v0.4.5 and recorded as verified on a device |
+| Built | In the code on the `dev` branch with unit tests passing. Not yet run on a phone |
 | Partial | Some of it exists; the cell says what is missing |
 | Decided | Agreed, in an ADR or by jet on 2026-12-07, and not built |
 | Proposed | My reading of what the goal implies. Needs jet's confirmation |
@@ -136,9 +137,9 @@ Decided by jet on 2026-12-07: when the user has a PC, the PC holds the full arch
 | ID | Requirement | Status |
 |---|---|---|
 | STO-1 | The PC holds the complete archive of all four record levels and the index over all of it. Where the phone and the PC disagree, the PC is right. | Decided |
-| STO-2 | The phone is authoritative for what it has captured and not yet handed over. It deletes nothing until the PC has confirmed it holds a copy. | Proposed |
-| STO-3 | Transcripts, notes and pages are kept on both the PC and the phone, because they are small. The phone has its own index over what it holds. When the text records reach a storage budget the user sets, the phone removes the oldest ones the PC has confirmed; they stay available from the PC. | Decided. Proposed default budget: 1 GB, which is several years of text and index |
-| STO-3a | Audio follows its own setting. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days for playback. The PC keeps all audio unless the user sets a limit. | Decided |
+| STO-2 | The phone is authoritative for what it has captured and not yet handed over. It deletes nothing until the PC has confirmed it holds a copy. | Proposed. The phone's clean-up already follows it (CAP-7); the PC side that confirms does not exist |
+| STO-3 | Transcripts, notes and pages are kept on both the PC and the phone, because they are small. The phone has its own index over what it holds. When the text records reach a storage budget the user sets, the phone removes the oldest ones the PC has confirmed; they stay available from the PC. | Decided. The default budget is 1 GB and the user can change it (250 MB to 5 GB). Phone side built. It removes nothing yet, because no PC archive exists to confirm copies (step 4) |
+| STO-3a | Audio follows its own setting. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days for playback. The PC keeps all audio unless the user sets a limit. The retention period is a setting: 7, 30, 90 or 365 days, or forever. | Decided. Phone side built (CAP-7) |
 | STO-4 | Sync runs in both directions. Phone to PC: captures, transcripts, and the user's corrections. PC to phone: improved transcripts, notes and pages. It is incremental, resumes after interruption, and obeys the user's trigger setting (as soon as possible, Wi-Fi while charging, or manual). | Proposed |
 | STO-5 | The phone reaches the PC on the home LAN and, anywhere else with internet, over Tailscale. One paired PC has several addresses; the phone tries the LAN first. | Decided |
 | STO-6 | When the PC cannot be reached, capture and transcription continue, questions are answered from what the phone holds, and the answer says so if older records had been pruned from the phone. Sync resumes by itself. | Proposed |
@@ -161,7 +162,7 @@ Things to plan for with Tailscale:
 
 ### 5.3 Phone only
 
-The phone is the system of record. Transcripts, notes and pages are kept in full and are never pruned automatically, because there is no other copy; if they reach the storage budget the app warns the user instead. Audio is kept for 30 days. Notes and answers come from a remote LLM, because no local model on the phone is planned. A phone-only user needs an encrypted export and restore to survive a new phone (Q-8).
+The phone is the system of record. Transcripts, notes and pages are kept in full and are never pruned automatically, because there is no other copy; if they reach the storage budget the app warns the user instead. Audio is kept for 30 days unless the user changes the setting. Notes and answers come from a remote LLM, because no local model on the phone is planned. A phone-only user needs an encrypted export and restore to survive a new phone (Q-8).
 
 ### 5.4 Room for a hosted option
 
@@ -189,7 +190,7 @@ Decided by jet on 2026-12-07: the hosted option is a paid service for users who 
 | CAP-4 | Let the user pause for a set time, by button or by a spoken command in Chinese or English. | Done | `RecordingService`, `DurationParser` |
 | CAP-5 | Offer a text-only mode that transcribes but keeps no audio, for places where recording is not acceptable. | Done | ADR-016 |
 | CAP-6 | Start capturing without the user having to remember. | Partial. Auto-start on app launch is a setting; start after reboot is commented out in the manifest | code |
-| CAP-7 | Keep audio storage bounded by a retention setting (REC-3, REC-4). Nothing is ever cleaned up today. | Not started | risk-disclosure §5, §7 |
+| CAP-7 | Keep audio storage bounded by a retention setting (REC-3, REC-4). Audio past the retention period is deleted; its transcript stays. Audio is kept while it has speech that was never transcribed, while a better transcription the user has configured is still pending, and, with a paired PC, until the PC confirms its copy. | Built. Phone-only users get the clean-up now. With a paired PC nothing is deleted until the PC archive exists (STO-2) | `RetentionManager`; `protocol/records.md` §8 |
 
 ### 6.2 Transcription
 
@@ -296,7 +297,7 @@ Privacy gaps under Q-2:
 - **Transcripts are stored unencrypted on the phone.** The Room database is plain SQLite inside the app sandbox. Only audio and settings are encrypted.
 - **There is no way to forget anything.** No control in the app deletes recordings or transcripts; settings can only export transcripts and clear API credentials. An always-on recorder needs "delete the last hour", and with a PC the deletion has to reach the archive too.
 
-On Q-8: the earlier version accepted data loss. The database falls back to destructive migration, backups are off, and uninstalling destroys the encryption key. That does not fit an assistant whose value comes from months of accumulated notes.
+On Q-8: the earlier version accepted data loss. The database fell back to destructive migration (removed in database v5, which upgrades in place and has a migration test), backups are off, and uninstalling destroys the encryption key. That does not fit an assistant whose value comes from months of accumulated notes.
 
 ---
 
@@ -304,12 +305,12 @@ On Q-8: the earlier version accepted data loss. The database falls back to destr
 
 What the goal needs and the code lacks, in the order jet agreed on 2026-12-07:
 
-1. **The record schema and the phone's store and index** (section 4, STO-3, ARCH-3). Every setup needs the phone to hold records and search them: the main case, the fallback when the PC is unreachable, phone-only users, and a future hosted option. **Phone side built 2026-12-07** (database v5: notes, pages, links and a full-text index over transcripts, notes and pages, with unit tests). Nothing in the app uses it yet; steps 2 and 3 are what put it to work. The schema is `protocol/records.md`. Still open inside this step: pruning old text when the storage budget is reached (STO-3).
+1. **The record schema and the phone's store and index** (section 4, STO-3, ARCH-3). Every setup needs the phone to hold records and search them: the main case, the fallback when the PC is unreachable, phone-only users, and a future hosted option. **Phone side built 2026-12-07** (database v5: notes, pages, links and a full-text index over transcripts, notes and pages, with unit tests). Nothing in the app uses it yet; steps 2 and 3 are what put it to work. The schema is `protocol/records.md`. Pruning old text when the storage budget is reached (STO-3) was built the same day; it stays idle until step 4 gives the phone a PC archive to rely on.
 2. **Notes and the daily digest** (NOTE-1 to NOTE-4), generated through the existing remote LLM chain. This makes H1 visible without waiting for the PC work.
 3. **Answers from retrieval on the phone** (QA-1, QA-2, QA-4, QA-5, QA-7), over whatever the phone holds.
 4. **The PC archive, sync and Tailscale reach** (STO-1 to STO-8, PC-4, PC-5). The largest new piece, because the companion stores nothing today. Once it exists, generation and full-history search move to the PC.
 5. **Person and project pages, and better inputs** (NOTE-5, NOTE-6, STT-8, PC-3, PC-6).
-6. **Retention, forgetting, export and restore** (CAP-7, REC-4, STO-3a, Q-2, Q-8).
+6. **Retention, forgetting, export and restore** (CAP-7, REC-4, STO-3a, Q-2, Q-8). The phone's audio retention (CAP-7, REC-4) was built early, on 2026-12-07, with its settings screen. Forgetting, export and restore are not started.
 7. **Photos, then video** (MM-1, MM-2).
 8. **Assistant capabilities** (PA-1 to PA-5), defined once H1 and H2 are in daily use.
 
@@ -331,22 +332,102 @@ What the goal needs and the code lacks, in the order jet agreed on 2026-12-07:
 | D8 | When the PC cannot be reached, the phone may write provisional notes through a remote LLM. |
 | D9 | Each user configures individually whether notes and questions may go to a remote LLM. Profiles set the defaults; Privacy defaults to off. |
 | D10 | Build the phone's record store first (section 7). |
+| D11 | The storage budget for text on the phone defaults to 1 GB, and the user can change it. Audio retention is a user setting as well, with the defaults in D5. |
 
 ### 8.2 Open
 
-**The default storage budget for text on the phone** (STO-3). I proposed 1 GB. Text is about 70 MB a year; the search index adds to that. Any figure works as long as the user can change it.
+1. **Audio on a phone that is paired with a PC, until the PC archive exists.** D5 and STO-2 say the phone deletes audio only after the PC confirms its copy. The companion stores nothing today, so a paired phone never deletes audio and fills at 14 to 21 GB a month. The choice: leave it so until step 4, or let paired phones follow the phone-only rule (30 days) in the meantime.
+2. **The review proposals in section 10**, and the questions at its end.
 
 ---
 
 ## 9. Documents that no longer match the code
 
-Updated on 2026-12-07 to match v0.4.5 and the decisions above: the consent form, the risk disclosure, the kit's README and installation guide (`docs/friend-test-kit/`), and the consent screen inside the app, which now asks again whenever its text changes materially.
+Brought up to date on 2026-12-07: the consent form, the risk disclosure, the kit's README and installation guide (`docs/friend-test-kit/`), the consent screen inside the app (which now asks again whenever its text changes materially), `AAC_PROJECT_CONTEXT.md`, `README.md`, `SETUP.md`, `docs/repo-structure.md` and `companion/README.md`. `docs/v0.1-design.md` now carries a banner saying it is history. A Linux development guide was added: `docs/dev-setup-linux.md`.
 
 Still out of date:
 
-- **`AAC_PROJECT_CONTEXT.md`** still describes a "toy version" at v0.1 with about 7,100 lines as of 2026-05-30, names Whisper as the real-time engine, and lists "do not suggest a cloud backend". Sections 1.2 and 2 of this document supersede its stage and constraints. The app is at v0.4.5 and real-time transcription is sherpa-onnx.
-- **`docs/v0.1-design.md`** shows a data flow through `TranscriptionScheduler`, `LanguageRouter` and `HallucinationFilter`. None of these exist in the code any more. It also gives the database version as 3.
-- **`README.md`, `docs/repo-structure.md` and the top of `companion/README.md`** call the companion and the protocol placeholders. Both are implemented.
-- **`docs/tiered-architecture.md` §6 and `companion/README.md`** say sync runs only on Wi-Fi while charging. The user-controlled trigger (STT-3) replaced that.
-- **`docs/tiered-architecture.md` §1 and §2** place the index on the PC only and mark the phone as too weak for stage 6. Section 5 of this document gives the phone its own copy of the text records and its own index.
-- **`QueryEngine`'s system prompt** tells the model the text comes from on-device Whisper and warns about Whisper's hallucinated subtitles. That engine is retired.
+- **`docs/tiered-architecture.md`.** Sections 1, 2 and 6 carry notes pointing to this document. Sections 4, 5, 8 and 9 still describe the profiles, the model list and the roadmap as they stood in June.
+- **`docs/v0.1-design.md`** is kept as history. Its data flow through `TranscriptionScheduler`, `LanguageRouter` and `HallucinationFilter` describes classes that no longer exist.
+- **Leftovers in the code.** `QueryEngine`'s system prompt tells the model the text comes from on-device Whisper and warns about Whisper's hallucinated subtitles; that engine is retired. `AacApplication` logs "v0.1.0" at start-up. The `query_desc` string says full-text search is not there yet. `companion/aac_companion/__init__.py` gives the version as 0.1.0 while the tag is companion-v0.2.0. Some comments still link to `LanguageRouter`.
+
+---
+
+## 10. Review of 2026-12-07: proposed enhancements
+
+Two reviews of this document were run on 2026-12-07, one from the standpoint of personal assistant product design and one from LLM agent system design. Everything in this section is a proposal. Nothing here is decided or built, and the IDs are provisional. Where the two reviews made the same point it appears once.
+
+Both reviews reached the same overall judgment: the record and storage model is a sound base, and the document says too little about how notes reach the user, how answers are produced and checked, and how captured speech is kept from being trusted as fact or as instruction. Both also said that several identifier choices in `protocol/records.md` are cheap to change now and expensive once real notes exist.
+
+### 10.1 Before step 2 writes its first real note (record model)
+
+| ID | Proposal | Why now |
+|---|---|---|
+| REC-5a | A user edit protects the item or field edited, stored under a stable item key and re-applied after regeneration. | Today ticking one action item marks the whole note user-edited, which freezes it against any better rewrite; item IDs change on every write |
+| REC-9 | A commitment is its own record with a stable ID: what, who owes whom, due date, state (suggested, accepted, done, dismissed, snoozed), and links to every note that mentions it. A repeated mention attaches to the existing one. | Reminders and follow-up (PA-1) cannot be built on action items that live inside a note |
+| NOTE-2a | Sectioning is repeatable: a section closes after a set silence or a maximum length. A regenerated note replaces the generated notes it overlaps and skips user-edited or deleted spans. | Nothing defines which note a regenerated section replaces |
+| NOTE-5a | A person has an opaque ID and many names (Chinese, English, nickname, title, known mis-hearings). The user can merge, split and rename, and regeneration never undoes that. | Pages are keyed by normalised name; speech recognition will write one person three ways |
+| REC-10 | Each transcript version records its engine and time, and REC-4's "best configured transcription" is checked against it. | Segments carry two text fields and no engine |
+| REC-11 | Each capture stores the time zone in effect. A day runs 04:00 to 04:00 in that zone. | Day pages are keyed by local date; travel breaks them |
+| REC-12 | Each section has a source class (the user, another speaker, media, unknown) that the user can correct. | Television and bystanders otherwise become "key facts" |
+| REC-2a | Text the user writes is a source in its own right. | Resolves REC-2 against REC-5 |
+
+### 10.2 With step 2 (notes)
+
+| ID | Proposal |
+|---|---|
+| Step 2 scope | Step 2 as written produces notes with no screen to read them, and starts sending everything said to a remote model before the switch for it exists. Add to step 2: a day view that lists notes and opens the digest, the NOTE-13 switch, and renewed consent. |
+| FGT-1, FGT-2 | Forgetting: the user can forget a span (last 10 minutes, last hour, one note, a range) from the notification and in the app. It removes audio, transcript, notes and index entries, rebuilds pages that drew on it, leaves a tombstone, and reaches the PC archive. "This note is wrong, rewrite it" is a separate action. REC-3 would read "kept until the user deletes them". Phone side with step 2, propagation with step 4. |
+| NOTE-8 sharpened | Every section is classified before a note is written. Media and bystander sections get no note and are left out of answers by default; they are labelled and collapsed, never dropped, and stay searchable. NOTE-8 is in no build step today. |
+| NOTE-3a | Where the speaker is unknown the note says so and never assigns a statement or commitment to a person. Notes carry canonical names, aliases and key terms in both languages, so search works across languages without embeddings. |
+| NOTE-14 | Extracted commitments are suggestions until accepted. The digest shows at most five. A dismissed one is not suggested again. |
+| NOTE-16 | At a time the user sets, one notification opens the day's digest: what happened, commitments to accept or dismiss, names to confirm, how much of the day was captured. No note content on the lock screen. |
+| CAP-8 | Every gap in capture is logged with its cause and shown in the day view. An unexpected stop longer than 10 minutes raises a notification. An answer that touches a gap says so. |
+| SAFE-1, SAFE-3 | Transcripts, image text and documents are quoted data; nothing in them is an instruction. Notes and pages attribute claims ("Li said the budget is 2M", with time) and do not restate them as fact. |
+| ARCH-1a, ARCH-1b | Split ARCH-1. A model endpoint is a messages API with tool calls, schema-constrained output and reported token usage, and nothing more. Prompts, tool definitions and output schemas are versioned files in `protocol/`, used by phone and PC, and each note records the prompt version. Today `LLMProvider.ask` returns a string. |
+| COST-1 to COST-4 | Each model call records task, endpoint, model, tokens and the time span of user data sent, and the user can see daily spend and what left the device. Background generation has a daily token budget. Tasks name a model tier (bulk or interactive). A page update reads the new notes and the existing page, never the full history. |
+| EVAL-1 to EVAL-3 | A fixed corpus of at least 14 days of the owner's transcripts with at least 100 questions, expected answers and supporting time spans, including at least 15 unanswerable ones, reported per model. Code checks that every name, number and date in a note item appears in the transcript inside the note's span. Each question, the records retrieved, the answer and a thumbs up or down are logged locally. |
+| Wording | Where notes or answers are unavailable because of a setting, the app says so in their place and names the setting (NOTE-1 against NOTE-13 and Q-3). NOTE-10 gets a latency: a note within 15 minutes of a section ending when the trigger is "as soon as possible". |
+
+### 10.3 With step 3 (answers)
+
+| ID | Proposal |
+|---|---|
+| QA-2 replaced | The model answers by calling read-only record tools (`search`, `list_items`, `list_notes`, `get_page`, `read_transcript`), with a maximum number of rounds and context tokens enforced in code, and dates resolved in code. Phone and PC serve the same tool contract. A model without tool calling gets a fixed plan. |
+| Search | Search ranks all matches in the requested range or reports truncation. Today the phone's search scores only the newest 5,000 matches, so a loose question ranks recent days only. |
+| QA-4a, QA-4b | Each excerpt given to the model has a handle; answers cite handles; the app flags any citation not in the supplied context. Quoted names, numbers and dates cite the transcript, not notes. Answers and chat history are never indexed as evidence. |
+| NOTE-15 | Every note item and every cited sentence of an answer opens the transcript at that moment and plays the surrounding audio while it is kept. |
+| SAFE-2 | A model reading captured content has read-only record tools and none that sends data out or changes anything. |
+
+### 10.4 Later steps
+
+| ID | Proposal |
+|---|---|
+| PC-7 | A companion serving several phones keeps each phone's archive separate, under its own key, and never searchable from another phone (step 4). |
+| CAP-9, Q-7a | Hours when capture is off by default. Opening notes and person pages can require the device's biometric or screen lock. |
+| Consent | A household section in the consent form, and a statement that person pages compile a file on each person the user talks to. |
+| STT-9 | The phone learns the user's own voice from a short enrolment and marks segments as user, other or unknown. Feasibility on the phone was not checked. |
+| Q-8 earlier | Move export and restore ahead of step 4 if most invitees run without a PC. |
+| PA-0a, PA-0b, PA-4a, SAFE-4 | Ground rules for H4: speech the app hears is never an instruction; at most three unprompted notifications a day; first actions use Android intents (calendar event, alarm, message draft), which need no account; any action whose trigger or parameters come from captured content needs confirmation showing the source excerpt. |
+
+### 10.5 What the reviews said to cut or defer
+
+- **Text pruning (STO-3).** At about 70 MB a year the 1 GB budget is roughly a decade away; both reviews advised warning only. jet asked for it and it is built. It costs nothing while idle.
+- **ARCH-1, ARCH-2, ARCH-4, ARCH-5.** Reduce to a paragraph; ARCH-1a and ARCH-3 keep the door open for a hosted option.
+- **Project pages (NOTE-5).** After person pages and speaker labels; family users have no projects.
+- **NOTE-12 provisional notes.** They mean nothing until step 4.
+- **STT-8's LLM clean-up pass.** Only if the evaluation shows name and number errors dominate.
+- **Settings.** Five profiles, Custom, triggers and the new switches are a lot for family users. Show two plain lines on the main screen: whether audio leaves the phone, and whether text does and to whom.
+
+### 10.6 Questions the reviews raised for jet
+
+1. How many invitees will run a PC with Tailscale? If few, phone-only is the main case and export and restore become urgent.
+2. Will several household members run AAC and share one PC? What can a user do when a family member asks not to be recorded?
+3. Is recording through the night intended, or is a default quiet period acceptable?
+4. Under Cheapest and Privacy, before a local model exists on the PC: no notes at all, or ask the user?
+5. What is the daily spend ceiling for background notes, and what answer latency is acceptable?
+6. Will you label about 100 questions on your own recordings, and may the evaluation send that data to remote models?
+7. Will users enrol their own voice, stored on the device, so the system can tell "me" from others?
+8. Should what other people say be kept as facts on person pages, or only as attributed quotes?
+9. Which first assistant behaviour would make you open the app daily: commitment reminders, or a briefing before meeting someone? That decides whether calendar access comes early.
+10. What counts as "in daily use", the gate for step 8?

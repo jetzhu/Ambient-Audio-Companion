@@ -17,7 +17,7 @@
 
 ## 现状
 - **v1**(`sync-protocol.md`)已定:配对、`/v1/transcribe`、`/v1/transcribe-translate`(镜像 `CloudSttProvider`)。
-  companion 侧已实现并冒烟通过(`companion/` slice 1)。手机侧 `PcCompanionSttProvider` 待 slice 2。
+  companion 侧已实现并冒烟通过(`companion/` slice 1)。手机侧 `PcCompanionSttProvider` 也已实现(app v0.4.x)。
 - **记录模型**(`records.md`,2026-12-07)已定:笔记、页面、链接的字段和规则。手机端已实现(数据库 v5),PC 端待做。
 - 待补:记录的同步协议(`records.md` §6 列了留给它的问题)。
 - 待补:回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本文件 JSONL + 增量同步。

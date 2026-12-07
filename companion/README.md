@@ -1,19 +1,25 @@
 # AAC PC Companion(近端服务器)
 
-> 🚧 占位 / 尚未实现。设计见 [`../docs/tiered-architecture.md`](../docs/tiered-architecture.md)(ADR-013)。
+> **状态(2026-12-07)**:转写 daemon 已实现并可用(slice 1–4,见文末)。设计见 [`../docs/tiered-architecture.md`](../docs/tiered-architecture.md)(ADR-013 / ADR-018)。
+>
+> **它现在什么都不存。** companion 是一个无状态的转写端点:收一段音频,回一段文字,音频和文字都不落盘。
+> `data/` 里只有它自己的实例 ID、TLS 证书和私钥、配对信息(token、设备名、配对时间)。
+> [`../docs/requirements.md`](../docs/requirements.md) 第 5 节描述的归档、索引和手机 ↔ PC 同步**还没做**。
 
 跑在用户**个人电脑**上的近端服务,承接手机外包来的重活:高质量 STT 重转、翻译、文本分析、
 RAG / LLM-Wiki 构建、本地 LLM 问答。完全由用户控制 → 隐私;无功耗限制 + 可跑大模型 → 准确;
-不花 token → 省钱。
+不花 token → 省钱。(以上是设计目标;**目前只实现了 STT 转写**,引擎只有 `stub` 和 `faster-whisper`。)
 
 ## 技术选型(已定)
 - **语言**:Python(ML/STT/LLM 生态最全,起步快)。
 - **发现/连接**:LAN 上 mDNS 发现 + HTTPS / 局域网直连;手机**配对一次**。
 - **首版 = 最小同步 POC**:手机推加密音频切片 → companion 转写 → 回写转写段。
-- **后期**:internet 上的 HTTPS 连接(异地用自己的 PC)。
+- **后期**:异地用自己的 PC。2026-12-07 定为经 Tailscale 到达(`docs/requirements.md` STO-5),未实现。
 
-## 同步触发(现阶段)
-仅 **Wi-Fi + 充电** 时自动(手机侧策略)。配好 HTTPS 后再加手动 / 随时自动选项。
+## 触发时机(手机侧,用户可控)
+手机什么时候把音频送来重转,由手机设置里的「高质量重转 · 触发时机」决定,三选一:
+**尽快**(联网即跑)/ **Wi-Fi + 充电** / **手动**(只在点「立即重转」时跑)。
+早期"仅 Wi-Fi + 充电"的硬编码已在 slice 3d-ii 去掉。
 
 ## 协议
 与手机端共享的同步契约见 [`../protocol/sync-protocol.md`](../protocol/sync-protocol.md)(语言中立,两端照同一份实现)。
@@ -22,11 +28,23 @@ RAG / LLM-Wiki 构建、本地 LLM 问答。完全由用户控制 → 隐私;无
 
 ## 运行(slice 1 已可跑)
 
+Windows:
+
 ```bash
 cd companion
 python -m venv .venv
-.venv\Scripts\activate              # Windows;mac/linux: source .venv/bin/activate
-pip install -r requirements.txt     # faster-whisper 较重;只想联调协议可先只装 fastapi uvicorn[standard] zeroconf
+.venv\Scripts\activate
+pip install -r requirements.txt     # faster-whisper 较重;只想联调协议可先只装 fastapi uvicorn[standard] zeroconf cryptography
+python -m aac_companion
+```
+
+Linux / macOS:
+
+```bash
+cd companion
+python3 -m venv .venv               # 或:uv venv
+source .venv/bin/activate
+pip install -r requirements.txt     # 用 uv 时:uv pip install -r requirements.txt
 python -m aac_companion
 ```
 
@@ -54,8 +72,10 @@ python -m aac_companion
 ### 冒烟测试
 进程内跑完整 HTTP 链路(无需真端口/模型):
 ```bash
-.venv\Scripts\python -m tests.smoke_test
+.venv\Scripts\python -m tests.smoke_test     # Windows
+.venv/bin/python -m tests.smoke_test         # Linux / macOS
 ```
+Linux 上也可以在仓库根目录跑 `bash scripts/dev.sh companion-test`。
 
 ## 状态(slice 进度)— **全部完成**(详见 docs/tiered-architecture.md §5 / ADR-018)
 - **slice 1 ✅**:协议 v1 + daemon(mDNS 广播 + 一次性配对 + stub/faster-whisper 引擎)。
@@ -66,4 +86,4 @@ python -m aac_companion
 > ⚠️ 配对窗口默认关闭:首启(无配对设备)自动开 5 分钟;之后要新配对用 **`python -m aac_companion --pair`** 重开。
 
 ## 版本
-独立版本线:`companion-vX.Y.Z`(手机 app 是 `vX.Y.Z`)。slice 1 = `companion-v0.1.0`;slice 2–4 = `companion-v0.2.0`(待打)。
+独立版本线:`companion-vX.Y.Z`(手机 app 是 `vX.Y.Z`)。slice 1 = `companion-v0.1.0`;slice 2–4 = `companion-v0.2.0`(tag 已打)。

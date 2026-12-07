@@ -9,9 +9,9 @@
 Ambient-Audio-Companion/
 ├── app/  gradle/  gradlew  build.gradle.kts  settings.gradle.kts   ← Android 手机 app(在根,原样)
 ├── companion/     ← PC 近端服务(Python),见 companion/README.md
-├── protocol/      ← 语言中立同步契约(API 规格 + artifact JSON schema),两端单一真相源
-├── docs/          ← 共享设计 / ADR / 架构
-├── scripts/       ← 取模型等脚本
+├── protocol/      ← 语言中立契约,两端单一真相源:sync-protocol.md(配对 + 转写 API v1)、records.md(记录模型 v1)
+├── docs/          ← 共享设计 / ADR / 架构;requirements.md = 目标、需求、状态、决策
+├── scripts/       ← dev.sh(Linux 开发入口:构建 / 测试 / 模拟器)+ 取 native 库和模型的脚本
 └── aac-models     ← 不在本仓:模型二进制独立托管在 github.com/jetzhu/aac-models
 ```
 
@@ -32,6 +32,16 @@ Ambient-Audio-Companion/
    配置/密钥(`companion/.env`、`*.pem`、`companion/data/`)都已忽略。
 7. **GitHub 账户**:推送用 jetzhu 个人号(推前 `gh auth status` 确认 active)。
 
-## 现状
-companion/ 与 protocol/ 目前是占位骨架(README + .gitignore),决策已钉死;实体在 companion POC
-开工时落地。
+## 现状(2026-12-07)
+companion/ 与 protocol/ 都已不是占位:
+
+- **companion/**:转写 daemon 已实现(mDNS 发现、PIN 配对、bearer token、实例 ID、自签 TLS + 指纹 pin;
+  引擎 `stub` / `faster-whisper`)。它是无状态的转写端点,**不存任何东西**;归档、索引、同步还没做。
+- **protocol/**:`sync-protocol.md`(配对 + 转写 API v1,两端已实现)和 `records.md`(记录模型 v1,
+  手机端已实现,PC 端未实现)。记录的同步协议还没定。
+- **单元测试**:app 有 JVM 单元测试(记录库、检索分词、数据库 Migration),不需要手机;companion 有冒烟测试
+  `companion/tests/smoke_test.py`。
+- **Linux 开发**:`bash scripts/dev.sh <命令>`(`test` / `build` / `companion-test` / `emu start|stop|status` /
+  `device-test` / `check`),环境准备见 [`dev-setup-linux.md`](./dev-setup-linux.md)。
+
+目标、需求和整体进度见 [`requirements.md`](./requirements.md)。

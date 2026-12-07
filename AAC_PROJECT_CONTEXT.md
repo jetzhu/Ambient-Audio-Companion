@@ -1,103 +1,117 @@
 # AAC 项目上下文 — 给 Claude 读
 
-> **如果你（Claude）刚加入这个项目，先读完这份。**
+> **如果你(Claude)刚加入这个项目,先读完这份。** 更新于 2026-12-07,对应 app v0.4.5、分支 `dev`。
+> 这份只讲"现在是什么样"。**规划任何工作之前,先读 [`docs/requirements.md`](docs/requirements.md)** ——
+> 目标、需求、完成状态和决策都以它为准。
 
-## 项目代号
-AAC = Ambient Audio Companion（全天候音频助手）
+## 这是什么
 
-## 当前阶段
-**v0.1 玩具版 / 个人验证阶段**
+AAC = Ambient Audio Companion(全天候音频助手)。
 
-不是 MVP,不是商业产品。是一个 **创始人本人 + 朋友 sideload** 的私人工具,用来验证产品形态是否值得继续投入。
+**目标(jet,2026-12-07)**:一个跑在手机上的助手,把采集到的一切记成笔记,并能根据收集到的内容回答任何问题。
+采集从音频开始,以后可能扩展到照片和视频。它是持续运行的服务,最终长成一个个人助理。按顺序分四步:
 
-## 团队
-- **jet (用户)**:唯一人类,写代码 + 跑设备 + 做产品决定
-- **Claude**:写代码 + 设计 + 文档 + 调试
+1. **H1 音频 → 笔记**:手机听到的都自动变成笔记,用户什么都不用做。
+2. **H2 随便问**:任意问题、任意时间段,根据收集到的内容回答,带出处。
+3. **H3 更多输入**:照片,然后视频,接进同一套笔记和问答。
+4. **H4 个人助理**:从回答问题走到帮忙做事(提醒、准备、代办)。
 
-没有其他工程师、没有 DevOps、没有法务、没有客服。这是约束条件,不是抱怨。
+## 定位
 
-## 玩具版的核心约束(必须记住)
+**邀请制原型**:给 jet 和很亲近的朋友、家人用,sideload 安装。
+"玩具版 / 个人验证阶段"的说法已在 2026-12-07 作废;git tag `AAC-personalToy` 标记玩具版阶段的最后一个提交。
 
-❌ **不做的事**(哪怕 FRD v0.4 里写过):
-- 多用户系统、账号、登录
-- 云端服务、服务器、API gateway
-- 用户口令派生(Argon2id 等)— 用 Keystore 自动密钥
-- Zero-Knowledge 架构的复杂部分
-- 可审计账本、Warrant Canary
-- 多供应商 LLM 抽象(先一个能用就行)
-- iOS、桌面、硬件
-- App Store 上架、Play Store 发布
-- 商业化、付费、订阅
-- GDPR / PIPL / BIPA 全套合规
+团队只有两个:**jet**(唯一的人,做产品决定、跑设备)和 **Claude**(写代码、设计、文档、调试)。
 
-✅ **要做的事**:
-- 一个能在 Android 上跑的 App
-- 后台连续录音不被杀
-- 录音本地加密存
-- 转写本地存
-- 一个查询接口能问"今天和谁谈了什么"
-- 给 5-10 个朋友 sideload 用
+## 仍然有效的约束
 
-## 技术决策(已锁定)
+- 不做 iOS,不做自研硬件。平台 = Android 手机 app(Kotlin + Compose)+ PC companion(Python)。
+- 不做账号、登录、多用户。
+- 不上 Google Play,不上任何应用商店。
+- **现在没有我们自己的服务后端。** 录音、转写、笔记、索引只放在用户自己的手机和电脑上。
+  处理可以离开设备(用户用自己的 key 调第三方模型 API),存储不离开。
+- **现在不做商业化。** 以后可能有托管选项:付费、只处理请求、不存用户数据。现在不为它写代码,
+  但设计上给它留位置(`docs/requirements.md` 第 5.4 节)。
+- 不做正式的 GDPR / PIPL / BIPA 合规工作。
+- 密钥由 Android Keystore 管,不要用户口令。
+- PC 是可选的,只有手机也必须能用。
+- 不能依赖 Google Play 服务(测试机 Huawei Nova 9 没有 GMS)。
+- **没问过 jet,不要大改架构。**
 
-| 项 | 决策 | 理由 |
-|---|---|---|
-| 平台 | Android only | jet 的所有测试设备都是 Android |
-| 语言 | Kotlin | 一等公民 |
-| UI | Jetpack Compose | 现代 Android 标准 |
-| 录音 | **AudioRecord + 自编码 Opus + VAD-driven 切片**(原 MediaRecorder,见 ADR-006) | 端侧 STT 要 raw PCM 喂 VAD |
-| STT | 端侧 **双模型**:Whisper.cpp 主 + Qwen3-ASR 离线重转(SttProvider 接口,见 ADR-007) | Whisper 实时稳、Qwen 质量高,互补 |
-| 存储 | Room + AndroidX Security EncryptedFile | 不手搓 AES |
-| 查询 | Anthropic API (Claude),全量 context 无 FTS5(ADR-008) | jet 已有账号;200K context 够用 |
-| 后台 | ForegroundService + MediaSessionCompat | Android 标准做法 |
-| 最低 SDK | API 29 (Android 10) | 覆盖 95%+ 设备 |
-| 目标 SDK | API 34 (Android 14) | 应付最新权限模型 |
+## 现状(2026-12-07)
 
-## 测试设备
+**手机 app** — v0.4.5(versionCode 13),minSdk 29 / targetSdk 34,只打 arm64-v8a。
 
-| 设备 | SoC | RAM | 角色 | 优先级 |
-|---|---|---|---|---|
-| Pixel 6a | Tensor G1 | 6GB | **主开发** | P0 |
-| Huawei Nova 9 | SD 778G 4G | 8GB | **HarmonyOS / 国产 ROM 杀后台早期验证** | P0 |
-| Samsung S21 5G | SD 888 | 8GB | OneUI 兼容性 | P1 |
-| Samsung S26 Ultra | TBD | TBD | 拿到后再说 | P2 |
-| Moto G Play | 入门 SoC | 4GB | 入门底线 | P3 |
+| 环节 | 状态 |
+|---|---|
+| 采集 | 已有。后台连续录音,Opus,加密落盘,按自然停顿切片;来电自动暂停;可选"仅文字"(不留音频) |
+| 实时转写 | 已有。端侧 sherpa-onnx 流式(中英);"最高质量"预设改走云端 |
+| 高质量重转 | 已有。端侧 Qwen3-ASR、云端 STT(Gemini audio、DashScope)或已配对的 PC。触发时机用户可选:尽快 / Wi-Fi + 充电 / 手动 |
+| 翻译 | 已有。端侧 ML Kit 或云端 LLM 链 |
+| 问答 | 最简形态:选一个时间窗,把窗内全部转写文本发给云端 LLM 链(默认顺序 Claude → Gemini → OpenRouter) |
+| 记录库 | 2026-12-07 新建(Room 数据库 v5 起):笔记、页面、链接,加上对转写 / 笔记 / 页面的全文检索,有单元测试。**界面上还没有任何功能用它** |
+| 笔记和页面的生成、基于检索的问答 | 没有 |
+| 保留期 | 2026-12-07 新建,有单元测试,还没在真机上跑过。音频超过保留期自动删(设置里可改:7 / 30 / 90 / 365 天 / 永久),文字留着;手机上的文字有存储预算(默认 1 GB,可改)。**配了 PC 的手机现在什么都不会删**,因为 PC 归档还没做,没人能确认"PC 已有一份"(`docs/requirements.md` 的 CAP-7、STO-2、STO-3) |
 
-## ⚠️ Huawei Nova 9 特殊约束
-- **没有 Google Play 服务(无 GMS)** — 不能用 Firebase、Play Services Location 等
-- HarmonyOS / EMUI 基于 Android 10
-- 国产 ROM 杀后台严重,需要早期适配
-- sideload 没问题,但首次安装有更多警告
+另外:Whisper 不再是实时引擎,代码里只剩基准和调试工具在用它。数据库去掉了"缺 Migration 就清库"的兜底。
+同意屏带版本号,文本有实质变化时会再次询问。主开发机是 Pixel 6a;其它设备没有验证记录(`docs/requirements.md` 的 CAP-1、Q-5)。
 
-## 代码组织约定
-- 包名根:`com.jetzhu.aac`
-- 一个功能一个子包(`audio` / `stt` / `crypto` / `query` / `data` / `ui`)
-- 接口抽象优先(特别是 STT、LLM、Storage)— 让玩具版能演进
-- 注释中文优先(用户母语,省脑力)
-- 日志用 `Logger` 单例(不要直接 `Log.d`)
+**PC companion** — Python FastAPI daemon:mDNS 发现、PIN 配对、bearer token、持久实例 ID、自签 TLS + 指纹 pin;
+引擎只有 `stub` 和 `faster-whisper`。它是**无状态的转写端点,什么都不存**。
+归档、索引、双向同步(`docs/requirements.md` 第 5 节)都还没做。
 
-## 当前进度(截至 2026-05-30)
-- [x] Step 1:项目骨架
-- [x] Step 2:录音 ForegroundService + 本地加密存储(已演进成 AudioRecord+VAD,ADR-006)
-- [x] Step 3:端侧 STT 管线(Whisper 主 + Qwen 重转,ADR-007)
-- [x] Step 4:Claude API 查询管线(全量 context,ADR-008)
-- [x] Step 5:朋友测试套件(告知书 + 同意屏 + 风险清单)
-- [x] 额外:来电自动暂停、设备能力自动选主模型、Whisper 幻觉三层防御、语言路由抽离(ADR-009)
-- [ ] v0.3 backlog:Qwen 重转自动触发 + thermal-aware(#57)、自适应 VAD 阈值、FTS5(按需)
+## 东西在哪
 
-> 已发 v0.1 release tag。代码量 ~7100 行。设计现状以 `docs/v0.1-design.md` 数据流图 +
-> `docs/decisions.md` ADR-006~009 为准(初版草案部分已过时,相应处已标注)。
+| 路径 | 内容 |
+|---|---|
+| `app/` | Android app,源码在 `app/src/main/java/com/jetzhu/aac/` |
+| `companion/` | PC companion(`aac_companion/` + `tests/smoke_test.py`) |
+| `protocol/` | 两端共用的契约:`sync-protocol.md`(配对 + 转写 API v1)、`records.md`(记录模型 v1) |
+| `docs/requirements.md` | 目标、需求、状态、决策 —— **先读这个** |
+| `docs/tiered-architecture.md`、`docs/decisions.md` | 分层架构设计;ADR 日志(历史记录) |
+| `docs/v0.1-design.md` | v0.1 的历史设计,不代表现状 |
+| `docs/friend-test-kit/` | 知情同意书、风险清单、安装指南 |
+| `docs/dev-setup-linux.md`、`SETUP.md` | 开发环境:Linux / Windows |
+| `scripts/` | `dev.sh`(开发入口)、`fetch-sherpa.sh`、`fetch-models.sh`(取 native 库和模型) |
 
-## 禁止做的事(Claude 你不要主动做)
-1. ❌ 不要建议把 App 发到 Google Play
-2. ❌ 不要建议加云端后端
-3. ❌ 不要建议做付费 / 订阅 / 商业化
-4. ❌ 不要建议 iOS 端
-5. ❌ 不要在没问 jet 的情况下大改架构
-6. ❌ 不要建议加 OAuth、用户系统、多账号
+app 的子包:`audio`(录音服务、Opus、VAD 切片)· `stt`(实时转写、重转、云端 STT、翻译、模型下载)·
+`companion`(PC 发现 / 配对 / 连接 / TLS)· `query`(LLM 链、问答、导出、设置存储 `ApiKeyStore`)·
+`data`(Room 实体、DAO、`AacDatabase`)· `records`(记录库 `RecordStore` + 检索索引)·
+`crypto`(加密文件)· `core`(`Logger`、`AacResult`、限速)· `ui`(Compose 界面)。
 
-## 必读上下文文件
-当 jet 让你做某件事时,先看:
-- `docs/v0.1-design.md` — v0.1 设计
-- `docs/decisions.md` — 历史决策
-- 相关代码文件
+## 代码约定
+
+- 包名根 `com.jetzhu.aac`,一个功能一个子包。
+- 代码注释用中文。
+- 日志用 `Logger` 单例(`core/Logger.kt`),不要直接 `Log.d`。
+- 引擎和供应商走接口(`SttProvider`、`LiveTranscriber`、`CloudSttProvider`、`LLMProvider`),新增实现不要绕开。
+- 笔记 / 页面 / 链接的写入都走 `RecordStore`,不要直接用 DAO。
+- 改表必须写 Migration,并在 `AacDatabaseMigrationTest` 里加上升级路径。
+- 改两端契约 = 改 `protocol/`,并在同一次提交里改手机和 PC 两端。
+- 同意屏文案涉及数据去向或风险的改动:`CONSENT_VERSION` +1,并同步 `docs/friend-test-kit/` 里的两份文档。
+- 版本号两条线:手机 `vX.Y.Z`,PC `companion-vX.Y.Z`。
+
+## 构建和测试
+
+在 Linux 上不需要 Android Studio、不需要手机,就能构建 app 并跑单元测试。环境怎么装见 `docs/dev-setup-linux.md`。
+统一入口是 `bash scripts/dev.sh <命令>`:
+
+| 命令 | 做什么 |
+|---|---|
+| `test` | JVM 单元测试 |
+| `build` | 打 debug APK |
+| `companion-test` | companion 冒烟测试 |
+| `emu start` / `stop` / `status` | Android 模拟器 |
+| `device-test` | 同一批测试在模拟器或手机上跑 |
+| `check` | 所有不需要设备的检查 |
+
+底层命令(JDK 17 + Android SDK):`bash ./gradlew :app:testDebugUnitTest`、`bash ./gradlew :app:assembleDebug`。
+native STT 库和 Whisper 模型不在 git 里,用 `bash scripts/fetch-sherpa.sh libs` 和 `bash scripts/fetch-models.sh` 取。
+Windows + Android Studio 的做法见 `SETUP.md`。
+
+## 开工前读什么
+
+1. `docs/requirements.md` —— 第 3 节现状、第 7 节构建顺序、第 8 节决策。
+2. `protocol/records.md` —— 要碰笔记、页面、检索时。
+3. `docs/tiered-architecture.md` 和 `docs/decisions.md` —— 要了解某个设计为什么是现在这样时。
+4. 相关代码。文档和代码对不上时,以代码为准,并把文档改对。

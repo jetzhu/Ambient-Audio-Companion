@@ -1,38 +1,52 @@
 # 在 Windows 上初始化 AAC 项目
 
-> 解压本 ZIP 到 `C:\Users\jetzhu\AndroidStudioProjects\AAC` 之后,按本指南执行一次。
+> 本文最初是 v0.1 时为 jet 的 Windows 机器写的首次搭建指南,2026-12-07 按 app v0.4.5 订正。
+> 下面的 `C:\Users\jetzhu\AndroidStudioProjects\AAC` 只是示例路径,换成你自己的。
+>
+> **Linux 用户**:不需要 Android Studio,见 [`docs/dev-setup-linux.md`](./docs/dev-setup-linux.md)(入口 `bash scripts/dev.sh`)。
 
-## 0. 解压
+## 0. 取代码
 ```cmd
 :: 在 PowerShell 或 cmd 中
 cd C:\Users\jetzhu\AndroidStudioProjects
-:: 把 AAC.zip 解压到这里,得到 AAC\ 文件夹
-:: 或者直接用 Windows 资源管理器右键 "解压到 AAC\"
+:: git clone 本仓库到这里(或把 ZIP 解压到这里),得到项目文件夹
 ```
 
-确认解压后看到:
+确认项目文件夹里看到:
 ```
 C:\Users\jetzhu\AndroidStudioProjects\AAC\
 ├── AAC_PROJECT_CONTEXT.md
 ├── README.md
 ├── build.gradle.kts
 ├── settings.gradle.kts
+├── gradlew.bat
 ├── gradle\
 ├── app\
+├── companion\
+├── protocol\
+├── scripts\
 └── docs\
 ```
 
+native STT 库和 Whisper 模型不在 git 里,首次构建前取一次:
+```powershell
+pwsh scripts/fetch-models.ps1        # Whisper 模型 → app/src/main/assets/models/
+bash scripts/fetch-sherpa.sh libs    # sherpa-onnx native 库 → app/src/main/jniLibs/arm64-v8a/
+```
+`fetch-sherpa.sh` 是 bash 脚本,没有 PowerShell 版,Windows 上要在一个 bash 环境里跑(如 Git Bash 或 WSL)。
+
 ## 1. 在 Android Studio 中打开
 
-1. 启动 **Android Studio**(建议 Hedgehog 2023.1.1 或更高)
+1. 启动 **Android Studio**(版本要支持 AGP 8.5.0,见 `gradle/libs.versions.toml`)
 2. **File → Open** → 选 `C:\Users\jetzhu\AndroidStudioProjects\AAC`
 3. 弹出 "Trust Project" 对话框 → 点 **Trust Project**
 4. Android Studio 会自动开始 Gradle Sync
    - 第一次 Sync 可能花 5-10 分钟,下载 Gradle 8.7 + 所有依赖
-   - **gradle-wrapper.jar 由 Android Studio 自动生成**(我没法把它放进 ZIP,因为我的沙盒环境不能下载二进制)
+   - `gradle-wrapper.jar` 已在仓库里,不需要另外生成
+   - 构建包含 native 代码,需要 NDK 26.1.10909125 和 CMake 3.22.1(见 `app/build.gradle.kts`)
 5. 如果 Sync 失败,看下方"常见问题"
 
-## 2. 第一次运行(空 App)
+## 2. 第一次运行
 
 ### 准备 Pixel 6a
 
@@ -44,13 +58,15 @@ C:\Users\jetzhu\AndroidStudioProjects\AAC\
 ### 跑
 
 1. 点 ▶ 绿色三角(Run 'app')
-2. App 应该装到 Pixel 6a 并自动启动
+2. App(debug 包,`com.jetzhu.aac.debug`)应该装到 Pixel 6a 并自动启动
 3. 看到的画面:
-   - 顶栏:"AAC"
-   - 中央:"全天候音频助手 / v0.1.0-dev · 玩具版"
-   - 卡片:"🚧 项目骨架就绪 / 下一步:Step 2..."
+   - 先是**同意屏**:"在你开始用 AAC 之前"。读完,两个复选框都勾上,点"同意,开始使用"
+   - 然后是主界面:顶栏"全天候音频助手",底部三个 tab —— 时间线 / 问答 / 设置
+   - 时间线上有"开始录音"按钮;第一次点会申请麦克风、通知、电话状态权限
 
-✅ 看到这个画面就成功了。
+✅ 能进主界面并开始录音就成功了。
+
+首次启动后,app 会在 Wi-Fi 下自动下载 sherpa 实时转写模型和标点模型(几百 MB),下完之前实时转写可能还出不来文字。
 
 ## 3. 启动 Claude Code
 
@@ -67,14 +83,14 @@ claude
 
 Claude 应该:
 - 读完 context 文件
-- 回应它已了解项目是玩具版、知道约束、知道当前在 Step 1
-- 准备开始 Step 2
+- 回应它已了解项目的定位(邀请制原型)、约束和现状
+- 在规划具体工作前去读 `docs/requirements.md`
 
 ## 4. 常见问题
 
 ### Q1: Gradle Sync 失败,提示找不到 gradle-wrapper.jar
-**A**: 这是预期的。两种修复:
-1. **推荐**:在 Android Studio 里,Tools → Sync Project with Gradle Files,IDE 会自动下载 wrapper jar
+**A**: `gradle/wrapper/gradle-wrapper.jar` 现在随仓库提交,正常不会缺。缺了说明代码没取全,先重新 clone / 解压。实在要重新生成:
+1. 在 Android Studio 里,Tools → Sync Project with Gradle Files,IDE 会自动下载 wrapper jar
 2. **手工**:在 PowerShell 里运行:
    ```powershell
    cd C:\Users\jetzhu\AndroidStudioProjects\AAC
@@ -84,7 +100,7 @@ Claude 应该:
 
 ### Q2: Gradle Sync 报 JDK 版本错误
 **A**: 项目要求 JDK 17。
-- Android Studio Hedgehog 自带 JDK 17 — File → Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK 选 "Embedded JDK 17"
+- File → Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK 选一个 JDK 17
 
 ### Q3: 部署到 Pixel 6a 失败
 **A**: 检查:
@@ -103,12 +119,11 @@ systemProp.https.proxyPort=your-port
 或者用阿里云镜像(在 `settings.gradle.kts` 顶部加 Maven 镜像)。如果你需要,告诉 Claude。
 
 ### Q5: 包名 / 应用 ID 想改
-**A**: `app/build.gradle.kts` 里的 `applicationId` 和 `namespace`。但目前 `com.jetzhu.aac` 是固定的,Step 2/3/4 代码都基于此。如果一定要改,等 Step 5 一起改。
+**A**: `app/build.gradle.kts` 里的 `applicationId` 和 `namespace`。但 `com.jetzhu.aac` 是固定的,全部代码都基于此(debug 包另加 `.debug` 后缀)。要改先问 jet。
 
 ## 5. 下一步
 
-跑通空 App 之后,回到对话告诉我:
-1. App 启动成功 ✅
-2. (可选)在 Huawei Nova 9 / Samsung S21 上也跑了一次
-
-然后我们开始 **Step 2:录音 ForegroundService + 本地加密存储**。
+跑通之后:
+1. 读 [`AAC_PROJECT_CONTEXT.md`](./AAC_PROJECT_CONTEXT.md)(现状和约束)和 [`docs/requirements.md`](./docs/requirements.md)(目标、需求;第 7 节是构建顺序)。
+2. 要用 PC companion,见 [`companion/README.md`](./companion/README.md)。
+3. 单元测试的 Gradle 任务是 `:app:testDebugUnitTest`(JVM 上跑,不需要手机)。它在 Linux 上验证过,Windows 上没有验证记录。

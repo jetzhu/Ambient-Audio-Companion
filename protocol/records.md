@@ -112,22 +112,55 @@
 - 排序:相关度(稀有词权重大),同分时新的在前。先按时间取最近 5000 条命中再打分 —— 命中极多的宽泛查询应带时间范围。
 - 三种查询模式:`ALL`(每个词都要有)、`ANY`(任一个)、`LOOSE`(整句自然语言,中文拆成相邻二字组)。
 
-## 8. 手机端实现
+## 8. 保留与清理(手机端)
+
+手机空间有限,PC 是完整归档。手机上删的只是**手机这一份**:录音记录、转写、笔记本身不因为清理而在 PC 上消失。
+设置在"设置 → 存储",改了立即生效。
+
+**音频**(`RetentionManager.pruneAudio`)
+
+- 保留期可选 7 / 30 / 90 / 365 天 / 永久。默认:配了 PC 是 7 天,只有手机是 30 天。
+- 过了保留期的录音,删掉音频文件,**转写留着**(`recordings.filePath` 清空,记录本身不删)。
+- 下面三种情况不删,等条件满足:
+  1. 配了 PC,而 PC 还没确认存了这段音频(`capture_archive.audioConfirmedAt` 为空)。
+  2. 有说话声但还没转写出来的段(`needsQwen = 1` 且没有任何文字)—— 删了就永远没有文字了。
+  3. 配置了更好的离线转写引擎,而这段还在等它重转(REC-4:最好的转写出来之前不删音频)。
+- 第一次启用后有 72 小时宽限期,自动清理在这之前不动手;"立即清理"按钮不受宽限期限制,但先给出会删多少再让用户确认。
+- 先删文件再改库。文件删不掉就跳过,下次再试。
+
+**文字**(`RetentionManager.pruneText`)
+
+- 预算可选 250 MB / 500 MB / 1 GB(默认)/ 2 GB / 5 GB。用量 = 数据库实际占用的页数 × 页大小(含检索索引)。
+- **只有手机时从不删文字**,超预算只提醒。
+- 配了 PC:超预算时从最老的往新删,删到预算的 90%。只删同时满足这几条的录音:PC 已确认存了它的文字
+  (`capture_archive.textConfirmedAt`)、确认之后没再重转过、音频已不在手机上、至少 30 天前的。遇到第一条不满足的就停,
+  所以手机上留下的总是**从某个时刻到现在的完整一段**,不会有中间的洞。
+- 这个时刻记在 `store_meta` 的 `prune.textThroughMs`。早于它的内容手机上没有了,回答问题时要说明(STO-6)。
+- 同一范围内已同步(`syncedAt >= updatedAt`)的笔记和日页面也一起删。这是真删,不是墓碑:墓碑表示"用户不要了",清理不是。
+  人物页、项目页不删。
+- 只在充电时自动跑,最多 12 小时一次。
+
+**PC 确认的本地记账**:表 `capture_archive(captureId, audioConfirmedAt, textConfirmedAt)`,只在手机上,不属于契约。
+现在还没有代码写它 —— PC 归档做出来之前(构建顺序第 4 步),配了 PC 的手机不会删任何音频或文字。
+
+## 9. 手机端实现
 
 | | 位置 |
 |---|---|
 | 表结构 | `app/src/main/java/com/jetzhu/aac/data/`:`NoteEntity` `PageEntity` `RecordLinkEntity` `SearchEntities` |
 | 写入规则、检索入口 | `records/RecordStore.kt`(**所有写入都走它**,不要直接用 DAO) |
 | 索引 | `records/SearchIndexer.kt`、`records/SearchText.kt` |
-| 数据库升级 | `AacDatabase.MIGRATION_4_5`:只新建表,`recordings` / `transcript_segments` 不动 |
-| 测试 | `app/src/test/`:`bash ./gradlew :app:testDebugUnitTest`(JVM 上跑,不需要手机) |
-| 真机自测 | `adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity --es aac_action records_search --es q "预算"`(debug 包;结果在 logcat) |
+| 保留与清理 | `records/RetentionManager.kt`(规则)、`records/RetentionRunner.kt`(何时跑)、`data/RetentionDao.kt`、`ui/screen/StorageSettingsSection.kt` |
+| 数据库升级 | `AacDatabase.MIGRATION_4_5`:只新建表(含 `capture_archive`),`recordings` / `transcript_segments` 不动 |
+| 测试 | `app/src/sharedTest/`:`bash scripts/dev.sh test`(JVM 上跑,不需要手机);同一套测试 `bash scripts/dev.sh device-test` 在模拟器或手机上跑。见 `docs/dev-setup-linux.md` |
+| 真机自测 | `bash scripts/dev.sh action records_search --es q "预算"`、`bash scripts/dev.sh action retention_status`(debug 包;结果在 logcat;`retention_status` 只看不删) |
 
 数据库不再有"迁移缺失就清库"的兜底:**改表必须写 Migration**,并在 `AacDatabaseMigrationTest` 里加上对应的升级路径。
 
-## 9. 还没做
+## 10. 还没做
 
 - 没有任何界面或功能在用记录库:还没有东西生成笔记 / 页面,问答也还没改成走检索(构建顺序第 2、3 步)。
-- 手机按存储预算清理旧文字记录(STO-3)、音频保留期(STO-3a)。
+- 保留与清理(§8)有单元测试,**还没在真机上跑过**。
+- "忘掉这一段"(用户主动删除某段时间的音频、转写、笔记)还没有。
 - PC 端的存储与同步。
 - 记录库和转写表一样,目前只受系统的整盘加密保护,没有单独加密。
