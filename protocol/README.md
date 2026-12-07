@@ -1,6 +1,7 @@
 # AAC 同步协议(语言中立契约)
 
 > **v1 已落地**:见 [`sync-protocol.md`](./sync-protocol.md)(最小同步 POC — 配对 + 推音频 + 回写转写)。
+> **记录模型 v1**:见 [`records.md`](./records.md)(四层记录:采集 / 转写 / 笔记 / 页面,以及链接和规则;手机端已实现,PC 端未实现)。
 > 设计背景见 [`../docs/tiered-architecture.md`](../docs/tiered-architecture.md)(ADR-013)。
 
 手机端(Kotlin)与 PC companion(Python)之间的**单一真相源**:同步 API 规格 + artifact 数据格式。
@@ -17,4 +18,6 @@
 ## 现状
 - **v1**(`sync-protocol.md`)已定:配对、`/v1/transcribe`、`/v1/transcribe-translate`(镜像 `CloudSttProvider`)。
   companion 侧已实现并冒烟通过(`companion/` slice 1)。手机侧 `PcCompanionSttProvider` 待 slice 2。
+- **记录模型**(`records.md`,2026-12-07)已定:笔记、页面、链接的字段和规则。手机端已实现(数据库 v5),PC 端待做。
+- 待补:记录的同步协议(`records.md` §6 列了留给它的问题)。
 - 待补:回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本文件 JSONL + 增量同步。

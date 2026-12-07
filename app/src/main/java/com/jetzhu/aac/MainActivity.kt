@@ -195,6 +195,50 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "records_search" -> {
+                // 记录库检索自测(真机上验证 FTS 索引):
+                //   adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity \
+                //     --es aac_action records_search --es q "预算" [--es mode any|loose]
+                // 会先把转写段索引追到最新:转写很多时第一次要跑一会儿。
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val q = intent.getStringExtra("q").orEmpty()
+                    val mode = when (intent.getStringExtra("mode")) {
+                        "any" -> com.jetzhu.aac.records.SearchText.Mode.ANY
+                        "loose" -> com.jetzhu.aac.records.SearchText.Mode.LOOSE
+                        else -> com.jetzhu.aac.records.SearchText.Mode.ALL
+                    }
+                    try {
+                        val store = com.jetzhu.aac.records.RecordStore.get(applicationContext)
+                        val t = android.os.SystemClock.elapsedRealtime()
+                        val hits = store.search(com.jetzhu.aac.records.SearchRequest(q, mode))
+                        val ms = android.os.SystemClock.elapsedRealtime() - t
+                        Logger.i(TAG, "records_search \"$q\" ($mode): ${hits.size} 条, ${ms}ms, ${store.stats()}")
+                        for (h in hits) {
+                            Logger.i(TAG, "  [${h.kind}] t=${h.timeMs} score=${"%.2f".format(h.score)} ${h.title.orEmpty()} ${h.text.take(80)}")
+                        }
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "records_search 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
+            "records_rebuild" -> {
+                // 从转写 / 笔记 / 页面整个重建检索索引(索引是派生数据,重建不丢任何记录)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val store = com.jetzhu.aac.records.RecordStore.get(applicationContext)
+                        val t = android.os.SystemClock.elapsedRealtime()
+                        store.indexer.rebuild()
+                        val ms = android.os.SystemClock.elapsedRealtime() - t
+                        Logger.i(TAG, "records_rebuild 完成: ${ms}ms, ${store.stats()}")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "records_rebuild 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
             "test_companion" -> {
                 // 合成 2s 正弦 WAV → 走 CloudSttRouter.transcribe(应优先命中已配对的近端 PC)。
                 // 独立验证 PcCompanionSttProvider + 路由,不依赖 DB 待重转段状态。

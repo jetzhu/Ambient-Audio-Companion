@@ -12,6 +12,9 @@ okhttp = "4.12.0"
 kotlinxSerialization = "1.7.1"
 navigationCompose = "2.7.7"
 vadWebrtc = "2.0.7"
+junit = "4.13.2"
+robolectric = "4.13"
+androidxTestCore = "1.6.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -42,6 +45,11 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 
 # VAD(Step 6 实时转写,JitPack)
 vad-webrtc = { group = "com.github.gkonovalov.android-vad", name = "webrtc", version.ref = "vadWebrtc" }
+
+# 单元测试(JVM 上跑,不需要手机):Robolectric 提供真实的 SQLite,用来测记录库和 Migration
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+androidx-test-core = { group = "androidx.test", name = "core", version.ref = "androidxTestCore" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

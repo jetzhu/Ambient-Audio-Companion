@@ -8,8 +8,19 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [RecordingEntity::class, TranscriptSegmentEntity::class],
-    version = 4,
+    entities = [
+        RecordingEntity::class,
+        TranscriptSegmentEntity::class,
+        // v5 起:记录库(笔记 / 页面 / 链接)+ 检索索引,见 protocol/records.md
+        NoteEntity::class,
+        NoteItemEntity::class,
+        PageEntity::class,
+        RecordLinkEntity::class,
+        SearchDocEntity::class,
+        SearchFtsEntity::class,
+        StoreMetaEntity::class,
+    ],
+    version = 5,
     exportSchema = true, // 导出到 app/schemas/,用于校验 Migration SQL
 )
 abstract class AacDatabase : RoomDatabase() {
@@ -17,6 +28,14 @@ abstract class AacDatabase : RoomDatabase() {
     abstract fun recordingDao(): RecordingDao
 
     abstract fun transcriptDao(): TranscriptSegmentDao
+
+    abstract fun noteDao(): NoteDao
+
+    abstract fun pageDao(): PageDao
+
+    abstract fun recordLinkDao(): RecordLinkDao
+
+    abstract fun searchDao(): SearchDao
 
     companion object {
         private const val DB_NAME = "aac.db"
@@ -78,6 +97,44 @@ abstract class AacDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 → v5:记录库 + 检索索引(protocol/records.md)。
+         * 只**新建**表:notes / note_items / pages / record_links / search_docs / search_fts / store_meta。
+         * recordings 和 transcript_segments 一个字节不动 —— 已有的录音和转写不受影响。
+         *
+         * SQL 逐字取自 Room 导出的 app/schemas/…/5.json(createSql)。改实体后必须同步这里,
+         * AacDatabaseMigrationTest 会校验迁移后的库和 Room 期望的结构一致。
+         */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val statements = listOf(
+                    "CREATE TABLE IF NOT EXISTS `notes` (`id` TEXT NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `language` TEXT, `sourceStamp` INTEGER NOT NULL, `generator` TEXT, `provisional` INTEGER NOT NULL, `userEdited` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deletedAt` INTEGER, `syncedAt` INTEGER, PRIMARY KEY(`id`))",
+                    "CREATE INDEX IF NOT EXISTS `index_notes_startMs` ON `notes` (`startMs`)",
+                    "CREATE INDEX IF NOT EXISTS `index_notes_endMs` ON `notes` (`endMs`)",
+                    "CREATE INDEX IF NOT EXISTS `index_notes_updatedAt` ON `notes` (`updatedAt`)",
+                    "CREATE TABLE IF NOT EXISTS `note_items` (`id` TEXT NOT NULL, `noteId` TEXT NOT NULL, `kind` TEXT NOT NULL, `position` INTEGER NOT NULL, `text` TEXT NOT NULL, `atMs` INTEGER, `owner` TEXT, `due` TEXT, `done` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`noteId`) REFERENCES `notes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+                    "CREATE INDEX IF NOT EXISTS `index_note_items_noteId` ON `note_items` (`noteId`)",
+                    "CREATE INDEX IF NOT EXISTS `index_note_items_kind_atMs` ON `note_items` (`kind`, `atMs`)",
+                    "CREATE TABLE IF NOT EXISTS `pages` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `pageKey` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `startMs` INTEGER, `endMs` INTEGER, `generator` TEXT, `provisional` INTEGER NOT NULL, `userEdited` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `deletedAt` INTEGER, `syncedAt` INTEGER, PRIMARY KEY(`id`))",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_pages_kind_pageKey` ON `pages` (`kind`, `pageKey`)",
+                    "CREATE INDEX IF NOT EXISTS `index_pages_startMs` ON `pages` (`startMs`)",
+                    "CREATE INDEX IF NOT EXISTS `index_pages_updatedAt` ON `pages` (`updatedAt`)",
+                    "CREATE TABLE IF NOT EXISTS `record_links` (`fromKind` TEXT NOT NULL, `fromId` TEXT NOT NULL, `relation` TEXT NOT NULL, `toKind` TEXT NOT NULL, `toId` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`fromKind`, `fromId`, `relation`, `toKind`, `toId`))",
+                    "CREATE INDEX IF NOT EXISTS `index_record_links_toKind_toId` ON `record_links` (`toKind`, `toId`)",
+                    "CREATE TABLE IF NOT EXISTS `search_docs` (`docId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` TEXT NOT NULL, `refId` TEXT NOT NULL, `timeMs` INTEGER NOT NULL)",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_search_docs_kind_refId` ON `search_docs` (`kind`, `refId`)",
+                    "CREATE INDEX IF NOT EXISTS `index_search_docs_timeMs` ON `search_docs` (`timeMs`)",
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `search_fts` USING FTS4(`body` TEXT NOT NULL, tokenize=porter)",
+                    "CREATE TABLE IF NOT EXISTS `store_meta` (`name` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`name`))",
+                )
+                statements.forEach(db::execSQL)
+            }
+        }
+
+        /** 全部 Migration。测试(MigrationTestHelper)也用这一份,保证测的就是线上跑的。 */
+        val ALL_MIGRATIONS: Array<Migration>
+            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+
         @Volatile
         private var INSTANCE: AacDatabase? = null
 
@@ -88,9 +145,10 @@ abstract class AacDatabase : RoomDatabase() {
                     AacDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                    // v0.1 玩具版兜底:Migration 没匹配上时直接重建
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(*ALL_MIGRATIONS)
+                    // 不再有 fallbackToDestructiveMigration():这个库里是用户的全部记录,
+                    // 缺 Migration 时宁可启动失败(能被发现、能修),也不能悄悄清库。
+                    // 所以:每次改表都必须写 Migration,并在 AacDatabaseMigrationTest 里验证。
                     .build()
                     .also { INSTANCE = it }
             }

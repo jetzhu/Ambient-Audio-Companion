@@ -71,6 +71,12 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests {
+            // Robolectric 需要 manifest / 资源
+            isIncludeAndroidResources = true
+        }
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -129,4 +135,9 @@ dependencies {
 
     // ML Kit 端侧翻译(②输出翻译,默认关;zh↔en 语言包各 ~30MB 按需下,离线)
     implementation("com.google.mlkit:translate:17.0.3")
+
+    // 单元测试:bash ./gradlew :app:testDebugUnitTest
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
 }
