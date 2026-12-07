@@ -58,7 +58,7 @@ sudo usermod -aG kvm "$USER"
 
 之后**不用重新登录**就能用:脚本发现你已在 `kvm` 组而当前会话还没生效时,会通过 `sg kvm` 启动模拟器。
 
-没有 KVM 时可以 `AAC_EMU_NO_ACCEL=1 bash scripts/dev.sh emu start` 用纯软件模拟,但启动要几十分钟,只适合应急。
+没有 KVM 时可以 `AAC_EMU_NO_ACCEL=1 bash scripts/dev.sh emu start` 用纯软件模拟,但**别指望它**:2026-12-07 在一台 4 线程的 i7-6600U 上试过,启动用了 26 分钟,之后系统慢到 Android 自己的看门狗反复重启系统服务,App 装不上,设备测试一次也没跑成。要跑设备测试,就得有 KVM 权限或接一台手机。
 
 ## 3. 日常命令
 

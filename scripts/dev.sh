@@ -229,7 +229,7 @@ cmd_emu() {
           sg)     nohup sg kvm -c "$emulator $flags" > "$STATE_DIR/emulator.log" 2>&1 & ;;
           none)
             if [ "${AAC_EMU_NO_ACCEL:-0}" = 1 ]; then
-              say "没有 KVM:用纯软件模拟(-accel off),启动要几十分钟,只适合应急"
+              say "没有 KVM:用纯软件模拟(-accel off)。启动要几十分钟,而且可能慢到系统服务被看门狗反复重启、装不了 App —— 只是试试,别指望"
               ANDROID_I_WANT_MY_TCG=yes nohup "$emulator" $flags -accel off > "$STATE_DIR/emulator.log" 2>&1 &
               wait_s=3600
             else
