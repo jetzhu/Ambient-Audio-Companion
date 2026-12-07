@@ -1,0 +1,352 @@
+# AAC — Goals and Requirements
+
+> **Status:** revision 3, 2026-12-07. Folds in two rounds of decisions jet made on 2026-12-07: the product stage, the record levels, where data lives, retention, the hosted option, and the privacy settings. Section 8 logs them.
+>
+> **Sources:** the repo at `d2bfccf` (app v0.4.5, companion-v0.2.0, last commit 2026-06-04) and what jet stated on 2026-12-07.
+>
+> This is the first single requirements document in the repo. The detailed design record stays where it was: `docs/tiered-architecture.md`, `docs/decisions.md` (ADR-001 to ADR-019) and `protocol/sync-protocol.md`. This document says what the product must do and how far along it is.
+>
+> `AAC_PROJECT_CONTEXT.md` refers to an "FRD v0.4". That document is not in the repo or its history, so nothing here is taken from it.
+
+**How to read the status column.** Statuses come from the docs' own completion records, cross-checked against the code being present. Nothing was built or run to produce this document.
+
+| Status | Meaning |
+|---|---|
+| Done | In the code at v0.4.5 and recorded as verified on a device |
+| Partial | Some of it exists; the cell says what is missing |
+| Decided | Agreed, in an ADR or by jet on 2026-12-07, and not built |
+| Proposed | My reading of what the goal implies. Needs jet's confirmation |
+
+---
+
+## 1. Goal
+
+### 1.1 The goal (jet, 2026-12-07)
+
+An assistant that runs on my phone, takes notes on everything it captures, and can answer any question I ask from what it has collected. Capture starts with audio and may extend to photos and video. It is a continuous service, and it grows into a capable personal assistant.
+
+That gives four horizons, in order:
+
+| Horizon | Outcome |
+|---|---|
+| H1 Notes from audio | Everything the phone hears is turned into notes without my doing anything |
+| H2 Ask anything | Any question, about any period, is answered from what was collected, with sources |
+| H3 More senses | Photos, then video, feed the same notes and the same answers |
+| H4 Personal assistant | It moves from answering to helping: reminding, preparing, acting |
+
+### 1.2 Product stage
+
+A prototype, by invitation only, for jet and very close friends and family. This replaces the "toy version" framing in `AAC_PROJECT_CONTEXT.md`.
+
+### 1.3 What the earlier docs aimed at
+
+An Android app that listens passively, transcribes, stores locally and encrypted, and answers questions about a chosen time window (`README.md`). The new goal goes beyond that in four ways:
+
+1. **Notes, not only transcripts.** Today the app's output is a timeline of raw transcript segments.
+2. **Any question over everything.** Today a question covers one time window, and the whole window is pasted into the prompt.
+3. **More than audio.** The data model and pipeline are audio-specific.
+4. **An assistant.** Nothing in the repo defines this.
+
+---
+
+## 2. Principles and constraints
+
+In force as of 2026-12-07:
+
+| ID | Principle |
+|---|---|
+| P-1 | **Invitation only.** Installed by sideload by people jet invites. No store listing. |
+| P-2 | **Personal devices hold the data.** Recordings, transcripts, notes and indexes live on the user's phone and the user's own computer. We run no service that stores or sees user data. |
+| P-3 | **Processing may leave the device; storage does not.** A request can be handled by a local model or by a remote LLM, and the user chooses. Today "remote" means third-party model APIs called with the user's own keys. |
+| P-4 | **A PC is optional.** A phone-only setup is supported. A PC adds storage, stronger models and privacy. |
+| P-5 | **Room for a hosted option later.** A user without their own local model or storage should one day be able to opt into a paid service we host. That service only processes requests and never stores user data. Nothing is built for this now; the architecture keeps the place for it (section 5.4). |
+| P-6 | **Team:** jet and Claude. |
+| P-7 | **Platform:** Android phone app in Kotlin and Compose; PC companion in Python. |
+
+Still in force from `AAC_PROJECT_CONTEXT.md`, because jet has not withdrawn them: no iOS, no hardware, no formal GDPR, PIPL or BIPA compliance work, no accounts or login, Keystore-managed keys without a user passphrase. There is no monetisation now; the hosted option of P-5 would be the paid tier. Claude does not make large architecture changes without asking jet.
+
+Changed from that document:
+
+- The "toy version" stage is retired (section 1.2).
+- "No cloud backend" becomes "none now, and keep the place for one" (P-5).
+- "No multi-provider LLM abstraction" was already overtaken by the code: `LlmRouter` routes across three providers.
+
+---
+
+## 3. Where the project stands
+
+The architecture (`docs/tiered-architecture.md`, ADR-013) splits the work into seven stages. Each can run on the phone, on the user's PC, or in the cloud. Capture stays on the phone and stays light; processing is deferred or moved elsewhere so the phone lasts all day.
+
+| Stage | State at v0.4.5 |
+|---|---|
+| 1 Capture | Built. Continuous background recording, Opus, encrypted, cut at natural pauses |
+| 2 Real-time transcription | Built. On-device sherpa-onnx streaming for Chinese and English, or cloud in the Quality profile |
+| 3 High-quality re-transcription | Built for on-device Qwen3-ASR and for cloud. The PC path works end to end, but the PC engine is only a stub or faster-whisper |
+| 4 Translation | Built. On-device ML Kit or the cloud LLM chain |
+| 5 Text export | Minimal. A plaintext `.txt` of all segments through the share sheet |
+| 6 Analysis, notes, index | **Not started.** A placeholder row in settings |
+| 7 Question answering | Built in its simplest form: one question, one time window, the full window in the prompt, a cloud LLM |
+
+Size and history: about 13,400 lines (Kotlin app plus Python companion), 115 commits from 2026-05-17 to 2026-06-04, nothing since.
+
+H1 lives in stage 6, which is empty. H2 needs stage 7 rebuilt on top of stage 6.
+
+---
+
+## 4. Records: four levels
+
+Decided by jet on 2026-12-07. Everything the system knows is one of four kinds of record, each built from the one below.
+
+| Level | Record | What it is | Size | Built from |
+|---|---|---|---|---|
+| a | Raw capture | The encrypted recording. Audio today; photos and video later | Large. About 28 MB an hour at the current 64 kbps Opus | The microphone |
+| b | Transcript | The words that were said, with time, language and, later, speaker. The ground truth for everything above it | Thousands of times smaller than the audio | a |
+| c | Note | One coherent section of the day, such as a conversation or a meeting: summary, people, decisions, action items, key facts | Small | b |
+| d | Page | A view across notes: the daily digest, a page per person, a page per project. Pages link to notes and to other pages | Small | c and d |
+
+The sizes matter for section 5. Recording 16 to 24 hours a day produces roughly 0.5 to 0.7 GB of audio a day, 14 to 21 GB a month and 170 to 250 GB a year. Transcript text is on the order of 200 KB a day by the repo's estimate of 50K tokens (ADR-008), so about 6 MB a month and 70 MB a year.
+
+| ID | Requirement | Status |
+|---|---|---|
+| REC-1 | Every record links down to its sources: a page to its notes and pages, a note to its span of transcript, a transcript to its span of audio. Anything the assistant says can be traced to the words and, while the audio is kept, to the sound. | Decided |
+| REC-2 | The transcript is the ground truth. Notes and pages are derived from it, can be regenerated from it, and state nothing it does not support. | Decided |
+| REC-3 | Transcripts, notes and pages are permanent. Audio is the level that gets pruned to save space. | Decided |
+| REC-4 | Audio is deleted only after the best transcription the user has configured has been produced from it. Once the audio is gone the transcript cannot be improved and speakers cannot be re-labelled. | Decided |
+| REC-5 | A correction the user makes to a transcript, note or page is never silently overwritten when the record is regenerated. | Built on the phone for notes and pages. Correcting a transcript is not designed yet |
+| REC-6 | Page kinds are open-ended. Day, person and project come first; other topics can be added without changing the schema. | Decided |
+| REC-7 | No level assumes audio. A raw capture has a type, a time, an encrypted source file and derived text, so photos and video fit later. | Proposed. Needed now; cheap while building, expensive to retrofit |
+| REC-8 | Phone and PC use one record schema, defined once in `protocol/`. | Schema written (`protocol/records.md`), implemented on the phone only |
+
+---
+
+## 5. Where data lives
+
+Decided by jet on 2026-12-07: when the user has a PC, the PC holds the full archive and the index and is the ground truth. It is reached over Tailscale when away from home. The phone keeps its own copy of the text records and a short window of audio. Without a PC, the phone is the ground truth.
+
+### 5.1 Three setups
+
+| Setup | System of record | The phone holds | Full-history answers come from |
+|---|---|---|---|
+| Phone and PC (the main case) | The PC | All text records up to a storage budget, recent audio, and whatever is not yet synced | The PC, over the LAN or Tailscale |
+| Phone only | The phone | Everything, with audio under a retention limit | The phone, with a remote LLM |
+| Phone and a hosted service (future) | The phone | Everything, with audio under a retention limit | The phone's own search plus a hosted model (section 5.4) |
+
+### 5.2 Phone and PC
+
+| ID | Requirement | Status |
+|---|---|---|
+| STO-1 | The PC holds the complete archive of all four record levels and the index over all of it. Where the phone and the PC disagree, the PC is right. | Decided |
+| STO-2 | The phone is authoritative for what it has captured and not yet handed over. It deletes nothing until the PC has confirmed it holds a copy. | Proposed |
+| STO-3 | Transcripts, notes and pages are kept on both the PC and the phone, because they are small. The phone has its own index over what it holds. When the text records reach a storage budget the user sets, the phone removes the oldest ones the PC has confirmed; they stay available from the PC. | Decided. Proposed default budget: 1 GB, which is several years of text and index |
+| STO-3a | Audio follows its own setting. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days for playback. The PC keeps all audio unless the user sets a limit. | Decided |
+| STO-4 | Sync runs in both directions. Phone to PC: captures, transcripts, and the user's corrections. PC to phone: improved transcripts, notes and pages. It is incremental, resumes after interruption, and obeys the user's trigger setting (as soon as possible, Wi-Fi while charging, or manual). | Proposed |
+| STO-5 | The phone reaches the PC on the home LAN and, anywhere else with internet, over Tailscale. One paired PC has several addresses; the phone tries the LAN first. | Decided |
+| STO-6 | When the PC cannot be reached, capture and transcription continue, questions are answered from what the phone holds, and the answer says so if older records had been pruned from the phone. Sync resumes by itself. | Proposed |
+| STO-7 | A new or reset phone pairs with the PC and restores its text records from it. | Proposed |
+| STO-8 | The PC archive is a documented, portable format (tiered §2 already names plain text and JSONL), so ordinary backup tools can protect it. | Proposed |
+| STO-9 | Data is encrypted in transit and at rest on every device that holds it. | Partial. Audio is encrypted on the phone; transcripts on the phone are not; the PC stores nothing yet |
+
+What this asks of the current code:
+
+- **The companion stores nothing today.** It is a stateless transcription endpoint. The archive, the index and the sync endpoints are all new. `protocol/sync-protocol.md` §6 lists them as future work.
+- **The phone stores one address per PC.** When that address fails, `CompanionConnector` looks the PC up again by mDNS and overwrites the address. That would replace a Tailscale address with a LAN one. STO-5 needs several addresses per PC identity, which is the `TUNNEL` mode sketched in tiered §5.2.
+- **The security pieces carry over.** The instance ID, the token and the pinned certificate are not tied to an address, so they work over Tailscale unchanged. The daemon already listens on all interfaces, so it is reachable on its Tailscale address as it is.
+
+Things to plan for with Tailscale:
+
+- mDNS discovery does not cross a tailnet, so the PC's Tailscale name has to be learned at pairing or typed in.
+- On Android, Tailscale occupies the phone's single VPN slot, so it cannot run alongside another VPN.
+- The PC has to be on and awake. STO-6 covers the times it is not.
+- The app should depend only on "an address that reaches the PC", with Tailscale as the documented default, so another personal VPN works too.
+
+### 5.3 Phone only
+
+The phone is the system of record. Transcripts, notes and pages are kept in full and are never pruned automatically, because there is no other copy; if they reach the storage budget the app warns the user instead. Audio is kept for 30 days. Notes and answers come from a remote LLM, because no local model on the phone is planned. A phone-only user needs an encrypted export and restore to survive a new phone (Q-8).
+
+### 5.4 Room for a hosted option
+
+Decided by jet on 2026-12-07: the hosted option is a paid service for users who have no local model or storage of their own. It only processes requests and never stores user data, so those users run the phone-only setup of section 5.3. Nothing here is built now. These requirements keep today's design from closing the door.
+
+| ID | Requirement | Status |
+|---|---|---|
+| ARCH-1 | The phone talks to every processing endpoint through one versioned protocol, whether the endpoint is the user's PC, a third-party model API or a service we host. Each endpoint declares what it can do: transcribe, write notes, search, answer, store. | Proposed. Extends the existing idea that the PC mirrors `CloudSttProvider` (ADR-018) |
+| ARCH-2 | Endpoints differ only in the three settings tiered §5.2 already separates: how to reach it, how the connection is trusted, and how the caller proves who it is. A hosted service is a new value for each (a public address, a CA-signed certificate, an account credential), not a new code path. | Proposed |
+| ARCH-3 | The phone can answer from its own store with nothing behind it but a model. This is the phone-only path of section 5.3, and it is what lets a hosted option work without moving the user's data: the service supplies the model, the phone supplies the context. | Proposed |
+| ARCH-4 | No phone code assumes an endpoint is on the LAN, belongs to the user, or is free. Cost and privacy are properties of the endpoint that the usage profiles read, as the `PC_ONLY` setting already does. | Proposed |
+| ARCH-5 | Accounts and billing stay out of scope until the hosted option is built. The identity setting in ARCH-2 is where they would attach. | Proposed |
+
+---
+
+## 6. Requirements
+
+### 6.1 Capture — audio
+
+| ID | Requirement | Status | Source |
+|---|---|---|---|
+| CAP-1 | Record continuously in the background for a full day without the OS killing the app. | Done on Pixel 6a. Not recorded as verified on Huawei or Samsung, and the app does not walk the user through battery whitelisting on Chinese ROMs | v0.1-design; risk-disclosure §3, §7 |
+| CAP-2 | Store audio compressed and encrypted on the device: Opus, cut at natural pauses, AES-256-GCM with a Keystore key. | Done | ADR-006 |
+| CAP-3 | Pause automatically during phone calls and resume afterwards. | Done | consent form |
+| CAP-4 | Let the user pause for a set time, by button or by a spoken command in Chinese or English. | Done | `RecordingService`, `DurationParser` |
+| CAP-5 | Offer a text-only mode that transcribes but keeps no audio, for places where recording is not acceptable. | Done | ADR-016 |
+| CAP-6 | Start capturing without the user having to remember. | Partial. Auto-start on app launch is a setting; start after reboot is commented out in the manifest | code |
+| CAP-7 | Keep audio storage bounded by a retention setting (REC-3, REC-4). Nothing is ever cleaned up today. | Not started | risk-disclosure §5, §7 |
+
+### 6.2 Transcription
+
+| ID | Requirement | Status | Source |
+|---|---|---|---|
+| STT-1 | Transcribe in real time on the device in Chinese, English, and sentences that mix the two, without needing Google Play Services. | Done (sherpa-onnx streaming; Google's on-device recognizer stands in while the model downloads) | code |
+| STT-2 | Improve transcripts afterwards with a stronger engine the user chooses: none, on-device Qwen3-ASR, cloud (Gemini audio, then DashScope Qwen3-ASR), or own PC only. | Done, except that the PC engine is a stub or faster-whisper | ADR-007, 015, 018 |
+| STT-3 | Let the user decide when re-transcription runs: as soon as possible, only on Wi-Fi while charging, or manually. | Done | ADR-018 slice 3d-ii |
+| STT-4 | Offer one-tap usage profiles: Privacy (纯本地隐私), Fast (极速), Quality (最高质量), Cheapest (最省), Text-only (仅文字), plus Custom. | Done | ADR-016; tiered §4 |
+| STT-5 | In the Quality profile, transcribe through the cloud in near real time while the screen is on, and defer to batch once it has been off for over a minute. | Done. The sentence-aligned version is not yet validated end to end with a real key | ADR-015; tiered §9 |
+| STT-6 | Show translation between Chinese and English, on-device or through the cloud LLM chain. | Done | ADR-015 to 017 |
+| STT-7 | Stay inside provider rate limits: batch calls, limit per provider, keep headroom for interactive questions. | Done | ADR-017 |
+| STT-8 | Get names, terms and numbers right, because those matter more to retrieval than overall word error rate. Inject the user's vocabulary as hotwords, label who is speaking, and optionally clean up with an LLM. | Decided. Only a reserved `speakerId` column exists | ADR-019 |
+
+### 6.3 Notes and pages (H1)
+
+Levels c and d of section 4. Nothing of this exists in the code.
+
+| ID | Requirement | Status |
+|---|---|---|
+| NOTE-1 | Notes are produced automatically for all captured audio. The user does nothing. | Decided |
+| NOTE-2 | The transcript is divided into coherent sections: a conversation, a meeting, a stretch of activity. Today's units are arbitrary: audio slices of 1, 3 or 15 minutes and sentence-level segments. | Decided |
+| NOTE-3 | Each section gets a note: a title, the time span, a summary, the people involved, decisions, action items, and key facts such as names, numbers and dates. | Decided |
+| NOTE-4 | Each day gets a digest page that rolls up its notes. | Decided |
+| NOTE-5 | Each person and each project gets a page that gathers what is known across days and links to the notes behind it. Pages can link to other pages. | Decided |
+| NOTE-6 | The vocabulary on those pages feeds back into transcription as hotwords (STT-8). | Decided (ADR-019) |
+| NOTE-7 | Notes use the best transcript available and are refreshed when a later re-transcription improves the text, subject to REC-5. | Proposed |
+| NOTE-8 | Ambient sound that is not the user's life (television, music, strangers nearby) is kept out of notes. | Proposed |
+| NOTE-9 | Notes and pages can be browsed by day and searched in the app. The user can correct or delete them. The app has no audio playback today; REC-1 needs it. | Proposed |
+| NOTE-10 | Generating notes is a deferred job that follows the same rules as re-transcription: it obeys the usage profile and the trigger setting, and never runs heavy work on the phone while recording. | Proposed (follows ADR-013) |
+| NOTE-13 | Whether notes may be written by a remote LLM is a setting each user controls. Profiles only set its default; Privacy sets it off. | Decided |
+| NOTE-11 | With a PC, the PC generates notes and pages, using a local model or a remote LLM as the user chose. Without a PC, the phone sends transcript sections to a remote LLM. | Proposed. The PC has no LLM today |
+| NOTE-12 | When the PC cannot be reached, the phone may produce provisional notes for the unsynced period through a remote LLM. The PC's version replaces them after sync unless the user edited them. | Decided |
+
+### 6.4 Question answering (H2)
+
+What exists: a Query screen with one text box, four time-window chips (today, yesterday, last 7 days, all), and a single answer. Every transcript segment in the window is pasted into the system prompt (ADR-008), and the request goes through the cloud LLM chain: Claude, then Gemini, then OpenRouter. The prompt tells the model to answer only from the transcripts, cite timestamps, say "not found" when nothing matches, and answer in Chinese.
+
+ADR-008 sized this for one day: about 50K tokens of transcript against a 200K context. By that estimate the "last 7 days" window is already about 350K tokens, and "all" grows without limit. The code has no guard for this.
+
+| ID | Requirement | Status |
+|---|---|---|
+| QA-1 | Answer questions over everything collected, for any period, without the user choosing a time window. Time expressions in the question ("last Tuesday", "in March") are understood. | Decided |
+| QA-2 | Select the relevant pages, notes and transcript excerpts for each question instead of sending everything. | Decided (ADR-013 says retrieval replaces ADR-008), nothing built |
+| QA-3 | Search happens where the index is; the answer is written by the model the user chose. A question goes to the PC's full index when the PC can be reached, and otherwise to the phone's own index (STO-6). | Decided |
+| QA-3a | Whether questions may be sent to a remote LLM is a setting each user controls. Profiles only set its default; Privacy sets it off until a local model is available. | Decided |
+| QA-4 | Ground every answer in collected data, cite sources the user can open (REC-1), and say so when nothing is found. | Partial. The prompt rules exist; timestamps appear as text, not links |
+| QA-5 | Support follow-up questions in one conversation. | Proposed (noted as backlog in `ClaudeProvider`) |
+| QA-6 | Handle the kinds of question a memory should answer: recall ("what did X say about Y"), time ("when did we discuss Z"), summary ("summarise today's meetings"), collection ("all my action items this week"), and person ("what do I know about Alice"). | Proposed. The person questions depend on speakers and person pages (STT-8, NOTE-5) |
+| QA-7 | Answer in the language of the question. | Proposed. Chinese is hard-coded today |
+| QA-8 | Interactive questions keep priority over background jobs when rate limits are tight. | Done (ADR-017) |
+
+### 6.5 Capture — photo and video (H3)
+
+Nothing exists and nothing is designed. The app holds no camera or location permission. The one thing needed now is REC-7.
+
+| ID | Requirement | Status |
+|---|---|---|
+| MM-1 | Photos become notes: a description and any text in the image, tied to the time taken, searchable and answerable like audio. | Proposed. Later |
+| MM-2 | Video is handled as its audio track plus sampled frames. | Proposed. Later |
+
+A practical limit: a phone spends most of its day in a pocket, so it cannot watch continuously the way it can listen. Photos and video will be captured by the user or imported, unless wearable hardware comes into scope.
+
+### 6.6 Personal assistant (H4)
+
+Undefined beyond the goal statement. These are the capabilities the phrase usually implies, listed so that H1 and H2 keep the right doors open. None is a commitment.
+
+| ID | Candidate capability | What it builds on |
+|---|---|---|
+| PA-1 | Action items found in notes become reminders. | NOTE-3 |
+| PA-2 | Briefings at the right moment: a morning digest, or what was said last time before meeting someone again. | NOTE-4, NOTE-5 |
+| PA-3 | Asking by voice and hearing the answer. | The spoken pause command already runs a listen-and-parse loop (CAP-4) |
+| PA-4 | Acting in other apps (calendar entries, tasks, message drafts), with confirmation before anything leaves the phone. | Not started. May need the "no accounts" rule in section 2 revisited |
+| PA-5 | Long-term memory of the user's people, projects and preferences. | NOTE-5 |
+
+### 6.7 PC companion
+
+| ID | Requirement | Status | Source |
+|---|---|---|---|
+| PC-1 | An optional helper on the user's own PC: found on the LAN, paired once by PIN, authenticated by token, bound to a persistent instance ID, encrypted with a pinned self-signed certificate. | Done | ADR-018 slices 1–4 |
+| PC-2 | "PC only" never falls back to a paid cloud service and never sends audio off the user's devices. | Done | tiered §4, §5 |
+| PC-3 | A real transcription engine that the PC chooses for its own hardware, with the default picked by benchmarking Qwen3-ASR against FireRedASR2 on jet's own Chinese-English audio. | Decided | ADR-019 |
+| PC-4 | Hold the archive and the full index, and sync with the phone (STO-1 to STO-8). | Decided 2026-12-07 | section 5.2 |
+| PC-5 | Be reachable from anywhere over Tailscale (STO-5). | Decided 2026-12-07 | section 5.2 |
+| PC-6 | Run a local model for notes and answers, for users who want nothing sent to a remote LLM. | Decided in outline | tiered §1 stages 6–7 |
+
+### 6.8 Qualities
+
+| ID | Requirement | Status | Source |
+|---|---|---|---|
+| Q-1 Battery and heat | The phone lasts a full day and does not run hot. While recording it only captures, does light real-time transcription and queues work. Heavy work is deferred or sent elsewhere. | Done for transcription. Notes, indexing and sync must follow the same rule | ADR-013 |
+| Q-2 Privacy | Data stays on the user's devices (P-2). Text or audio goes to a remote model only where the chosen profile says so, and the profile says so plainly. Backups to Google are disabled. | Partial. See the gaps below | risk-disclosure §1 |
+| Q-3 Cost | The user supplies their own API keys. The Cheapest profile never spends tokens behind the user's back. | Done | ADR-017, 018 |
+| Q-4 Languages | Chinese, English, and switching between them inside a sentence. The interface is in Chinese and English. | Done | ADR-019 |
+| Q-5 Devices | Android 10 and later (min SDK 29, target 34). Must work without Google Play Services (Huawei Nova 9). | Done on Pixel 6a; other devices not recorded as tested | `AAC_PROJECT_CONTEXT.md` |
+| Q-6 Reliability | A crash loses as little audio as possible, and slow transcription never blocks recording. | Done. A crash can lose the slice in progress; slices already on disk survive | `RecordingService`; consent form |
+| Q-7 Consent | A consent screen and a risk disclosure tell the user what is recorded and what leaves the device. Responsibility for recording other people rests with the user. | Done. Rewritten 2026-12-07 for v0.4.5; the app asks again when the text changes materially | friend-test-kit; `ConsentScreen` |
+| Q-8 Durability | The collected memory survives a schema change, a reinstall and a new phone. | Not met. With a PC, STO-1 and STO-7 provide it. Phone only needs export and restore | section 5 |
+| Q-9 Continuity | The service keeps working through gaps: no network, PC asleep, a provider rate-limited. It degrades and says what it could not cover, and catches up afterwards. | Partial. Provider fallback exists; the rest is STO-6 | jet 2026-12-07 |
+
+Privacy gaps under Q-2:
+
+- **The Privacy profile is not fully local.** Question answering always goes to a cloud LLM whatever the profile (tiered §4), and there is no setting to stop it. QA-3a and NOTE-13 add the settings. A local model on the PC is planned and not built (PC-6).
+- **Transcripts are stored unencrypted on the phone.** The Room database is plain SQLite inside the app sandbox. Only audio and settings are encrypted.
+- **There is no way to forget anything.** No control in the app deletes recordings or transcripts; settings can only export transcripts and clear API credentials. An always-on recorder needs "delete the last hour", and with a PC the deletion has to reach the archive too.
+
+On Q-8: the earlier version accepted data loss. The database falls back to destructive migration, backups are off, and uninstalling destroys the encryption key. That does not fit an assistant whose value comes from months of accumulated notes.
+
+---
+
+## 7. Build order
+
+What the goal needs and the code lacks, in the order jet agreed on 2026-12-07:
+
+1. **The record schema and the phone's store and index** (section 4, STO-3, ARCH-3). Every setup needs the phone to hold records and search them: the main case, the fallback when the PC is unreachable, phone-only users, and a future hosted option. **Phone side built 2026-12-07** (database v5: notes, pages, links and a full-text index over transcripts, notes and pages, with unit tests). Nothing in the app uses it yet; steps 2 and 3 are what put it to work. The schema is `protocol/records.md`. Still open inside this step: pruning old text when the storage budget is reached (STO-3).
+2. **Notes and the daily digest** (NOTE-1 to NOTE-4), generated through the existing remote LLM chain. This makes H1 visible without waiting for the PC work.
+3. **Answers from retrieval on the phone** (QA-1, QA-2, QA-4, QA-5, QA-7), over whatever the phone holds.
+4. **The PC archive, sync and Tailscale reach** (STO-1 to STO-8, PC-4, PC-5). The largest new piece, because the companion stores nothing today. Once it exists, generation and full-history search move to the PC.
+5. **Person and project pages, and better inputs** (NOTE-5, NOTE-6, STT-8, PC-3, PC-6).
+6. **Retention, forgetting, export and restore** (CAP-7, REC-4, STO-3a, Q-2, Q-8).
+7. **Photos, then video** (MM-1, MM-2).
+8. **Assistant capabilities** (PA-1 to PA-5), defined once H1 and H2 are in daily use.
+
+---
+
+## 8. Decisions
+
+### 8.1 Made by jet on 2026-12-07
+
+| # | Decision |
+|---|---|
+| D1 | The "toy version" framing is retired. AAC is an invitation-only prototype for very close friends and family. There is no service backend for now; all data stays on personal devices; requests may be processed by a remote or a local LLM. The architecture leaves room for users to opt into a hosted service later instead of running a local model. |
+| D2 | Records have four levels: raw recording, transcript, notes, and summary pages (daily digest, people, projects) that link to notes and to each other. |
+| D3 | Hybrid storage. The PC holds the index and is the ground truth, reached over Tailscale. Without a PC, the phone is the ground truth. |
+| D4 | Transcripts, notes and pages are kept on both the PC and the phone. The phone prunes the oldest ones only when a storage budget the user sets is reached, and they stay available from the PC. This replaces the earlier idea of a one-month window for text. |
+| D5 | Audio has its own retention. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days. Phone only, it keeps 30 days. The PC keeps all audio unless the user sets a limit. |
+| D6 | Transcripts are permanent. Audio is what gets pruned, and only after the best configured transcription has been produced from it. |
+| D7 | The hosted option only processes requests and never stores user data. It is for paying users who have no local model or storage of their own. |
+| D8 | When the PC cannot be reached, the phone may write provisional notes through a remote LLM. |
+| D9 | Each user configures individually whether notes and questions may go to a remote LLM. Profiles set the defaults; Privacy defaults to off. |
+| D10 | Build the phone's record store first (section 7). |
+
+### 8.2 Open
+
+**The default storage budget for text on the phone** (STO-3). I proposed 1 GB. Text is about 70 MB a year; the search index adds to that. Any figure works as long as the user can change it.
+
+---
+
+## 9. Documents that no longer match the code
+
+Updated on 2026-12-07 to match v0.4.5 and the decisions above: the consent form, the risk disclosure, the kit's README and installation guide (`docs/friend-test-kit/`), and the consent screen inside the app, which now asks again whenever its text changes materially.
+
+Still out of date:
+
+- **`AAC_PROJECT_CONTEXT.md`** still describes a "toy version" at v0.1 with about 7,100 lines as of 2026-05-30, names Whisper as the real-time engine, and lists "do not suggest a cloud backend". Sections 1.2 and 2 of this document supersede its stage and constraints. The app is at v0.4.5 and real-time transcription is sherpa-onnx.
+- **`docs/v0.1-design.md`** shows a data flow through `TranscriptionScheduler`, `LanguageRouter` and `HallucinationFilter`. None of these exist in the code any more. It also gives the database version as 3.
+- **`README.md`, `docs/repo-structure.md` and the top of `companion/README.md`** call the companion and the protocol placeholders. Both are implemented.
+- **`docs/tiered-architecture.md` §6 and `companion/README.md`** say sync runs only on Wi-Fi while charging. The user-controlled trigger (STT-3) replaced that.
+- **`docs/tiered-architecture.md` §1 and §2** place the index on the PC only and mark the phone as too weak for stage 6. Section 5 of this document gives the phone its own copy of the text records and its own index.
+- **`QueryEngine`'s system prompt** tells the model the text comes from on-device Whisper and warns about Whisper's hallucinated subtitles. That engine is retired.
