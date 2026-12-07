@@ -276,31 +276,33 @@
 
     <!-- Consent -->
     <string name="consent_title">Before you start using AAC</string>
-    <string name="consent_intro">AAC is jet\'s toy-grade recording / transcription / AI Q&amp;A app. Please read everything below — what it does and doesn\'t do — before deciding to use it.</string>
+    <string name="consent_intro">AAC is a prototype by jet, shared by invitation with family and close friends only. It records continuously, turns speech into text, and lets you ask an AI about it. Please read everything below — what it does and where your data goes — before deciding to use it.</string>
     <string name="consent_do_title">What the app does</string>
-    <string name="consent_do_1">1. Records continuously in the background (persistent foreground notification)</string>
-    <string name="consent_do_2">2. Each clip is stored locally with AES-256-GCM; the key lives in the Android Keystore</string>
-    <string name="consent_do_3">3. Transcribes speech to text on-device, offline</string>
-    <string name="consent_do_4">4. When you tap “Ask Claude”, transcripts for the chosen window go through Anthropic\'s servers</string>
+    <string name="consent_do_1">1. Records continuously in the background (persistent notification); pauses automatically during phone calls (needs the phone permission)</string>
+    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore</string>
+    <string name="consent_do_3">3. Transcribes speech to text, on the phone and offline by default</string>
+    <string name="consent_do_4">4. When you ask a question, the AI you configured answers from your transcripts</string>
     <string name="consent_data_title">Where data goes</string>
-    <string name="consent_data_1">✓ Audio files — local, encrypted, never networked</string>
-    <string name="consent_data_2">✓ Transcripts — local database only, never networked</string>
-    <string name="consent_data_3">⚠ Claude Q&amp;A — transcripts sent to Anthropic (ZDR deletes after 30 days by default, but they do pass through its servers)</string>
-    <string name="consent_data_4">✗ Not included in Google Backup</string>
-    <string name="consent_data_5">✗ Uninstalling = key destroyed = all data permanently unrecoverable</string>
+    <string name="consent_data_1">✓ With default settings, audio and transcripts are processed and stored only on this phone. We run no server and collect none of your data.</string>
+    <string name="consent_data_2">⚠ Asking a question — transcripts for the chosen window are sent to the cloud AI you configured (Anthropic Claude / Google Gemini / OpenRouter)</string>
+    <string name="consent_data_3">⚠ Cloud transcription (the “Best quality” profile, or re-pass set to cloud) — audio is sent to Google Gemini or Alibaba Cloud DashScope</string>
+    <string name="consent_data_4">⚠ Cloud translation (the “Fastest” and “Best quality” profiles, or translation backend set to cloud) — transcript text is sent to the cloud AI above</string>
+    <string name="consent_data_5">⚠ Your own PC — once paired, audio is sent over an encrypted connection to the computer you paired</string>
+    <string name="consent_data_6">• Transcripts sit in the app\'s private database and are not separately encrypted (they rely on the Android sandbox and device encryption)</string>
+    <string name="consent_data_7">✗ Not included in Google Backup; uninstalling = key destroyed = data on this phone permanently unrecoverable</string>
     <string name="consent_ethics_title">Important ethics + legal note</string>
     <string name="consent_ethics_1">People around you get recorded without a chance to consent. This is the fundamental ethical issue with technology like AAC.</string>
     <string name="consent_ethics_2">- China PIPL, EU GDPR, and some US two-party-consent states may forbid recording others without consent.</string>
     <string name="consent_ethics_3">- Any legal responsibility rests with you, the user.</string>
     <string name="consent_ethics_4">- Suggestion: tell people before recording; turn it off in sensitive settings.</string>
-    <string name="consent_ethics_5">- Android 7+ does not and will not let apps record phone calls.</string>
-    <string name="consent_limit_title">Toy-version limits</string>
+    <string name="consent_ethics_5">- Android does not let apps record call audio; AAC pauses automatically during calls.</string>
+    <string name="consent_limit_title">Prototype limits</string>
     <string name="consent_limit_1">• No security/privacy certification</string>
     <string name="consent_limit_2">• Chinese ROMs (Huawei/Xiaomi/Oppo) may kill the background after screen-off — add to battery allowlist manually</string>
-    <string name="consent_limit_3">• On-device recognition has some error rate (homophones, accents); enable high-quality offline re-pass in Settings</string>
-    <string name="consent_limit_4">• May lose data (app crash / mid-slice)</string>
-    <string name="consent_limit_5">• Recording during a phone call becomes silence/garbage (known bug)</string>
-    <string name="consent_ack_risks">I\'ve read everything above and understand AAC is toy-grade and may lose data or mis-transcribe.</string>
+    <string name="consent_limit_3">• On-device recognition makes mistakes (homophones, accents, names); enable the high-quality re-pass in Settings</string>
+    <string name="consent_limit_4">• May lose data (the clip being recorded if the app crashes)</string>
+    <string name="consent_limit_5">• You cannot yet delete a single recording or transcript in the app; uninstalling is the only way to clear data</string>
+    <string name="consent_ack_risks">I\'ve read everything above. I understand AAC is a prototype that may lose data or mis-transcribe, and I know which settings send audio or text off my phone.</string>
     <string name="consent_ack_others">I\'ll decide when to record, and won\'t record others\' conversations without permission. Any legal issue is my responsibility.</string>
     <string name="consent_decline">Decline, exit</string>
     <string name="consent_accept">Agree, start using</string>

@@ -27,6 +27,7 @@ object ApiKeyStore {
     private const val KEY_DETECT_LOW = "auto_detect_low"         // 双跑下阈值
     private const val KEY_DETECT_HIGH = "auto_detect_high"       // 双跑上阈值
     private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
+    private const val KEY_CONSENT_VERSION = "consent_version"    // 已同意的同意屏文本版本(见 CONSENT_VERSION)
     private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
     private const val KEY_PAUSE_DURATION_MS = "pause_duration_ms"       // 每次暂停时长
     private const val KEY_VAD_SILENCE_MS = "vad_silence_ms"             // VAD 句尾静音阈值
@@ -677,12 +678,31 @@ object ApiKeyStore {
         getPrefs(context).edit().putFloat(KEY_DETECT_HIGH, t).apply()
     }
 
-    /** 首次启动同意屏 — true 表示用户已确认风险并进入主界面 */
-    fun hasConsented(context: Context): Boolean =
-        getPrefs(context).getBoolean(KEY_CONSENT_ACCEPTED, false)
+    /**
+     * 同意屏文本的版本号。**数据去向 / 风险描述有实质变化时 +1**,已同意旧版本的用户会被再次询问
+     * (知情同意必须针对当前行为)。同步更新 docs/friend-test-kit/consent-form.md。
+     * - 1:v0.1–v0.4.5 的原始文本(只说"问答经 Anthropic",未提云端转写/翻译/近端 PC)。
+     * - 2:2026-12 重写 —— 按设置逐项说明音频/文本可能发往的云端服务商与近端 PC。
+     */
+    const val CONSENT_VERSION = 2
+
+    /**
+     * 同意屏 — true 表示用户已确认**当前版本**的告知内容并可进入主界面。
+     * 旧版只存了布尔值(无版本号)→ 视为同意了版本 1 → 文本升级后需重新同意。
+     */
+    fun hasConsented(context: Context): Boolean = consentedVersion(context) >= CONSENT_VERSION
+
+    private fun consentedVersion(context: Context): Int {
+        val prefs = getPrefs(context)
+        val legacy = if (prefs.getBoolean(KEY_CONSENT_ACCEPTED, false)) 1 else 0
+        return prefs.getInt(KEY_CONSENT_VERSION, legacy)
+    }
 
     fun setConsented(context: Context, ok: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_CONSENT_ACCEPTED, ok).apply()
+        getPrefs(context).edit()
+            .putBoolean(KEY_CONSENT_ACCEPTED, ok)
+            .putInt(KEY_CONSENT_VERSION, if (ok) CONSENT_VERSION else 0)
+            .apply()
     }
 
     /** App 启动后是否自动开始录音(默认 false)*/

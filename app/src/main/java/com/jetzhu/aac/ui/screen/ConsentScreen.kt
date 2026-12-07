@@ -33,8 +33,9 @@ import androidx.compose.ui.unit.dp
 import com.jetzhu.aac.R
 
 /**
- * 首次启动同意屏。
+ * 同意屏:首次启动,以及同意文本版本升级后([com.jetzhu.aac.query.ApiKeyStore.CONSENT_VERSION])再次出现。
  * - 浓缩版风险披露(完整版见 docs/friend-test-kit/{consent-form,risk-disclosure}.md)
+ * - 改这里的文案若涉及数据去向/风险 → 同步改两份文档,并把 CONSENT_VERSION +1
  * - 两个复选框都勾才能进入
  * - "不同意"按钮调 onDecline(MainActivity 退出 App)
  */
@@ -89,6 +90,8 @@ fun ConsentScreen(
                         stringResource(R.string.consent_data_3) to false,
                         stringResource(R.string.consent_data_4) to false,
                         stringResource(R.string.consent_data_5) to false,
+                        stringResource(R.string.consent_data_6) to false,
+                        stringResource(R.string.consent_data_7) to false,
                     )
                 )
 

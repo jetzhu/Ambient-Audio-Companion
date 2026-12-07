@@ -276,31 +276,33 @@
 
     <!-- 同意屏 -->
     <string name="consent_title">在你开始用 AAC 之前</string>
-    <string name="consent_intro">AAC 是 jet 做的玩具版录音/转写/AI 问答 App。请读完下面所有内容,理解它会做什么、不会做什么,再决定是否使用。</string>
+    <string name="consent_intro">AAC 是 jet 做的原型,只邀请家人和很亲近的朋友试用。它持续录音、转成文字,并让你向 AI 提问。请读完下面所有内容,理解它会做什么、数据会去哪儿,再决定是否使用。</string>
     <string name="consent_do_title">App 会做什么</string>
-    <string name="consent_do_1">1. 后台连续录音(前台通知不可消失)</string>
-    <string name="consent_do_2">2. 每段录音用 AES-256-GCM 加密本地保存,密钥在 Android Keystore</string>
-    <string name="consent_do_3">3. 端侧离线把语音转成文字</string>
-    <string name="consent_do_4">4. 你主动点\"问 Claude\"时,选中时段的转写文本经 Anthropic 服务器</string>
+    <string name="consent_do_1">1. 后台连续录音(前台通知常驻);通话时自动暂停(需电话权限)</string>
+    <string name="consent_do_2">2. 每段录音用 AES-256-GCM 加密保存在本机,密钥在 Android Keystore</string>
+    <string name="consent_do_3">3. 把语音转成文字,默认在手机上离线完成</string>
+    <string name="consent_do_4">4. 你提问时,用你配置的 AI 基于转写内容回答</string>
     <string name="consent_data_title">数据去向</string>
-    <string name="consent_data_1">✓ 录音文件 — 仅本地加密,不联网</string>
-    <string name="consent_data_2">✓ 转写文本 — 仅本地数据库,不联网</string>
-    <string name="consent_data_3">⚠ Claude 问答 — 转写文本发到 Anthropic(ZDR 默认 30 天删除,但确实经过其服务器)</string>
-    <string name="consent_data_4">✗ 不进 Google 备份</string>
-    <string name="consent_data_5">✗ 卸载 App = 加密密钥销毁 = 所有数据永久无法恢复</string>
+    <string name="consent_data_1">✓ 默认设置下,录音和转写只在这台手机上处理和保存。我们没有自己的服务器,不收集你的任何数据。</string>
+    <string name="consent_data_2">⚠ 提问 — 所选时段的转写文本会发给你配置的云端 AI(Anthropic Claude / Google Gemini / OpenRouter)</string>
+    <string name="consent_data_3">⚠ 云端转写(「最高质量」预设,或把高质量重转设为云端)— 录音音频会发给 Google Gemini 或阿里云 DashScope</string>
+    <string name="consent_data_4">⚠ 云端翻译(「极速」「最高质量」预设,或把翻译后端设为云端)— 转写文本会发给上述云端 AI</string>
+    <string name="consent_data_5">⚠ 近端电脑 — 配对后,录音音频会经加密连接发到你配对的那台电脑</string>
+    <string name="consent_data_6">• 转写文本存在 App 私有数据库,没有单独加密(依赖系统沙箱和整机加密)</string>
+    <string name="consent_data_7">✗ 不进 Google 备份;卸载 App = 加密密钥销毁 = 本机数据永久无法恢复</string>
     <string name="consent_ethics_title">重要伦理 + 法律提醒</string>
     <string name="consent_ethics_1">你周围的人会被录进去,他们没机会同意。这是 AAC 这类技术的根本伦理问题。</string>
     <string name="consent_ethics_2">- 中国 PIPL、欧盟 GDPR、美国某些州的双方同意法可能不允许未经同意录他人。</string>
     <string name="consent_ethics_3">- 任何法律责任在使用者(你)。</string>
     <string name="consent_ethics_4">- 建议:开录前告知身边人;敏感场合关掉。</string>
-    <string name="consent_ethics_5">- Android 7+ 不会、不允许 App 录通话。</string>
-    <string name="consent_limit_title">玩具版限制</string>
+    <string name="consent_ethics_5">- Android 不允许 App 录到通话内容;AAC 在通话时会自动暂停。</string>
+    <string name="consent_limit_title">原型版限制</string>
     <string name="consent_limit_1">• 未通过任何安全/隐私认证</string>
     <string name="consent_limit_2">• 国产 ROM(华为/小米/Oppo)可能熄屏后杀后台,需要手动加电池白名单</string>
-    <string name="consent_limit_3">• 端侧识别有错字率(同音字、口音);可在设置开高质量离线重转</string>
-    <string name="consent_limit_4">• 可能丢数据(App 崩溃 / 切片中)</string>
-    <string name="consent_limit_5">• 通话期间录音会变 silence/garbage(已知 bug)</string>
-    <string name="consent_ack_risks">我读完了上面所有内容,理解 AAC 是玩具版,可能丢数据、识别有错。</string>
+    <string name="consent_limit_3">• 端侧识别有错字(同音字、口音、专有名词);可在设置开高质量重转</string>
+    <string name="consent_limit_4">• 可能丢数据(App 崩溃时正在录的那一段)</string>
+    <string name="consent_limit_5">• App 内暂时不能删除单段录音或转写;要清除只能卸载</string>
+    <string name="consent_ack_risks">我读完了上面所有内容,理解 AAC 是原型,可能丢数据、识别有错;也清楚哪些设置会把音频或文本发到我的手机之外。</string>
     <string name="consent_ack_others">我会自己判断何时开录;不会未经允许录别人不该被录的对话。如出现法律问题,责任在我。</string>
     <string name="consent_decline">不同意,退出</string>
     <string name="consent_accept">同意,开始使用</string>
