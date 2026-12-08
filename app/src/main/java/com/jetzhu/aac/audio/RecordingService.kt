@@ -880,7 +880,7 @@ class RecordingService : Service() {
                     needsQwen = if (seg.pending) true else null,
                 )
             )
-            Logger.i(TAG, "实时段[+${relStart}ms]: ${if (seg.pending) "⏳延后占位" else seg.text.take(60)}")
+            Logger.i(TAG, "实时段[+${relStart}ms]: ${if (seg.pending) "⏳占位(手机转写 ${seg.text.length} 字)" else seg.text.take(60)}")
         } catch (e: Throwable) {
             Logger.w(TAG, "写实时转写段失败(FK?): ${e.message}")
         }

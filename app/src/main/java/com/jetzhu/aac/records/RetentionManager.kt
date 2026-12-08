@@ -41,6 +41,8 @@ data class AudioPruneResult(
     val dryRun: Boolean = false,
     /** [deleted] 里,配了 PC 但 PC 还没确认保存、因为到了最长保留期而删掉的段数(这些音频从此哪里都没有了) */
     val deletedWithoutPcCopy: Int = 0,
+    /** [deleted] 里,还有内容完全没有文字、因为到了最长保留期而删掉的段数(那部分内容从此没有任何记录) */
+    val deletedWithoutText: Int = 0,
 )
 
 data class TextPruneResult(
@@ -89,8 +91,9 @@ data class TextPruneResult(
  * **音频**有两个期限(都是设置,见 [RetentionPolicy]),删的只是加密音频文件,转写留着(REC-3):
  * - 没到**最短保留期**:一律不删。
  * - 过了最短保留期:PC 已确认保存(没配 PC 则不需要)、且转写已经是配置下最好的,才删(STO-2、REC-4)。
- * - 过了**最长保留期**:不再等 PC,也不再等更好的重转,直接删。
- * - 唯一的例外:录音里还有**没有任何文字**的占位段 —— 音频是那段内容的唯一副本,多久都不删。
+ * - 过了**最长保留期**:什么都不等,直接删(jet 2026-12-07:手机上的转写就是记录)。
+ *   正常情况下每段话手机上都有文字;万一有内容完全没有文字(没有 scout 的云端实时模式、旧数据),
+ *   到期一样删,结果里的 [AudioPruneResult.deletedWithoutText] 记下有多少,预演和确认框会告诉用户。
  *
  * **文字**:平时不删。超过空间预算时,从**最旧**的采集开始连续往后清,清到预算的 90% 以下;
  * 只清 PC 已确认保存的(没有 PC = 不清,只提醒)。清掉的仍可从 PC 取。
@@ -126,6 +129,7 @@ class RetentionManager(
 
         var deleted = 0
         var deletedWithoutPcCopy = 0
+        var deletedWithoutText = 0
         var freed = 0L
         var waitingPc = 0
         var waitingTranscript = 0
@@ -140,14 +144,15 @@ class RetentionManager(
                 val pastMax = c.endTime < maxCutoff
                 val noPcCopy = policy.hasPc && c.audioConfirmedAt == null
                 when {
-                    // 没有任何文字的内容:删了音频就什么都没了,最长保留期也不管用
-                    c.untranscribed > 0 -> waitingTranscript++
+                    // 最长保留期之前:完全没有文字的内容一定等(音频是唯一副本),不管有没有配置重转
+                    c.noText > 0 && !pastMax -> waitingTranscript++
                     policy.waitForBestTranscript && c.improvable > 0 && !pastMax -> waitingTranscript++
                     noPcCopy && !pastMax -> waitingPc++
                     dryRun -> {
                         deleted++
                         freed += c.fileSizeBytes
                         if (noPcCopy) deletedWithoutPcCopy++
+                        if (c.noText > 0) deletedWithoutText++
                     }
                     // 先删文件再清路径:中途崩溃只会留下"路径指向已不存在的文件",下次会补清;
                     // 反过来会留下没人引用的文件,永远占着空间
@@ -156,6 +161,7 @@ class RetentionManager(
                         deleted++
                         freed += c.fileSizeBytes
                         if (noPcCopy) deletedWithoutPcCopy++
+                        if (c.noText > 0) deletedWithoutText++
                     }
                     else -> failed++
                 }
@@ -165,7 +171,8 @@ class RetentionManager(
         }
         return AudioPruneResult(
             deleted, freed, waitingPc, waitingTranscript, failed,
-            inGrace = false, dryRun = dryRun, deletedWithoutPcCopy = deletedWithoutPcCopy,
+            inGrace = false, dryRun = dryRun,
+            deletedWithoutPcCopy = deletedWithoutPcCopy, deletedWithoutText = deletedWithoutText,
         )
     }
 

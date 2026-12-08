@@ -296,7 +296,7 @@
     <string name="consent_intro">AAC is a prototype by jet, shared by invitation with family and close friends only. It records continuously, turns speech into text, and lets you ask an AI about it. Please read everything below — what it does and where your data goes — before deciding to use it.</string>
     <string name="consent_do_title">What the app does</string>
     <string name="consent_do_1">1. Records continuously in the background (persistent notification); pauses automatically during phone calls (needs the phone permission)</string>
-    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore. Audio is deleted automatically: kept at least 30 days and at most 60 (with a paired PC it waits for the PC to store it, but not past 60 days), adjustable in Settings; transcripts are kept</string>
+    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore. Audio is deleted automatically: kept at least 30 days and at most 60 (with a paired PC it waits for the PC to store it; at 60 days it is always deleted, leaving only the text this phone transcribed), adjustable in Settings; transcripts are kept</string>
     <string name="consent_do_3">3. Transcribes speech to text, on the phone and offline by default</string>
     <string name="consent_do_4">4. When you ask a question, the AI you configured answers from your transcripts</string>
     <string name="consent_data_title">Where data goes</string>
@@ -329,7 +329,7 @@
     <string name="retention_status_audio">Audio: %1$d recordings, %2$s</string>
     <string name="retention_status_text">Text records: %1$s of %2$s</string>
     <string name="retention_audio_title">Keep audio at least</string>
-    <string name="retention_audio_desc_phone">Recordings younger than this are never touched. After that the audio is deleted automatically; the transcript is always kept. Recordings with speech that has no transcript yet are not deleted.</string>
+    <string name="retention_audio_desc_phone">Recordings younger than this are never touched. After that the audio is deleted automatically; the transcript is always kept. Recordings still waiting for transcription are held, until the “keep at most” limit below at the latest.</string>
     <string name="retention_audio_desc_pc">Recordings younger than this are never touched, even if the computer already has them. After that, audio is deleted from the phone once the computer confirms it has saved it. The computer side does not save audio in this version, so in practice audio goes at the “keep at most” limit below.</string>
     <string name="retention_audio_7d">7 days</string>
     <string name="retention_audio_30d">30 days</string>
@@ -339,8 +339,8 @@
     <string name="retention_audio_365d">1 year</string>
     <string name="retention_audio_forever">Forever (never delete automatically)</string>
     <string name="retention_audio_max_title">Keep audio at most</string>
-    <string name="retention_audio_max_desc_pc">At this age audio is deleted from the phone even if the computer has not saved it yet. This cannot be undone. The only exception is a recording with speech that has no transcript at all.</string>
-    <string name="retention_audio_max_desc_phone">At this age audio is deleted even if a better transcription is still pending. The only exception is a recording with speech that has no transcript at all.</string>
+    <string name="retention_audio_max_desc_pc">At this age audio is always deleted from the phone and cannot be recovered — even if the computer has not saved it, even if a better transcription never arrived. The phone’s transcript stays as the record.</string>
+    <string name="retention_audio_max_desc_phone">At this age audio is always deleted and cannot be recovered — even if a better transcription never arrived. The phone’s transcript stays as the record.</string>
     <string name="retention_audio_max_none">No limit (keep waiting)</string>
     <string name="retention_default_suffix">(default)</string>
     <string name="retention_text_title">Text storage limit</string>
@@ -352,9 +352,10 @@
     <string name="retention_text_5g">5 GB</string>
     <string name="retention_preview">Cleaning up now would delete the audio of %1$d recordings and free %2$s</string>
     <string name="retention_preview_unconfirmed">%1$d of them are not saved on the computer yet (maximum reached); deleting cannot be undone</string>
+    <string name="retention_preview_no_text">%1$d of them contain speech with no transcript at all (maximum reached); once deleted nothing of that speech remains</string>
     <string name="retention_preview_none">No audio to clean up right now</string>
     <string name="retention_waiting_pc">%1$d recordings are past the minimum and waiting for the computer to confirm (until the maximum at the latest)</string>
-    <string name="retention_waiting_transcript">%1$d recordings are past the limit but not fully transcribed, so their audio is kept</string>
+    <string name="retention_waiting_transcript">%1$d recordings are past the minimum but still waiting for transcription; their audio is kept (until the maximum at the latest)</string>
     <string name="retention_grace">Automatic clean-up starts on %1$s; until then you can change the settings above or clean up manually</string>
     <string name="retention_text_over_phone_only">Text records are over the limit. Without a paired computer nothing is deleted automatically; you can raise the limit.</string>
     <string name="retention_text_over_blocked">Text records are over the limit, but the computer has not confirmed the oldest ones yet, so nothing can be removed.</string>
@@ -364,6 +365,7 @@
     <string name="retention_confirm_title">Delete expired audio?</string>
     <string name="retention_confirm_body">This deletes the audio of %1$d recordings (%2$s) and cannot be undone. The transcripts are kept.</string>
     <string name="retention_confirm_body_unconfirmed">%1$d of them are not saved on the computer. Once deleted, these recordings exist nowhere.</string>
+    <string name="retention_confirm_body_no_text">%1$d of them contain speech with no transcript at all. Once deleted, nothing of that speech remains.</string>
     <string name="retention_confirm_ok">Delete</string>
     <string name="retention_done">Deleted the audio of %1$d recordings, freed %2$s</string>
     <string name="retention_done_failed">Deleted the audio of %1$d recordings, freed %2$s; %3$d could not be deleted</string>

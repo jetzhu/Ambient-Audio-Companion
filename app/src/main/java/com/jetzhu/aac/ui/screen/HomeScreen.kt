@@ -241,7 +241,9 @@ private fun SegmentRow(ts: TranscriptWithTime) {
     val foreignPending = ts.needsQwen == true && !hasQwen
     val baseText = when {
         hasQwen && showQwen -> ts.qwenText!!
-        foreignPending -> stringResource(R.string.seg_qwen_pending, ts.language ?: stringResource(R.string.seg_foreign))
+        // 占位段里有手机自己的转写就显示它;完全没有文字时才显示"待补转"
+        foreignPending && ts.text.isBlank() ->
+            stringResource(R.string.seg_qwen_pending, ts.language ?: stringResource(R.string.seg_foreign))
         else -> ts.text
     }
 

@@ -214,20 +214,46 @@ class RetentionManagerTest {
     }
 
     @Test
-    fun the_maximum_stops_the_wait_for_a_better_transcript_but_never_frees_speech_with_no_text() = runBlocking {
+    fun the_maximum_ends_every_wait_and_reports_speech_that_was_left_without_any_text() = runBlocking {
         val policy = phoneOnly.copy(waitForBestTranscript = true)
         addRecording("improvable40", ageDays = 40)
         addSegment("improvable40", "a segment that could still be improved", audioRms = 0.2f)
         addRecording("improvable70", ageDays = 70)
         addSegment("improvable70", "another segment that could be improved", audioRms = 0.2f)
+        addRecording("noText40", ageDays = 40)
+        addSegment("noText40", "", needsQwen = true)
         addRecording("noText70", ageDays = 70)
-        addSegment("noText70", "", needsQwen = true)
+        addSegment("noText70", "  ", needsQwen = true)
+
+        val preview = retention.pruneAudio(policy, dryRun = true)
+        assertEquals(2, preview.deleted)
+        assertEquals("预演要说清其中有几段的内容没有任何文字", 1, preview.deletedWithoutText)
+        assertEquals(4, files.size)
 
         val r = retention.pruneAudio(policy)
-        assertEquals(1, r.deleted)
+        assertEquals(2, r.deleted)
+        assertEquals(1, r.deletedWithoutText)
         assertEquals(2, r.waitingForTranscript)
         assertEquals(0, r.deletedWithoutPcCopy)
-        assertEquals(setOf(pathOf("improvable40"), pathOf("noText70")), files)
+        assertEquals("没到最长保留期的照旧等", setOf(pathOf("improvable40"), pathOf("noText40")), files)
+    }
+
+    @Test
+    fun a_placeholder_that_kept_the_phones_own_text_is_not_speech_without_text() = runBlocking {
+        // 熄屏延后的占位段里带着手机(sherpa)自己的转写:它是"等更好的重转",不是"没有文字"
+        addRecording("deferred", ageDays = 40)
+        val seg = addSegment("deferred", "电话里说的预算", needsQwen = true)
+        assertEquals("云端补转之前就能搜到", listOf("segment:$seg"), searchIds("预算"))
+
+        val waiting = retention.pruneAudio(phoneOnly.copy(waitForBestTranscript = true))
+        assertEquals(0, waiting.deleted)
+        assertEquals(1, waiting.waitingForTranscript)
+
+        // 没配置重转:手机上的转写就是记录,到最短保留期就可以删
+        val r = retention.pruneAudio(phoneOnly)
+        assertEquals(1, r.deleted)
+        assertEquals(0, r.deletedWithoutText)
+        assertEquals("音频删了,文字还在", listOf("segment:$seg"), searchIds("预算"))
     }
 
     @Test
@@ -328,12 +354,13 @@ class RetentionManagerTest {
 
     @Test
     fun every_expired_recording_is_considered_even_when_many_are_held_back() = runBlocking {
-        // 比一批(10)多得多,而且每三条有一条被挡住:翻页不能漏、不能死循环
+        // 比一批(10)多得多,而且每三条有一条被挡住:翻页不能漏、不能死循环。
+        // 不设最长保留期,这样被挡住的一直被挡住。
         repeat(45) { i ->
             addRecording("r%02d".format(i), ageDays = 40 + i)
             if (i % 3 == 0) addSegment("r%02d".format(i), "", needsQwen = true)
         }
-        val r = retention.pruneAudio(phoneOnly)
+        val r = retention.pruneAudio(phoneOnly.copy(audioMaxDays = null))
         assertEquals(30, r.deleted)
         assertEquals(15, r.waitingForTranscript)
         assertEquals(15, files.size)

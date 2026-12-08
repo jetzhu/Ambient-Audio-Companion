@@ -173,6 +173,13 @@ fun StorageSettingsSection() {
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            if (p.deletedWithoutText > 0) {
+                Text(
+                    stringResource(R.string.retention_preview_no_text, p.deletedWithoutText),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (p.waitingForPc > 0) {
                 Text(
                     stringResource(R.string.retention_waiting_pc, p.waitingForPc),
@@ -268,6 +275,12 @@ fun StorageSettingsSection() {
                     if (preview.deletedWithoutPcCopy > 0) {
                         Text(
                             stringResource(R.string.retention_confirm_body_unconfirmed, preview.deletedWithoutPcCopy),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (preview.deletedWithoutText > 0) {
+                        Text(
+                            stringResource(R.string.retention_confirm_body_no_text, preview.deletedWithoutText),
                             color = MaterialTheme.colorScheme.error,
                         )
                     }

@@ -13,9 +13,9 @@ data class AudioCandidate(
     val fileSizeBytes: Long,
     /** PC 确认已保存音频的时间;未确认为 null */
     val audioConfirmedAt: Long?,
-    /** 还没有任何文字的占位段数(音频是这些内容的唯一副本) */
-    val untranscribed: Int,
-    /** 还在等高质量重转的段数 */
+    /** 完全没有文字的占位段数:手机没转出来,重转也还没补上 —— 音频是这些内容的唯一副本 */
+    val noText: Int,
+    /** 有手机转写、还在等高质量重转的段数 */
     val improvable: Int,
 )
 
@@ -74,7 +74,8 @@ abstract class RetentionDao {
 
     /**
      * 结束时间早于 [cutoff]、音频文件还在的采集,按 (startTime, id) 正序翻页。
-     * 两个计数的条件要和 TranscriptSegmentDao.listPendingQwenReprocess 保持一致。
+     * 两个计数合起来 = TranscriptSegmentDao.listPendingQwenReprocess 的待重转条件,改一处要改两处。
+     * 区别只在手机上有没有文字:noText 没有,improvable 有。
      */
     @Query(
         """
@@ -82,12 +83,16 @@ abstract class RetentionDao {
                r.filePath AS filePath, r.fileSizeBytes AS fileSizeBytes,
                a.audioConfirmedAt AS audioConfirmedAt,
                (SELECT COUNT(*) FROM transcript_segments ts
-                 WHERE ts.recordingId = r.id AND ts.qwenText IS NULL AND ts.needsQwen = 1) AS untranscribed,
+                 WHERE ts.recordingId = r.id AND ts.qwenText IS NULL AND ts.needsQwen = 1
+                   AND TRIM(ts.text) = '') AS noText,
                (SELECT COUNT(*) FROM transcript_segments ts
                  WHERE ts.recordingId = r.id AND ts.qwenText IS NULL
-                   AND (ts.needsQwen IS NULL OR ts.needsQwen != 1)
-                   AND LENGTH(ts.text) >= :minChars
-                   AND (ts.audioRms IS NULL OR ts.audioRms >= :minRms)) AS improvable
+                   AND (
+                     (ts.needsQwen = 1 AND TRIM(ts.text) != '')
+                     OR ((ts.needsQwen IS NULL OR ts.needsQwen != 1)
+                         AND LENGTH(ts.text) >= :minChars
+                         AND (ts.audioRms IS NULL OR ts.audioRms >= :minRms))
+                   )) AS improvable
         FROM recordings r
         LEFT JOIN capture_archive a ON a.captureId = r.id
         WHERE r.filePath != '' AND r.endTime < :cutoff

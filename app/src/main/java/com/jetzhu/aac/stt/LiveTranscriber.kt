@@ -29,7 +29,7 @@ interface LiveTranscriber {
         val endMs: Long,
         val translated: String? = null,
         val target: String? = null,
-        /** true = 熄屏延后产生的空占位段,写库标 needsQwen,留云端批量重转补全 */
+        /** true = 占位段(熄屏延后,或云端实时调用失败):写库标 needsQwen,留云端批量重转补全。[text] 是手机自己的转写,可能为空 */
         val pending: Boolean = false,
     )
 }

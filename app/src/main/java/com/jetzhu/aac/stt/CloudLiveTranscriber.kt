@@ -25,8 +25,12 @@ import kotlinx.coroutines.launch
  *
  * **fallback**:无 scout(sherpa 未就)时退回 [VadSegmenter] 纯静音切块(v1 行为)。
  *
- * 屏幕分级:屏亮/熄屏≤宽限 → 立即调云端;熄屏>宽限 → 发空占位段(needsQwen),
+ * 屏幕分级:屏亮/熄屏≤宽限 → 立即调云端;熄屏>宽限 → 发占位段(needsQwen),
  * 由 `QwenReprocessor` forceCloud 事后补全。feed 只做轻量 VAD/sherpa,网络在 worker 协程。
+ *
+ * **占位段带着手机自己的转写**:有 scout 时,sherpa 已经把这几句转出来了,就把它的文字放进占位段
+ * (云端实时调用失败时也一样留一段)。这样每段话在手机上都至少有一份文字 —— 云端补转出来之前可以搜、可以问,
+ * 音频到期被清掉之后它就是记录。没有 scout(纯 VAD)时才是真的空占位。
  */
 class CloudLiveTranscriber(
     private val context: Context,
@@ -44,6 +48,7 @@ class CloudLiveTranscriber(
     private val buf = PcmTimeBuffer(SR, capSamples = SR * 120)   // 留最近 120s PCM
     private var batchStartMs = -1L
     private var batchEndMs = 0L
+    private val batchText = StringBuilder()   // 当前批里 sherpa 转出的文字(手机自己的转写)
 
     // --- fallback 模式(v1,无 scout)---
     private val vad: VadSegmenter? = if (scout == null) VadSegmenter(silenceDurationMs = 700, maxSegmentMs = 15_000L) else null
@@ -60,30 +65,36 @@ class CloudLiveTranscriber(
             buf.append(pcm)
             val segs = session.feed(pcm)
             onInterim(session.currentText())  // 即时灰色行(sherpa 临时假设)
-            for (s in segs) accumulate(s.startMs, s.endMs)
+            for (s in segs) accumulate(s.startMs, s.endMs, s.text)
         } else {
             vad?.feed(pcm)?.forEach { dispatchVad(it) }
         }
     }
 
     /** scout:把一句累进当前批,够 [MIN_CHUNK_MS] 即切音频喂云端。 */
-    private fun accumulate(startMs: Long, endMs: Long) {
+    private fun accumulate(startMs: Long, endMs: Long, text: String) {
         if (batchStartMs < 0) batchStartMs = startMs
         batchEndMs = endMs
+        if (text.isNotBlank()) {
+            if (batchText.isNotEmpty()) batchText.append(' ')
+            batchText.append(text.trim())
+        }
         if (batchEndMs - batchStartMs >= MIN_CHUNK_MS) flushBatch()
     }
 
     private fun flushBatch() {
         val s = batchStartMs
         val e = batchEndMs
+        val scoutText = batchText.toString()
         batchStartMs = -1
+        batchText.setLength(0)
         if (s < 0 || e <= s) return
         if (ScreenStateMonitor.realtimeAllowed(deferGraceMs)) {
             val pcm = buf.slice(s - OVERLAP_MS, e + OVERLAP_MS)
-            if (pcm.size >= SR / 4) channel.trySend(Job0(WavEncoder.pcm16Wav(pcm, SR), s, e))
+            if (pcm.size >= SR / 4) channel.trySend(Job0(WavEncoder.pcm16Wav(pcm, SR), s, e, scoutText))
         } else {
-            // 延后:空占位段(needsQwen),批量云端事后补
-            onSegment(LiveTranscriber.Seg("", s, e, pending = true))
+            // 延后:占位段(needsQwen)带着手机自己的转写,批量云端事后补
+            onSegment(LiveTranscriber.Seg(scoutText, s, e, pending = true))
         }
     }
 
@@ -115,13 +126,20 @@ class CloudLiveTranscriber(
                     )
                 }
             }
-            is AacResult.Failure -> Logger.w(TAG, "云端实时转写失败(留批量兜底): ${r.error.message}")
+            is AacResult.Failure -> {
+                Logger.w(TAG, "云端实时转写失败(留批量兜底): ${r.error.message}")
+                // 留一个占位段让批量重转有东西可补;带上手机自己的转写,这段话不至于什么都没留下。
+                // 没有 scout 文字(纯 VAD 模式)时不留:那种情况原来就不留,保持不变。
+                if (job.scoutText.isNotBlank()) {
+                    onSegment(LiveTranscriber.Seg(job.scoutText, job.startMs, job.endMs, pending = true))
+                }
+            }
         }
     }
 
     override suspend fun finish() {
         if (session != null) {
-            session.finish().forEach { accumulate(it.startMs, it.endMs) }
+            session.finish().forEach { accumulate(it.startMs, it.endMs, it.text) }
             if (batchStartMs >= 0) flushBatch()   // 残批不论长度都冲
         } else {
             vad?.flush()?.let { dispatchVad(it) }
@@ -136,7 +154,7 @@ class CloudLiveTranscriber(
         scope.cancel()
     }
 
-    private data class Job0(val wav: ByteArray, val startMs: Long, val endMs: Long)
+    private data class Job0(val wav: ByteArray, val startMs: Long, val endMs: Long, val scoutText: String = "")
 
     /**
      * ms→样本可切片的 PCM 环形缓冲(单生产单消费,同一 feed 线程写)。
