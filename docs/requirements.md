@@ -1,6 +1,6 @@
 # AAC — Goals and Requirements
 
-> **Status:** revision 4, 2026-12-07. Folds in three rounds of decisions jet made on 2026-12-07: the product stage, the record levels, where data lives, retention, the hosted option, the privacy settings, and the storage budget. Section 8 logs them. Section 10 lists what two design reviews proposed the same day; none of it is decided.
+> **Status:** revision 5, 2026-12-07. Folds in four rounds of decisions jet made on 2026-12-07: the product stage, the record levels, where data lives, retention, the hosted option, the privacy settings, and the storage budget. Section 8 logs them. Section 10 lists what two design reviews proposed the same day; none of it is decided.
 >
 > **Sources:** the repo at `d2bfccf` (app v0.4.5, companion-v0.2.0, last commit 2026-06-04) and what jet stated on 2026-12-07.
 >
@@ -13,7 +13,7 @@
 | Status | Meaning |
 |---|---|
 | Done | In the code at v0.4.5 and recorded as verified on a device |
-| Built | In the code on the `dev` branch with unit tests passing. Not yet run on a phone |
+| Built | In the code on the `dev` branch, with unit tests passing on the JVM and on an Android 14 emulator. Not yet run on a phone |
 | Partial | Some of it exists; the cell says what is missing |
 | Decided | Agreed, in an ADR or by jet on 2026-12-07, and not built |
 | Proposed | My reading of what the goal implies. Needs jet's confirmation |
@@ -137,9 +137,9 @@ Decided by jet on 2026-12-07: when the user has a PC, the PC holds the full arch
 | ID | Requirement | Status |
 |---|---|---|
 | STO-1 | The PC holds the complete archive of all four record levels and the index over all of it. Where the phone and the PC disagree, the PC is right. | Decided |
-| STO-2 | The phone is authoritative for what it has captured and not yet handed over. It deletes nothing until the PC has confirmed it holds a copy. | Proposed. The phone's clean-up already follows it (CAP-7); the PC side that confirms does not exist |
+| STO-2 | The phone is authoritative for what it has captured and not yet handed over. It deletes nothing until the PC has confirmed it holds a copy, with one bound: audio older than the maximum keep period (STO-3a) is deleted even without a confirmed copy. Text is never deleted without one. | Decided (D12). The phone's clean-up follows it (CAP-7); the PC side that confirms does not exist |
 | STO-3 | Transcripts, notes and pages are kept on both the PC and the phone, because they are small. The phone has its own index over what it holds. When the text records reach a storage budget the user sets, the phone removes the oldest ones the PC has confirmed; they stay available from the PC. | Decided. The default budget is 1 GB and the user can change it (250 MB to 5 GB). Phone side built. It removes nothing yet, because no PC archive exists to confirm copies (step 4) |
-| STO-3a | Audio follows its own setting. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days for playback. The PC keeps all audio unless the user sets a limit. The retention period is a setting: 7, 30, 90 or 365 days, or forever. | Decided. Phone side built (CAP-7) |
+| STO-3a | Audio follows two settings. **Keep at least** (default 30 days; 7, 30, 90 or 365 days, or forever): audio younger than this is never deleted, even when the PC already has it. **Keep at most** (default 60 days; 30, 60, 90, 180 or 365 days, or no limit): audio older than this is deleted even if the PC has not confirmed a copy. Between the two, audio goes once the PC confirms it, or straight away when there is no PC. The PC keeps all audio unless the user sets a limit. | Decided (D12). Phone side built (CAP-7) |
 | STO-4 | Sync runs in both directions. Phone to PC: captures, transcripts, and the user's corrections. PC to phone: improved transcripts, notes and pages. It is incremental, resumes after interruption, and obeys the user's trigger setting (as soon as possible, Wi-Fi while charging, or manual). | Proposed |
 | STO-5 | The phone reaches the PC on the home LAN and, anywhere else with internet, over Tailscale. One paired PC has several addresses; the phone tries the LAN first. | Decided |
 | STO-6 | When the PC cannot be reached, capture and transcription continue, questions are answered from what the phone holds, and the answer says so if older records had been pruned from the phone. Sync resumes by itself. | Proposed |
@@ -162,7 +162,7 @@ Things to plan for with Tailscale:
 
 ### 5.3 Phone only
 
-The phone is the system of record. Transcripts, notes and pages are kept in full and are never pruned automatically, because there is no other copy; if they reach the storage budget the app warns the user instead. Audio is kept for 30 days unless the user changes the setting. Notes and answers come from a remote LLM, because no local model on the phone is planned. A phone-only user needs an encrypted export and restore to survive a new phone (Q-8).
+The phone is the system of record. Transcripts, notes and pages are kept in full and are never pruned automatically, because there is no other copy; if they reach the storage budget the app warns the user instead. Audio is kept for at least 30 days and, while a better transcription is still pending, for at most 60; both are settings. Notes and answers come from a remote LLM, because no local model on the phone is planned. A phone-only user needs an encrypted export and restore to survive a new phone (Q-8).
 
 ### 5.4 Room for a hosted option
 
@@ -190,7 +190,7 @@ Decided by jet on 2026-12-07: the hosted option is a paid service for users who 
 | CAP-4 | Let the user pause for a set time, by button or by a spoken command in Chinese or English. | Done | `RecordingService`, `DurationParser` |
 | CAP-5 | Offer a text-only mode that transcribes but keeps no audio, for places where recording is not acceptable. | Done | ADR-016 |
 | CAP-6 | Start capturing without the user having to remember. | Partial. Auto-start on app launch is a setting; start after reboot is commented out in the manifest | code |
-| CAP-7 | Keep audio storage bounded by a retention setting (REC-3, REC-4). Audio past the retention period is deleted; its transcript stays. Audio is kept while it has speech that was never transcribed, while a better transcription the user has configured is still pending, and, with a paired PC, until the PC confirms its copy. | Built. Phone-only users get the clean-up now. With a paired PC nothing is deleted until the PC archive exists (STO-2) | `RetentionManager`; `protocol/records.md` §8 |
+| CAP-7 | Keep audio storage bounded by the two retention settings of STO-3a (REC-3, REC-4). Only the audio is deleted; its transcript stays. Past the minimum, audio still waits for the PC to confirm its copy and for a better transcription the user has configured; past the maximum it waits for neither. The one exception at any age: audio holding speech that has no transcript at all is kept, because it is the only copy of what was said. | Built. With a paired PC, audio goes at the maximum (60 days) until the PC archive exists to confirm copies earlier | `RetentionManager`; `protocol/records.md` §8 |
 
 ### 6.2 Transcription
 
@@ -236,7 +236,8 @@ ADR-008 sized this for one day: about 50K tokens of transcript against a 200K co
 | QA-1 | Answer questions over everything collected, for any period, without the user choosing a time window. Time expressions in the question ("last Tuesday", "in March") are understood. | Decided |
 | QA-2 | Select the relevant pages, notes and transcript excerpts for each question instead of sending everything. | Decided (ADR-013 says retrieval replaces ADR-008), nothing built |
 | QA-3 | Search happens where the index is; the answer is written by the model the user chose. A question goes to the PC's full index when the PC can be reached, and otherwise to the phone's own index (STO-6). | Decided |
-| QA-3a | Whether questions may be sent to a remote LLM is a setting each user controls. Profiles only set its default; Privacy sets it off until a local model is available. | Decided |
+| QA-3a | Whether questions may be sent to a remote LLM is a setting each user controls. Profiles only set its default; Privacy sets it off until a local model is available. | Decided. Partly there: the user can point the app at their own model and switch each cloud provider off (QA-3b). No single "never remote" switch tied to the profile yet |
+| QA-3b | Which model the app calls is the user's configuration inside the app (D13): an API key for a remote provider, or the address of the user's own model. The own model is any server that speaks the OpenAI chat protocol (Ollama, LM Studio, llama.cpp, vLLM), given as address, model name and an optional key. It is tried first when configured. Plain HTTP is accepted only for private addresses (this device, the LAN, Tailscale); a public address must be HTTPS. | Built. Used by question answering and translation today |
 | QA-4 | Ground every answer in collected data, cite sources the user can open (REC-1), and say so when nothing is found. | Partial. The prompt rules exist; timestamps appear as text, not links |
 | QA-5 | Support follow-up questions in one conversation. | Proposed (noted as backlog in `ClaudeProvider`) |
 | QA-6 | Handle the kinds of question a memory should answer: recall ("what did X say about Y"), time ("when did we discuss Z"), summary ("summarise today's meetings"), collection ("all my action items this week"), and person ("what do I know about Alice"). | Proposed. The person questions depend on speakers and person pages (STT-8, NOTE-5) |
@@ -293,7 +294,7 @@ Undefined beyond the goal statement. These are the capabilities the phrase usual
 
 Privacy gaps under Q-2:
 
-- **The Privacy profile is not fully local.** Question answering always goes to a cloud LLM whatever the profile (tiered §4), and there is no setting to stop it. QA-3a and NOTE-13 add the settings. A local model on the PC is planned and not built (PC-6).
+- **The Privacy profile is not fully local by itself.** Question answering uses whichever models the user has configured, whatever the profile. A user can now keep it local by entering their own model's address and switching the cloud providers off (QA-3b); the profile does not do this for them. QA-3a and NOTE-13 add the profile-level settings. Running the local model is the user's job for now; the companion does not provide one (PC-6).
 - **Transcripts are stored unencrypted on the phone.** The Room database is plain SQLite inside the app sandbox. Only audio and settings are encrypted.
 - **There is no way to forget anything.** No control in the app deletes recordings or transcripts; settings can only export transcripts and clear API credentials. An always-on recorder needs "delete the last hour", and with a PC the deletion has to reach the archive too.
 
@@ -326,18 +327,25 @@ What the goal needs and the code lacks, in the order jet agreed on 2026-12-07:
 | D2 | Records have four levels: raw recording, transcript, notes, and summary pages (daily digest, people, projects) that link to notes and to each other. |
 | D3 | Hybrid storage. The PC holds the index and is the ground truth, reached over Tailscale. Without a PC, the phone is the ground truth. |
 | D4 | Transcripts, notes and pages are kept on both the PC and the phone. The phone prunes the oldest ones only when a storage budget the user sets is reached, and they stay available from the PC. This replaces the earlier idea of a one-month window for text. |
-| D5 | Audio has its own retention. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days. Phone only, it keeps 30 days. The PC keeps all audio unless the user sets a limit. |
-| D6 | Transcripts are permanent. Audio is what gets pruned, and only after the best configured transcription has been produced from it. |
+| D5 | Audio has its own retention. With a PC, the phone deletes audio once the PC confirms it has it and keeps the last 7 days. Phone only, it keeps 30 days. The PC keeps all audio unless the user sets a limit. *The 7-day figure and the unbounded wait for the PC were replaced by D12.* |
+| D6 | Transcripts are permanent. Audio is what gets pruned, and only after the best configured transcription has been produced from it. *D12 bounds that wait at the maximum keep period.* |
 | D7 | The hosted option only processes requests and never stores user data. It is for paying users who have no local model or storage of their own. |
 | D8 | When the PC cannot be reached, the phone may write provisional notes through a remote LLM. |
 | D9 | Each user configures individually whether notes and questions may go to a remote LLM. Profiles set the defaults; Privacy defaults to off. |
 | D10 | Build the phone's record store first (section 7). |
-| D11 | The storage budget for text on the phone defaults to 1 GB, and the user can change it. Audio retention is a user setting as well, with the defaults in D5. |
+| D11 | The storage budget for text on the phone defaults to 1 GB, and the user can change it. Audio retention is a user setting as well. |
+| D12 | Audio on the phone has two limits, both settings. It is kept at least 30 days, even when already copied to the PC. It is removed at 60 days even when it has not been copied. |
+| D13 | Which model the app calls is the user's configuration inside the app: an API key for a remote provider, or the address of the user's own local model. |
 
 ### 8.2 Open
 
-1. **Audio on a phone that is paired with a PC, until the PC archive exists.** D5 and STO-2 say the phone deletes audio only after the PC confirms its copy. The companion stores nothing today, so a paired phone never deletes audio and fills at 14 to 21 GB a month. The choice: leave it so until step 4, or let paired phones follow the phone-only rule (30 days) in the meantime.
-2. **The review proposals in section 10**, and the questions at its end.
+1. **Reaching the user's own machine over Tailscale when Tailscale is not connected on the phone** (STO-5, QA-3b). Researched on 2026-12-07 against Tailscale's source and documentation; nothing is built. The options:
+   - *Keep the official Tailscale app and keep it up.* Android's Always-on VPN setting makes the system start and restart it. This is a setting the user turns on, not something AAC can do. Recommended as the baseline.
+   - *AAC wakes Tailscale when a call fails.* The Tailscale app accepts a `com.tailscale.ipn.CONNECT_VPN` broadcast from any app. Tailscale's own source calls this path unreliable when its app has been idle or stopped; version 1.106.3 (2 December 2026) added an activity for the same purpose that is reliable, but Android only lets AAC launch it from the foreground or from a notification the user taps. Both need the user to have logged in to Tailscale and granted VPN permission once. Recommended as the second step: try the broadcast, retry the call, then show a notification.
+   - *AAC becomes its own Tailscale device* by embedding Tailscale's `tsnet` library. No Tailscale app needed and no conflict with another VPN. Upstream support for Android is recent and not declared supported, there is no ready-made Android library, and it adds a Go build, a second tailnet device per phone and unmeasured battery cost. A prototype question, not a plan.
+   - *Expose the machine publicly instead* (Tailscale Funnel, Cloudflare Tunnel). Works with no VPN on the phone, but puts the model on a public address, so it needs an authenticating proxy in front. Not recommended while the data is private speech.
+2. **Audio holding speech that was never transcribed, at the maximum keep period.** D12 removes audio at 60 days even without a PC copy. As built, one case is still kept past the maximum: a recording in which some speech has no transcript at all, since deleting it loses what was said for good. The settings screen shows how many recordings are held for this reason. If transcription is broken for months, those recordings accumulate. The choice: keep it so, or let the maximum remove them too.
+3. **The review proposals in section 10**, and the questions at its end.
 
 ---
 

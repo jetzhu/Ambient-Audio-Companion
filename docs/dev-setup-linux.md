@@ -74,6 +74,7 @@ bash scripts/dev.sh device-test                            # 在模拟器上跑�
 bash scripts/dev.sh install                                # 装 debug 包(保留数据)
 bash scripts/dev.sh action records_search --es q 预算       # 触发 App 的 debug 动作
 bash scripts/dev.sh action retention_status                # 保留与清理的现状和预演(不删东西)
+bash scripts/dev.sh action llm_local --es url http://10.0.2.2:8089 --es model 模型名   # 配置"自己的模型"并试一次调用
 bash scripts/dev.sh logcat                                 # 只看本 App 的日志
 bash scripts/dev.sh emu stop
 ```
@@ -104,5 +105,7 @@ ANDROID_SERIAL=<序列号> bash scripts/dev.sh device-test --phone
 ## 6. 还没有的
 
 - CI:没有。现在靠本机 `dev.sh check`。
-- 调 LLM 的测试:生成笔记、检索问答开始做时,需要一个 API key(或本地模型)放在不进 git 的地方。还没定放哪。
+- 调真模型的测试:没有。用哪个模型是 App 里的用户配置(云端 key,或自己模型的地址),仓库里不放 key。
+  自动测试用 MockWebServer 冒充一个 OpenAI 兼容的服务;在模拟器上手动验证可以在宿主机起一个模型服务(或假的),用上面的 `llm_local` 动作指过去。
+  这台机器没有 GPU,跑不了像样的本地模型;要评估笔记和回答的质量,需要 jet 提供一个可用的端点。
 - companion 的测试只有一个冒烟脚本。
