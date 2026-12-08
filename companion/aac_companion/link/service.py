@@ -293,7 +293,8 @@ class LinkService:
                 while True:
                     self.ready.set()
                     try:
-                        blob = await box.get(topic, wait=25)
+                        # 刚启动(或刚连回来)时只等 1 秒:马上就能知道碰头点通不通,而不是 25 秒以后
+                        blob = await box.get(topic, wait=25 if announced else 1)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:

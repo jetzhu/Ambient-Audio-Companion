@@ -5,7 +5,7 @@
 #   bash scripts/dev.sh setup           一次性准备:取 STT 库和模型、建 companion 虚拟环境、装模拟器、建 AVD
 #   bash scripts/dev.sh test [参数]     JVM 单元测试(Robolectric,不需要设备);参数原样传给 Gradle
 #   bash scripts/dev.sh build           打 debug APK
-#   bash scripts/dev.sh companion-test  companion 冒烟测试 + 直连测试
+#   bash scripts/dev.sh companion-test  companion 冒烟测试 + 直连测试 + 碰头点自检
 #   bash scripts/dev.sh companion-run   前台跑 companion(Ctrl-C 结束)
 #   bash scripts/dev.sh companion-link [run|code|new-secret]   直连服务(手机不靠 Tailscale 连到这台电脑的模型;见 companion/README.md)
 #   bash scripts/dev.sh check           不需要设备的全部检查:单元测试 + release 编译 + companion 冒烟
@@ -195,6 +195,12 @@ cmd_build() {
 cmd_companion_test() {
   [ -x companion/.venv/bin/python ] || die "没有 companion 虚拟环境,先跑 'bash scripts/dev.sh setup'"
   ( cd companion && .venv/bin/python -m tests.smoke_test && .venv/bin/python -m tests.link_test )
+  # 碰头点只依赖 aiohttp,借 companion 的虚拟环境跑它的自检;没装 aiohttp(没装直连的依赖)就跳过
+  if companion/.venv/bin/python -c "import aiohttp" 2>/dev/null; then
+    companion/.venv/bin/python meeting-point/selftest.py
+  else
+    echo "跳过碰头点自检:companion 的虚拟环境里没有 aiohttp"
+  fi
 }
 
 cmd_companion_link() {
@@ -213,7 +219,7 @@ cmd_check() {
   cmd_test
   say "==> release 编译"
   gradle :app:compileReleaseKotlin -q
-  say "==> companion 冒烟测试 + 直连测试"
+  say "==> companion 冒烟测试 + 直连测试 + 碰头点自检"
   cmd_companion_test | grep -E "^(✅|跳过)"
   say "==> check 通过"
 }

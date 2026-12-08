@@ -220,13 +220,17 @@ def candidate_summary(sdp: str) -> str:
 
 
 def selected_pair_label(pc) -> str:
-    """实际走通的那一对候选地址的种类,如 'host <-> srflx (udp, 往返 3.2 ms)';不带地址。"""
+    """
+    实际走通的那一对候选地址的种类,如 'host <-> srflx (udp, 首次探测到应答 3.2 ms)';不带地址。
+    那个时间是从第一个探测包发出到收到应答:打洞时头一个包常常被对方的路由器丢掉,要等重发,
+    所以它会比真正的往返时间多出一个重发间隔(约 500 ms),不能当成线路延迟。
+    """
     try:
         # aiortc 的 getStats() 不含数据通道连接的 ICE 统计,直接读 aioice 的
         for st in pc.sctp.transport.transport._connection.get_statistics():
             if st.selected:
                 rtt = st.current_round_trip_time
-                rtt_text = "" if rtt is None else f", 往返 {rtt * 1000:.1f} ms"
+                rtt_text = "" if rtt is None else f", 首次探测到应答 {rtt * 1000:.1f} ms"
                 return f"{st.local_candidate.type} <-> {st.remote_candidate.type} ({st.local_candidate.transport}{rtt_text})"
     except Exception:
         pass

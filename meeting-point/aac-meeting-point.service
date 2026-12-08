@@ -1,0 +1,22 @@
+# AAC 碰头点的 systemd 用户服务(不需要 root)。install.sh 会把 @DEST@ 和 @PORT@ 换成实际的值,
+# 放到 ~/.config/systemd/user/ 并启用。开机不登录也要启动的话,这个用户要开 linger:
+#   loginctl enable-linger "$USER"
+[Unit]
+Description=AAC meeting point (rendezvous mailbox for the direct link) on 127.0.0.1:@PORT@
+After=network.target
+
+[Service]
+WorkingDirectory=@DEST@
+ExecStart=@DEST@/.venv/bin/python meetingpoint.py --host 127.0.0.1 --port @PORT@ --behind-proxy
+Restart=always
+RestartSec=2
+Nice=10
+CPUWeight=20
+MemoryMax=100M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

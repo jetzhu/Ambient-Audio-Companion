@@ -133,25 +133,10 @@ def test_pure() -> None:
 # ---------------------------------------------------------------- 整条链路(本机回环)
 
 def make_mailbox() -> web.Application:
-    """假的碰头点:POST 放一封,GET 取一封(没有就等一会儿)。"""
-    boxes: dict[str, asyncio.Queue] = {}
-
-    async def post(request: web.Request) -> web.Response:
-        boxes.setdefault(request.match_info["topic"], asyncio.Queue()).put_nowait(await request.read())
-        return web.Response(status=204)
-
-    async def get(request: web.Request) -> web.Response:
-        q = boxes.setdefault(request.match_info["topic"], asyncio.Queue())
-        try:
-            blob = await asyncio.wait_for(q.get(), timeout=min(float(request.query.get("wait", "0")), 3))
-        except asyncio.TimeoutError:
-            return web.Response(status=204)
-        return web.Response(body=blob, content_type="application/octet-stream")
-
-    app = web.Application()
-    app.router.add_post("/m/{topic}", post)
-    app.router.add_get("/m/{topic}", get)
-    return app
+    """碰头点:用仓库里真的那个(meeting-point/meetingpoint.py),这样两边的接口对不上时这里就会失败。"""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "meeting-point"))
+    import meetingpoint
+    return meetingpoint.make_app()
 
 
 def make_model() -> web.Application:

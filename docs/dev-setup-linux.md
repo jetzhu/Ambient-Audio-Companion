@@ -134,10 +134,41 @@ bash scripts/dev.sh action llm_local --es model 模型名 --es link_file link.tx
   两台之间测打洞时,要让客户端只用公网候选地址(原型客户端的 `--offer-only srflx --remote-only srflx`),
   否则连接可能悄悄走了 Tailscale,测的就不是打洞了。
 
+### 在真机上测直连
+
+2026-12-08 在 jet 的 Samsung 手机(Android 12,5G,USB 只用来走 adb)上跑过。做法和模拟器一样,只是目标换成手机:
+
+```bash
+export ANDROID_SERIAL=<手机序列号>
+bash scripts/dev.sh build && bash scripts/dev.sh install --phone        # 覆盖安装 debug 包,不卸载
+adb shell "run-as com.jetzhu.aac.debug sh -c 'mkdir -p files && cat > files/link.txt'" < companion/data/link-code.txt
+adb shell am force-stop com.jetzhu.aac.debug
+bash scripts/dev.sh action llm_local --es model 模型名 --es link_file link.txt
+# 测完把测试配置清掉(空的 model 和 url),并删掉那个文件
+adb shell "am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity --es aac_action llm_local --es model '' --es url ''"
+adb shell "run-as com.jetzhu.aac.debug sh -c 'rm -f files/link.txt'"
+```
+
+- 电脑端要不要转发的端口都测:带 `AAC_LINK_PORT=<转发的 UDP 端口>` 起一次直连服务,不带再起一次(纯打洞)。
+- **先确认只有一个直连服务在跑。** 同一个配对密钥下的几个服务会轮流应答,测出来的就不是你以为的那个配置。
+- 手机锁屏时也能跑 debug 动作。但 Samsung 会在动作跑完几秒后把进程冻住(`/proc/<pid>/cgroup` 里是 `freezer:/frozen`):
+  直连在冻住期间断掉,下一次调用重新建立。要测"同一条直连被复用",两次调用之间隔几秒就行,别隔几十秒。
+- 不要在别人的手机上开麦克风权限做录音测试,除非对方同意。
+
+### 碰头点
+
+程序和说明在 `meeting-point/`。这台机器上它是常驻服务(开机自启):
+
+```bash
+bash meeting-point/install.sh status     # 在不在跑
+bash meeting-point/install.sh install    # 改了 meeting-point/meetingpoint.py 以后,重新装一次才生效
+bash meeting-point/install.sh logs
+```
+
 ## 7. 还没有的
 
 - CI:没有。现在靠本机 `dev.sh check`。
 - 调真模型的测试:没有。用哪个模型是 App 里的用户配置(云端 key,或自己模型的地址),仓库里不放 key。
   自动测试用 MockWebServer 冒充一个 OpenAI 兼容的服务;在模拟器上手动验证可以在宿主机起一个模型服务(或假的),用上面的 `llm_local` 动作指过去。
   这台机器没有 GPU,跑不了像样的本地模型;要评估笔记和回答的质量,需要 jet 提供一个可用的端点。
-- companion 的测试只有两个脚本:转写 daemon 的冒烟测试,和直连的测试(`tests/link_test.py`,本机回环上建真的数据通道)。
+- companion 的测试只有两个脚本:转写 daemon 的冒烟测试,和直连的测试(`tests/link_test.py`,本机回环上建真的数据通道)。碰头点另有自己的自检(`meeting-point/selftest.py`)。三个都由 `dev.sh companion-test` 和 `check` 跑。

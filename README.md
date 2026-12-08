@@ -45,7 +45,7 @@ bash scripts/fetch-models.sh        # Windows: pwsh scripts/fetch-models.ps1
 ```bash
 bash scripts/dev.sh test            # JVM 单元测试
 bash scripts/dev.sh build           # debug APK
-bash scripts/dev.sh companion-test  # companion 冒烟测试
+bash scripts/dev.sh companion-test  # companion 冒烟测试 + 直连测试 + 碰头点自检
 bash scripts/dev.sh check           # 以上所有不需要设备的检查
 bash scripts/dev.sh emu start       # Android 模拟器(另有 stop / status)
 bash scripts/dev.sh device-test     # 同一批测试在模拟器或手机上跑

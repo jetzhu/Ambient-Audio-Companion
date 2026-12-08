@@ -1,0 +1,2 @@
+# 碰头点只依赖 aiohttp。install.sh 把它装进碰头点自己的虚拟环境(和 companion 的分开)。
+aiohttp>=3.9
