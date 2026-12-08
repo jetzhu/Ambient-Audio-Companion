@@ -41,7 +41,8 @@ object RetentionRunner {
     private val running = AtomicBoolean(false)
 
     fun policy(context: Context): RetentionPolicy = RetentionPolicy(
-        audioRetentionDays = ApiKeyStore.getAudioRetention(context).days,
+        audioMinDays = ApiKeyStore.getAudioRetention(context).days,
+        audioMaxDays = ApiKeyStore.getAudioMaxKeep(context).days,
         textBudgetBytes = ApiKeyStore.getTextBudget(context).bytes,
         hasPc = ApiKeyStore.getCompanion(context) != null,
         waitForBestTranscript = ApiKeyStore.getOfflineSttModel(context) != ApiKeyStore.OfflineSttModel.NONE,

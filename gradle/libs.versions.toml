@@ -43,6 +43,8 @@ androidx-security-crypto = { group = "androidx.security", name = "security-crypt
 
 # Network(Step 4 Claude API 客户端)
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+# 测试里冒充一个 OpenAI 兼容的 LLM 服务
+okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 
 # VAD(Step 6 实时转写,JitPack)

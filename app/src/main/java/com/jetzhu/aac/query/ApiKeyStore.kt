@@ -29,7 +29,8 @@ object ApiKeyStore {
     private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
     private const val KEY_CONSENT_VERSION = "consent_version"    // 已同意的同意屏文本版本(见 CONSENT_VERSION)
     private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
-    private const val KEY_AUDIO_RETENTION = "audio_retention"           // 音频保留期(未设 = 按有无 PC 取默认)
+    private const val KEY_AUDIO_RETENTION = "audio_retention"           // 音频至少保留多久(未设 = 30 天)
+    private const val KEY_AUDIO_MAX_KEEP = "audio_max_keep"             // 音频最多保留多久(未设 = 60 天)
     private const val KEY_TEXT_BUDGET = "text_budget"                   // 手机上文字记录的空间上限
     private const val KEY_RETENTION_SINCE = "retention_active_since"    // 本机第一次启用自动清理的时间(缓冲期起点)
     private const val KEY_RETENTION_LAST_RUN = "retention_last_run"     // 上次自动清理的时间
@@ -49,6 +50,10 @@ object ApiKeyStore {
     private const val KEY_LLM_GEMINI_ENABLED = "llm_gemini_enabled"     // 云端 LLM 兜底链:Gemini 开关
     private const val KEY_LLM_OPENROUTER_ENABLED = "llm_openrouter_enabled" // 云端 LLM 兜底链:OpenRouter 开关
     private const val KEY_LLM_FALLBACK_ORDER = "llm_fallback_order"     // 兜底顺序(CSV of LlmProviderId.name)
+    private const val KEY_LOCAL_LLM_URL = "local_llm_url"               // 自建 / 本地 LLM 地址(用户填的原样)
+    private const val KEY_LOCAL_LLM_MODEL = "local_llm_model"           // 自建 / 本地 LLM 模型名
+    private const val KEY_LOCAL_LLM_KEY = "local_llm_key"               // 自建 / 本地 LLM 的 Bearer token(可空)
+    private const val KEY_LLM_LOCAL_ENABLED = "llm_local_enabled"       // LLM 兜底链:自建 / 本地 开关
     private const val KEY_DASHSCOPE_API_KEY = "dashscope_api_key"       // 阿里云 DashScope key(Qwen3-ASR)
     private const val KEY_CLOUDSTT_GEMINI_ENABLED = "cloudstt_gemini_enabled"       // 云端 STT:Gemini 开关
     private const val KEY_CLOUDSTT_DASHSCOPE_ENABLED = "cloudstt_dashscope_enabled" // 云端 STT:DashScope 开关
@@ -126,8 +131,9 @@ object ApiKeyStore {
     }
 
     /**
-     * 云端文本 LLM 提供方(翻译 / 问答兜底链)。顺序与开关由用户在设置里配,
-     * 实际链路见 [getLlmChain]。每档对应一把 key:
+     * 文本 LLM 提供方(翻译 / 问答兜底链)。顺序与开关由用户在设置里配,实际链路见 [getLlmChain]。
+     * 用哪家、用谁的 key、还是用自己的模型,都是用户在 App 里的配置(D13):
+     * - LOCAL → [getLocalLlm]:用户自己的模型服务(填地址 + 模型名,key 可空),文本不出自己的设备
      * - CLAUDE → [getApiKey](anthropic,sk-ant-…)
      * - GEMINI → [getGeminiKey](AI Studio,AIza…)
      * - OPENROUTER → [getOpenRouterKey](sk-or-…)
@@ -135,15 +141,16 @@ object ApiKeyStore {
     enum class LlmProviderId(val labelRes: Int) {
         CLAUDE(R.string.llm_claude),
         GEMINI(R.string.llm_gemini),
-        OPENROUTER(R.string.llm_openrouter);
+        OPENROUTER(R.string.llm_openrouter),
+        LOCAL(R.string.llm_local);
         companion object {
             fun fromName(n: String?): LlmProviderId? = entries.find { it.name == n }
         }
     }
 
-    /** 兜底顺序默认值:Claude → Gemini → OpenRouter */
+    /** 兜底顺序默认值:自己的模型(配了才生效)→ Claude → Gemini → OpenRouter */
     private val DEFAULT_LLM_ORDER = listOf(
-        LlmProviderId.CLAUDE, LlmProviderId.GEMINI, LlmProviderId.OPENROUTER,
+        LlmProviderId.LOCAL, LlmProviderId.CLAUDE, LlmProviderId.GEMINI, LlmProviderId.OPENROUTER,
     )
 
     /**
@@ -206,7 +213,10 @@ object ApiKeyStore {
 
     // --- 保留与清理(CAP-7 / STO-3 / STO-3a;规则见 records/RetentionManager)---
 
-    /** 音频在手机上保留多久。转写不受影响:被清的只是音频。 */
+    /**
+     * 音频在手机上**至少**保留多久(没到这个天数的一律不删,哪怕 PC 已经存好)。默认 30 天。
+     * 转写不受影响:被清的只是音频。
+     */
     enum class AudioRetention(val key: String, val days: Int?, val labelRes: Int) {
         DAYS_7("7d", 7, R.string.retention_audio_7d),
         DAYS_30("30d", 30, R.string.retention_audio_30d),
@@ -219,16 +229,39 @@ object ApiKeyStore {
         }
     }
 
-    /** 没选过时的默认:有 PC 留 7 天(PC 是完整存档),只有手机留 30 天。 */
-    fun defaultAudioRetention(context: Context): AudioRetention =
-        if (getCompanion(context) != null) AudioRetention.DAYS_7 else AudioRetention.DAYS_30
+    val DEFAULT_AUDIO_RETENTION = AudioRetention.DAYS_30
 
     fun getAudioRetention(context: Context): AudioRetention =
         AudioRetention.fromKey(getPrefs(context).getString(KEY_AUDIO_RETENTION, null))
-            ?: defaultAudioRetention(context)
+            ?: DEFAULT_AUDIO_RETENTION
 
     fun setAudioRetention(context: Context, r: AudioRetention) {
         getPrefs(context).edit().putString(KEY_AUDIO_RETENTION, r.key).apply()
+    }
+
+    /**
+     * 音频在手机上**最多**保留多久:到了就删,哪怕 PC 还没确认保存、或还在等更好的重转。默认 60 天。
+     * 比"至少保留"短的选项无效(按"至少保留"算)。NONE = 不设上限,一直等。
+     */
+    enum class AudioMaxKeep(val key: String, val days: Int?, val labelRes: Int) {
+        DAYS_30("30d", 30, R.string.retention_audio_30d),
+        DAYS_60("60d", 60, R.string.retention_audio_60d),
+        DAYS_90("90d", 90, R.string.retention_audio_90d),
+        DAYS_180("180d", 180, R.string.retention_audio_180d),
+        DAYS_365("365d", 365, R.string.retention_audio_365d),
+        NONE("none", null, R.string.retention_audio_max_none);
+
+        companion object {
+            val DEFAULT = DAYS_60
+            fun fromKey(key: String?): AudioMaxKeep = entries.find { it.key == key } ?: DEFAULT
+        }
+    }
+
+    fun getAudioMaxKeep(context: Context): AudioMaxKeep =
+        AudioMaxKeep.fromKey(getPrefs(context).getString(KEY_AUDIO_MAX_KEEP, null))
+
+    fun setAudioMaxKeep(context: Context, m: AudioMaxKeep) {
+        getPrefs(context).edit().putString(KEY_AUDIO_MAX_KEEP, m.key).apply()
     }
 
     /** 手机上文字记录(转写 + 笔记 + 页面 + 检索索引)的空间上限。默认 1 GB。 */
@@ -301,7 +334,10 @@ object ApiKeyStore {
         // 最高质量:高质量 STT 与翻译都**优先 Gemini**(云端 STT 链 + 文本 LLM 链都把 Gemini 排首)
         if (p == Profile.QUALITY) {
             setCloudSttOrder(context, listOf(CloudSttProviderId.GEMINI, CloudSttProviderId.DASHSCOPE))
-            setLlmOrder(context, listOf(LlmProviderId.GEMINI, LlmProviderId.CLAUDE, LlmProviderId.OPENROUTER))
+            setLlmOrder(
+                context,
+                listOf(LlmProviderId.GEMINI, LlmProviderId.CLAUDE, LlmProviderId.OPENROUTER, LlmProviderId.LOCAL),
+            )
         }
         // 仅文字:丢音频(只留文本);其余保留音频
         setKeepAudio(context, p != Profile.TEXT_ONLY)
@@ -537,33 +573,60 @@ object ApiKeyStore {
         getPrefs(context).edit().putString(KEY_OPENROUTER_MODEL, model.trim()).apply()
     }
 
-    /** 某档是否启用(默认全开;实际是否进链还要 [getLlmChain] 校验有无 key)。 */
-    fun isLlmEnabled(context: Context, id: LlmProviderId): Boolean {
-        val k = when (id) {
-            LlmProviderId.CLAUDE -> KEY_LLM_CLAUDE_ENABLED
-            LlmProviderId.GEMINI -> KEY_LLM_GEMINI_ENABLED
-            LlmProviderId.OPENROUTER -> KEY_LLM_OPENROUTER_ENABLED
-        }
-        return getPrefs(context).getBoolean(k, true)
+    /**
+     * 自建 / 本地 LLM 的配置;地址或模型名没填返回 null。
+     * 地址是否合规(公网必须 https)由 [LocalLlmEndpoint.parse] 判断,这里只管存取。
+     */
+    fun getLocalLlm(context: Context): LocalLlmConfig? {
+        val p = getPrefs(context)
+        val url = p.getString(KEY_LOCAL_LLM_URL, null)?.takeIf { it.isNotBlank() } ?: return null
+        val model = p.getString(KEY_LOCAL_LLM_MODEL, null)?.takeIf { it.isNotBlank() } ?: return null
+        return LocalLlmConfig(url, model, p.getString(KEY_LOCAL_LLM_KEY, null)?.takeIf { it.isNotBlank() })
     }
+
+    /** 设置页回填用:没配全也照原样给出已填的部分。 */
+    fun getLocalLlmDraft(context: Context): LocalLlmConfig {
+        val p = getPrefs(context)
+        return LocalLlmConfig(
+            url = p.getString(KEY_LOCAL_LLM_URL, null).orEmpty(),
+            model = p.getString(KEY_LOCAL_LLM_MODEL, null).orEmpty(),
+            apiKey = p.getString(KEY_LOCAL_LLM_KEY, null)?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    fun setLocalLlm(context: Context, url: String, model: String, apiKey: String?) {
+        getPrefs(context).edit()
+            .putString(KEY_LOCAL_LLM_URL, url.trim())
+            .putString(KEY_LOCAL_LLM_MODEL, model.trim())
+            .putString(KEY_LOCAL_LLM_KEY, apiKey?.trim().orEmpty())
+            .apply()
+    }
+
+    private fun llmEnabledKey(id: LlmProviderId): String = when (id) {
+        LlmProviderId.CLAUDE -> KEY_LLM_CLAUDE_ENABLED
+        LlmProviderId.GEMINI -> KEY_LLM_GEMINI_ENABLED
+        LlmProviderId.OPENROUTER -> KEY_LLM_OPENROUTER_ENABLED
+        LlmProviderId.LOCAL -> KEY_LLM_LOCAL_ENABLED
+    }
+
+    /** 某档是否启用(默认全开;实际是否进链还要 [getLlmChain] 校验有无 key)。 */
+    fun isLlmEnabled(context: Context, id: LlmProviderId): Boolean =
+        getPrefs(context).getBoolean(llmEnabledKey(id), true)
 
     fun setLlmEnabled(context: Context, id: LlmProviderId, enabled: Boolean) {
-        val k = when (id) {
-            LlmProviderId.CLAUDE -> KEY_LLM_CLAUDE_ENABLED
-            LlmProviderId.GEMINI -> KEY_LLM_GEMINI_ENABLED
-            LlmProviderId.OPENROUTER -> KEY_LLM_OPENROUTER_ENABLED
-        }
-        getPrefs(context).edit().putBoolean(k, enabled).apply()
+        getPrefs(context).edit().putBoolean(llmEnabledKey(id), enabled).apply()
     }
 
-    /** 兜底顺序(含全部三档,即便禁用也保留位置便于 UI 调序)。 */
+    /** 兜底顺序(含全部档,即便禁用也保留位置便于 UI 调序)。 */
     fun getLlmOrder(context: Context): List<LlmProviderId> {
         val csv = getPrefs(context).getString(KEY_LLM_FALLBACK_ORDER, null)
             ?: return DEFAULT_LLM_ORDER
         val parsed = csv.split(",").mapNotNull { LlmProviderId.fromName(it.trim()) }
-        // 补齐 CSV 里缺的档(新版本新增档时),保持全集
+        // 补齐 CSV 里缺的档(新版本新增档时),保持全集。
+        // 自己的模型排最前(和默认顺序一致):配了它的人要的就是先用它;没配时它不进链,排哪都无害。
         val missing = LlmProviderId.entries.filter { it !in parsed }
-        return (parsed + missing).distinct()
+        val (localFirst, rest) = missing.partition { it == LlmProviderId.LOCAL }
+        return (localFirst + parsed + rest).distinct()
     }
 
     fun setLlmOrder(context: Context, order: List<LlmProviderId>) {
@@ -581,6 +644,7 @@ object ApiKeyStore {
                 LlmProviderId.CLAUDE -> hasApiKey(context)
                 LlmProviderId.GEMINI -> getGeminiKey(context) != null
                 LlmProviderId.OPENROUTER -> getOpenRouterKey(context) != null
+                LlmProviderId.LOCAL -> getLocalLlm(context)?.let { LocalLlmProvider.from(it) } != null
             }
         }
 

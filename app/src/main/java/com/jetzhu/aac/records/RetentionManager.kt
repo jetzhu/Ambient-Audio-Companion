@@ -9,8 +9,13 @@ import kotlinx.coroutines.withContext
 
 /** 保留策略:由设置算出的纯数据(见 RetentionRunner.policy),便于测试。 */
 data class RetentionPolicy(
-    /** 音频保留天数;null = 永不自动删除 */
-    val audioRetentionDays: Int?,
+    /** 音频**至少**保留多少天:没到这个天数的一律不删,哪怕 PC 已经存好。null = 永不自动删除 */
+    val audioMinDays: Int?,
+    /**
+     * 音频**最多**保留多少天:到了就删,哪怕 PC 还没确认保存、或还在等更好的重转。
+     * null = 不设上限(一直等)。比 [audioMinDays] 小时按 [audioMinDays] 算。
+     */
+    val audioMaxDays: Int?,
     /** 手机上文字记录(转写 + 笔记 + 页面 + 检索索引)的空间上限,字节 */
     val textBudgetBytes: Long,
     /** 是否配对了 PC。有:只删 PC 已确认保存的;没有:手机是唯一副本,文字永不自动删 */
@@ -34,6 +39,8 @@ data class AudioPruneResult(
     /** 还在缓冲期内,这次什么都没做 */
     val inGrace: Boolean = false,
     val dryRun: Boolean = false,
+    /** [deleted] 里,配了 PC 但 PC 还没确认保存、因为到了最长保留期而删掉的段数(这些音频从此哪里都没有了) */
+    val deletedWithoutPcCopy: Int = 0,
 )
 
 data class TextPruneResult(
@@ -79,11 +86,11 @@ data class TextPruneResult(
 /**
  * 手机上的保留与清理(CAP-7、STO-2、STO-3、STO-3a、REC-3、REC-4)。只在这里删东西。
  *
- * **音频**:过了保留期的录音,删掉加密音频文件,转写留着(REC-3:转写是永久的,被清的是音频)。
- * 但以下情况先不删:
- * - 配对了 PC,而 PC 还没确认保存这段音频(STO-2);
- * - 录音里还有**没有任何文字**的占位段 —— 音频是那段内容的唯一副本;
- * - 配置了高质量重转,而这段录音还在等重转(REC-4)。
+ * **音频**有两个期限(都是设置,见 [RetentionPolicy]),删的只是加密音频文件,转写留着(REC-3):
+ * - 没到**最短保留期**:一律不删。
+ * - 过了最短保留期:PC 已确认保存(没配 PC 则不需要)、且转写已经是配置下最好的,才删(STO-2、REC-4)。
+ * - 过了**最长保留期**:不再等 PC,也不再等更好的重转,直接删。
+ * - 唯一的例外:录音里还有**没有任何文字**的占位段 —— 音频是那段内容的唯一副本,多久都不删。
  *
  * **文字**:平时不删。超过空间预算时,从**最旧**的采集开始连续往后清,清到预算的 90% 以下;
  * 只清 PC 已确认保存的(没有 PC = 不清,只提醒)。清掉的仍可从 PC 取。
@@ -110,12 +117,15 @@ class RetentionManager(
      * @param dryRun 只统计、不删(给设置页预览用)
      */
     suspend fun pruneAudio(policy: RetentionPolicy, manual: Boolean = false, dryRun: Boolean = false): AudioPruneResult {
-        val days = policy.audioRetentionDays ?: return AudioPruneResult(dryRun = dryRun)
+        val days = policy.audioMinDays ?: return AudioPruneResult(dryRun = dryRun)
         val t = now()
         if (!manual && !dryRun && t < policy.audioGraceUntilMs) return AudioPruneResult(inGrace = true)
         val cutoff = t - days * DAY_MS
+        // 结束时间早于它的,已经到了最长保留期;没设上限时谁都到不了
+        val maxCutoff = policy.audioMaxDays?.let { t - maxOf(it, days) * DAY_MS } ?: Long.MIN_VALUE
 
         var deleted = 0
+        var deletedWithoutPcCopy = 0
         var freed = 0L
         var waitingPc = 0
         var waitingTranscript = 0
@@ -127,13 +137,17 @@ class RetentionManager(
             val batch = dao.audioCandidates(cutoff, afterStart, afterId, batchSize)
             if (batch.isEmpty()) break
             for (c in batch) {
+                val pastMax = c.endTime < maxCutoff
+                val noPcCopy = policy.hasPc && c.audioConfirmedAt == null
                 when {
-                    policy.hasPc && c.audioConfirmedAt == null -> waitingPc++
+                    // 没有任何文字的内容:删了音频就什么都没了,最长保留期也不管用
                     c.untranscribed > 0 -> waitingTranscript++
-                    policy.waitForBestTranscript && c.improvable > 0 -> waitingTranscript++
+                    policy.waitForBestTranscript && c.improvable > 0 && !pastMax -> waitingTranscript++
+                    noPcCopy && !pastMax -> waitingPc++
                     dryRun -> {
                         deleted++
                         freed += c.fileSizeBytes
+                        if (noPcCopy) deletedWithoutPcCopy++
                     }
                     // 先删文件再清路径:中途崩溃只会留下"路径指向已不存在的文件",下次会补清;
                     // 反过来会留下没人引用的文件,永远占着空间
@@ -141,6 +155,7 @@ class RetentionManager(
                         dao.clearAudio(c.id)
                         deleted++
                         freed += c.fileSizeBytes
+                        if (noPcCopy) deletedWithoutPcCopy++
                     }
                     else -> failed++
                 }
@@ -148,7 +163,10 @@ class RetentionManager(
             afterStart = batch.last().startTime
             afterId = batch.last().id
         }
-        return AudioPruneResult(deleted, freed, waitingPc, waitingTranscript, failed, inGrace = false, dryRun = dryRun)
+        return AudioPruneResult(
+            deleted, freed, waitingPc, waitingTranscript, failed,
+            inGrace = false, dryRun = dryRun, deletedWithoutPcCopy = deletedWithoutPcCopy,
+        )
     }
 
     // ------------------------------------------------------------------ 文字

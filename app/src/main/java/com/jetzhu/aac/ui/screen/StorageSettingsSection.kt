@@ -45,7 +45,7 @@ fun StorageSettingsSection() {
     val scope = rememberCoroutineScope()
 
     var audioRetention by remember { mutableStateOf<ApiKeyStore.AudioRetention?>(null) }
-    var defaultRetention by remember { mutableStateOf<ApiKeyStore.AudioRetention?>(null) }
+    var audioMaxKeep by remember { mutableStateOf<ApiKeyStore.AudioMaxKeep?>(null) }
     var textBudget by remember { mutableStateOf(ApiKeyStore.TextBudget.GB_1) }
     var status by remember { mutableStateOf<RetentionStatus?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -55,7 +55,7 @@ fun StorageSettingsSection() {
 
     LaunchedEffect(refresh) {
         audioRetention = ApiKeyStore.getAudioRetention(context)
-        defaultRetention = ApiKeyStore.defaultAudioRetention(context)
+        audioMaxKeep = ApiKeyStore.getAudioMaxKeep(context)
         textBudget = ApiKeyStore.getTextBudget(context)
         status = try {
             RetentionRunner.status(context)
@@ -78,7 +78,7 @@ fun StorageSettingsSection() {
         )
     }
 
-    // --- 音频保留期 ---
+    // --- 音频:至少保留多久 ---
     Spacer(Modifier.height(8.dp))
     Text(stringResource(R.string.retention_audio_title), style = MaterialTheme.typography.bodyMedium)
     Text(
@@ -97,12 +97,62 @@ fun StorageSettingsSection() {
                 selected = audioRetention == opt,
                 onClick = {
                     ApiKeyStore.setAudioRetention(context, opt)
+                    // "最多"不能比"至少"短:短了就顺手抬到第一个够长的选项
+                    val min = opt.days
+                    val max = ApiKeyStore.getAudioMaxKeep(context).days
+                    if (min != null && max != null && max < min) {
+                        ApiKeyStore.AudioMaxKeep.entries.firstOrNull { it.days == null || it.days >= min }
+                            ?.let { ApiKeyStore.setAudioMaxKeep(context, it) }
+                    }
                     message = null
                     refresh++
                 },
             )
-            val suffix = if (opt == defaultRetention) " " + stringResource(R.string.retention_default_suffix) else ""
+            val suffix =
+                if (opt == ApiKeyStore.DEFAULT_AUDIO_RETENTION) " " + stringResource(R.string.retention_default_suffix) else ""
             Text(stringResource(opt.labelRes) + suffix, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+
+    // --- 音频:最多保留多久("至少"选了永久时没有意义,不显示)---
+    val minDays = audioRetention?.days
+    if (minDays != null) {
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(R.string.retention_audio_max_title), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            stringResource(
+                if (status?.policy?.hasPc == true) {
+                    R.string.retention_audio_max_desc_pc
+                } else {
+                    R.string.retention_audio_max_desc_phone
+                }
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (opt in ApiKeyStore.AudioMaxKeep.entries) {
+            val allowed = opt.days == null || opt.days >= minDays
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = audioMaxKeep == opt,
+                    enabled = allowed,
+                    onClick = {
+                        ApiKeyStore.setAudioMaxKeep(context, opt)
+                        message = null
+                        refresh++
+                    },
+                )
+                val suffix =
+                    if (opt == ApiKeyStore.AudioMaxKeep.DEFAULT) " " + stringResource(R.string.retention_default_suffix) else ""
+                Text(
+                    stringResource(opt.labelRes) + suffix,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (allowed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
     status?.let { s ->
@@ -116,6 +166,13 @@ fun StorageSettingsSection() {
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (p.deletedWithoutPcCopy > 0) {
+                Text(
+                    stringResource(R.string.retention_preview_unconfirmed, p.deletedWithoutPcCopy),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (p.waitingForPc > 0) {
                 Text(
                     stringResource(R.string.retention_waiting_pc, p.waitingForPc),
@@ -206,7 +263,15 @@ fun StorageSettingsSection() {
             onDismissRequest = { confirming = false },
             title = { Text(stringResource(R.string.retention_confirm_title)) },
             text = {
-                Text(stringResource(R.string.retention_confirm_body, preview.deleted, size(preview.freedBytes)))
+                Column {
+                    Text(stringResource(R.string.retention_confirm_body, preview.deleted, size(preview.freedBytes)))
+                    if (preview.deletedWithoutPcCopy > 0) {
+                        Text(
+                            stringResource(R.string.retention_confirm_body_unconfirmed, preview.deletedWithoutPcCopy),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {

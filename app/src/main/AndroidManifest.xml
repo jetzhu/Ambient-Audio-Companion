@@ -27,8 +27,15 @@
     <!-- 启动时自启（可选,玩具版先不用）-->
     <!-- <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /> -->
 
+    <!--
+        usesCleartextTraffic:用户可以把问答 / 翻译指向自己电脑上的模型(设置 → 自己的模型),
+        这类服务(Ollama、LM Studio 等)默认是 HTTP。Android 的网络安全配置不能按网段放行,所以这里整体放开,
+        由代码把关:明文只发往私有地址(本机 / 局域网 / Tailscale),见 query/LocalLlmEndpoint。
+        App 里其它所有地址都是写死的 https。
+    -->
     <application
         android:name=".AacApplication"
+        android:usesCleartextTraffic="true"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"

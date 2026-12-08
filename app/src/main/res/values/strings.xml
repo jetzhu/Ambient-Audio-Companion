@@ -67,17 +67,29 @@
     <string name="set_rpm">速率限制(RPM)</string>
     <string name="set_rpm_desc">每供应商每分钟请求上限。留空 = 自动(默认值 + 按 429 退避学习)。额度极低的(如 Claude 5)填上可避免启动期被拒。已自动留 15% 余量。</string>
     <string name="set_rpm_hint">留空=自动 ≈%1$d/min</string>
-    <string name="set_cloud_llm">云端 LLM(翻译 / 问答)</string>
-    <string name="set_cloud_llm_desc">用于「翻译后端=Claude」和「问答」。可同时配多家,按下方顺序逐档兜底:某档配额耗尽/出错自动切下一档。各 key 仅加密存本机。</string>
+    <string name="set_cloud_llm">LLM(翻译 / 问答)</string>
+    <string name="set_cloud_llm_desc">用于「翻译后端=Claude」和「问答」。可以填云端服务商的 key,也可以指向你自己的模型;可同时配多个,按下方顺序逐档兜底:某档配额耗尽/出错/连不上自动切下一档。各 key 仅加密存本机。</string>
     <string name="set_gemini_key">Gemini API Key(Google AI Studio)</string>
     <string name="set_openrouter_key">OpenRouter API Key</string>
     <string name="set_openrouter_model">OpenRouter 模型</string>
+    <string name="set_local_llm">自己的模型(本地 / 自建)</string>
+    <string name="set_local_llm_desc">任何兼容 OpenAI 接口的服务都行:Ollama、LM Studio、llama.cpp、vLLM 等。填它在局域网或 Tailscale 里的地址,文本只发到这个地址。连不上时会落到下面顺序里的下一档 —— 不想让文本去云端,就把云端那几档关掉。</string>
+    <string name="set_local_llm_url">地址</string>
+    <string name="set_local_llm_model">模型名</string>
+    <string name="set_local_llm_key">API key(可不填)</string>
+    <string name="set_local_llm_will_call">将调用 %1$s</string>
+    <string name="set_local_llm_will_call_http">将调用 %1$s(明文 HTTP:走 Tailscale 时由 Tailscale 加密;在普通局域网里是不加密的)</string>
+    <string name="set_local_llm_bad_url">地址格式不对。例:http://192.168.1.20:11434</string>
+    <string name="set_local_llm_public_http">这是公网地址,必须用 https://。http:// 只允许本机、局域网和 Tailscale 地址。</string>
+    <string name="set_local_llm_need">请先填好地址和模型名</string>
+    <string name="set_local_llm_not_set">(未配置)</string>
     <string name="set_openrouter_model_hint">填模型 slug,如 google/gemini-2.5-flash、qwen/qwen-2.5-72b-instruct、anthropic/claude-sonnet-4.6、openai/gpt-4o(末尾加 :free 用免费变体)。仅作翻译/问答,不影响 STT。</string>
     <string name="set_fallback_order">兜底顺序(从上到下依次尝试)</string>
     <string name="set_use_provider">使用此档</string>
     <string name="llm_claude">Claude</string>
     <string name="llm_gemini">Gemini</string>
     <string name="llm_openrouter">OpenRouter</string>
+    <string name="llm_local">自己的模型</string>
     <string name="set_move_up">上移</string>
     <string name="set_move_down">下移</string>
     <string name="set_no_key_dim">(未填 key)</string>
@@ -279,14 +291,14 @@
     <string name="consent_intro">AAC 是 jet 做的原型,只邀请家人和很亲近的朋友试用。它持续录音、转成文字,并让你向 AI 提问。请读完下面所有内容,理解它会做什么、数据会去哪儿,再决定是否使用。</string>
     <string name="consent_do_title">App 会做什么</string>
     <string name="consent_do_1">1. 后台连续录音(前台通知常驻);通话时自动暂停(需电话权限)</string>
-    <string name="consent_do_2">2. 每段录音用 AES-256-GCM 加密保存在本机,密钥在 Android Keystore;超过保留期的音频会自动删除(默认 30 天,设置里可改;配了电脑的要等电脑存好才删),文字转写保留</string>
+    <string name="consent_do_2">2. 每段录音用 AES-256-GCM 加密保存在本机,密钥在 Android Keystore。音频会自动删除:至少保留 30 天,最多 60 天(配了电脑的等电脑存好再删,到 60 天不再等),设置里可改;文字转写保留</string>
     <string name="consent_do_3">3. 把语音转成文字,默认在手机上离线完成</string>
     <string name="consent_do_4">4. 你提问时,用你配置的 AI 基于转写内容回答</string>
     <string name="consent_data_title">数据去向</string>
     <string name="consent_data_1">✓ 默认设置下,录音和转写只在这台手机上处理和保存。我们没有自己的服务器,不收集你的任何数据。</string>
-    <string name="consent_data_2">⚠ 提问 — 所选时段的转写文本会发给你配置的云端 AI(Anthropic Claude / Google Gemini / OpenRouter)</string>
+    <string name="consent_data_2">⚠ 提问 — 所选时段的转写文本会发给你配置的 AI:云端服务商(Anthropic Claude / Google Gemini / OpenRouter),或你自己填了地址的模型</string>
     <string name="consent_data_3">⚠ 云端转写(「最高质量」预设,或把高质量重转设为云端)— 录音音频会发给 Google Gemini 或阿里云 DashScope</string>
-    <string name="consent_data_4">⚠ 云端翻译(「极速」「最高质量」预设,或把翻译后端设为云端)— 转写文本会发给上述云端 AI</string>
+    <string name="consent_data_4">⚠ 云端翻译(「极速」「最高质量」预设,或把翻译后端设为云端)— 转写文本会发给上面你配置的 AI</string>
     <string name="consent_data_5">⚠ 近端电脑 — 配对后,录音音频会经加密连接发到你配对的那台电脑</string>
     <string name="consent_data_6">• 转写文本存在 App 私有数据库,没有单独加密(依赖系统沙箱和整机加密)</string>
     <string name="consent_data_7">✗ 不进 Google 备份;卸载 App = 加密密钥销毁 = 本机数据永久无法恢复</string>
@@ -311,14 +323,20 @@
     <string name="retention_title">存储与清理</string>
     <string name="retention_status_audio">音频:%1$d 段录音,%2$s</string>
     <string name="retention_status_text">文字记录:%1$s / 上限 %2$s</string>
-    <string name="retention_audio_title">音频保留多久</string>
-    <string name="retention_audio_desc_phone">超过保留期的录音会自动删除音频;文字转写一直保留。还没转写完的录音不会删。</string>
-    <string name="retention_audio_desc_pc">已配对电脑:只有电脑确认已保存的音频,才会在超过保留期后从手机删除。当前版本的电脑端还不保存音频,所以暂时不会删除任何音频。</string>
+    <string name="retention_audio_title">音频至少保留多久</string>
+    <string name="retention_audio_desc_phone">没到这个天数的录音不会动。超过后自动删除音频,文字转写一直保留。还没转写出文字的录音不会删。</string>
+    <string name="retention_audio_desc_pc">没到这个天数的录音不会动,即使电脑已经存好。超过后,电脑确认存好的才从手机删除。当前版本的电脑端还不保存音频,所以实际要到下面的“最多保留”期限才会删。</string>
     <string name="retention_audio_7d">7 天</string>
     <string name="retention_audio_30d">30 天</string>
+    <string name="retention_audio_60d">60 天</string>
     <string name="retention_audio_90d">90 天</string>
+    <string name="retention_audio_180d">180 天</string>
     <string name="retention_audio_365d">1 年</string>
     <string name="retention_audio_forever">永久保留(不自动删除)</string>
+    <string name="retention_audio_max_title">音频最多保留多久</string>
+    <string name="retention_audio_max_desc_pc">到了这个天数,即使电脑还没存好,音频也会从手机删除,删除后无法恢复。只有还没转写出任何文字的录音例外。</string>
+    <string name="retention_audio_max_desc_phone">到了这个天数,即使还在等更好的重转,音频也会删除。只有还没转写出任何文字的录音例外。</string>
+    <string name="retention_audio_max_none">不设上限(一直等)</string>
     <string name="retention_default_suffix">(默认)</string>
     <string name="retention_text_title">文字记录空间上限</string>
     <string name="retention_text_desc">转写、笔记和检索索引加起来很小,正常使用几年也到不了 1 GB。超过上限时:配对了电脑 → 清掉电脑已保存的最旧记录(仍可从电脑查到);没有电脑 → 不删,只提醒。</string>
@@ -328,8 +346,9 @@
     <string name="retention_text_2g">2 GB</string>
     <string name="retention_text_5g">5 GB</string>
     <string name="retention_preview">现在清理会删除 %1$d 段录音的音频,释放 %2$s</string>
+    <string name="retention_preview_unconfirmed">其中 %1$d 段电脑还没存好(已到最长保留期),删除后无法恢复</string>
     <string name="retention_preview_none">现在没有可清理的音频</string>
-    <string name="retention_waiting_pc">%1$d 段已过保留期,在等电脑确认保存</string>
+    <string name="retention_waiting_pc">%1$d 段已过最短保留期,在等电脑确认保存(最多等到最长保留期)</string>
     <string name="retention_waiting_transcript">%1$d 段已过保留期,但还有内容没转写完,音频先保留</string>
     <string name="retention_grace">自动清理将从 %1$s 开始;在那之前可以改上面的设置,或手动清理</string>
     <string name="retention_text_over_phone_only">文字记录已超过上限。没有配对电脑时不会自动删除,可以把上限调高。</string>
@@ -339,6 +358,7 @@
     <string name="retention_running">清理中…</string>
     <string name="retention_confirm_title">删除过期音频?</string>
     <string name="retention_confirm_body">将删除 %1$d 段录音的音频(%2$s),删除后无法恢复。文字转写会保留。</string>
+    <string name="retention_confirm_body_unconfirmed">其中 %1$d 段电脑还没有保存,删掉后这些录音哪里都没有了。</string>
     <string name="retention_confirm_ok">删除</string>
     <string name="retention_done">已删除 %1$d 段录音的音频,释放 %2$s</string>
     <string name="retention_done_failed">已删除 %1$d 段录音的音频,释放 %2$s;另有 %3$d 段删除失败</string>

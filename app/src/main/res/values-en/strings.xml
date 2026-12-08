@@ -67,17 +67,29 @@
     <string name="set_rpm">Rate limit (RPM)</string>
     <string name="set_rpm_desc">Requests-per-minute cap per provider. Blank = auto (default + learns from 429 backoff). For very low quotas (e.g. Claude 5) set it to avoid startup rejections. 15% headroom is applied automatically.</string>
     <string name="set_rpm_hint">blank=auto ≈%1$d/min</string>
-    <string name="set_cloud_llm">Cloud LLM (translation / Q&amp;A)</string>
-    <string name="set_cloud_llm_desc">Used by translation backend = Claude, and by Q&amp;A. Configure several; they are tried top-to-bottom — if one is rate-limited or errors, the next is used. Keys are stored encrypted on-device only.</string>
+    <string name="set_cloud_llm">LLM (translation / Q&amp;A)</string>
+    <string name="set_cloud_llm_desc">Used by translation backend = Claude, and by Q&amp;A. Enter keys for cloud providers, or point to your own model. Configure several; they are tried top-to-bottom — if one is rate-limited, errors or cannot be reached, the next is used. Keys are stored encrypted on this device only.</string>
     <string name="set_gemini_key">Gemini API Key (Google AI Studio)</string>
     <string name="set_openrouter_key">OpenRouter API Key</string>
     <string name="set_openrouter_model">OpenRouter model</string>
+    <string name="set_local_llm">Your own model (local / self-hosted)</string>
+    <string name="set_local_llm_desc">Any OpenAI-compatible server works: Ollama, LM Studio, llama.cpp, vLLM and others. Enter its address on your LAN or Tailscale network; text is sent only to that address. If it cannot be reached, the next entry in the order below is used — turn the cloud entries off if text must never go to the cloud.</string>
+    <string name="set_local_llm_url">Address</string>
+    <string name="set_local_llm_model">Model name</string>
+    <string name="set_local_llm_key">API key (optional)</string>
+    <string name="set_local_llm_will_call">Will call %1$s</string>
+    <string name="set_local_llm_will_call_http">Will call %1$s (plain HTTP: encrypted by Tailscale when it goes over Tailscale; not encrypted on an ordinary LAN)</string>
+    <string name="set_local_llm_bad_url">Not a valid address. Example: http://192.168.1.20:11434</string>
+    <string name="set_local_llm_public_http">This is a public address and must use https://. http:// is allowed only for this device, LAN and Tailscale addresses.</string>
+    <string name="set_local_llm_need">Enter the address and the model name first</string>
+    <string name="set_local_llm_not_set">(not set)</string>
     <string name="set_openrouter_model_hint">Model slug, e.g. google/gemini-2.5-flash, qwen/qwen-2.5-72b-instruct, anthropic/claude-sonnet-4.6, openai/gpt-4o (append :free for free variants). Used for translation/Q&amp;A only; does not affect STT.</string>
     <string name="set_fallback_order">Fallback order (tried top to bottom)</string>
     <string name="set_use_provider">Use this provider</string>
     <string name="llm_claude">Claude</string>
     <string name="llm_gemini">Gemini</string>
     <string name="llm_openrouter">OpenRouter</string>
+    <string name="llm_local">Your own model</string>
     <string name="set_move_up">Move up</string>
     <string name="set_move_down">Move down</string>
     <string name="set_no_key_dim">(no key)</string>
@@ -279,14 +291,14 @@
     <string name="consent_intro">AAC is a prototype by jet, shared by invitation with family and close friends only. It records continuously, turns speech into text, and lets you ask an AI about it. Please read everything below — what it does and where your data goes — before deciding to use it.</string>
     <string name="consent_do_title">What the app does</string>
     <string name="consent_do_1">1. Records continuously in the background (persistent notification); pauses automatically during phone calls (needs the phone permission)</string>
-    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore. Audio past the retention period is deleted automatically (30 days by default, adjustable in Settings; with a paired PC, only after the PC has stored it); transcripts are kept</string>
+    <string name="consent_do_2">2. Each clip is stored on this phone encrypted with AES-256-GCM; the key lives in the Android Keystore. Audio is deleted automatically: kept at least 30 days and at most 60 (with a paired PC it waits for the PC to store it, but not past 60 days), adjustable in Settings; transcripts are kept</string>
     <string name="consent_do_3">3. Transcribes speech to text, on the phone and offline by default</string>
     <string name="consent_do_4">4. When you ask a question, the AI you configured answers from your transcripts</string>
     <string name="consent_data_title">Where data goes</string>
     <string name="consent_data_1">✓ With default settings, audio and transcripts are processed and stored only on this phone. We run no server and collect none of your data.</string>
-    <string name="consent_data_2">⚠ Asking a question — transcripts for the chosen window are sent to the cloud AI you configured (Anthropic Claude / Google Gemini / OpenRouter)</string>
+    <string name="consent_data_2">⚠ Asking — the transcript text of the chosen period is sent to the AI you configured: a cloud provider (Anthropic Claude / Google Gemini / OpenRouter), or your own model at the address you entered</string>
     <string name="consent_data_3">⚠ Cloud transcription (the “Best quality” profile, or re-pass set to cloud) — audio is sent to Google Gemini or Alibaba Cloud DashScope</string>
-    <string name="consent_data_4">⚠ Cloud translation (the “Fastest” and “Best quality” profiles, or translation backend set to cloud) — transcript text is sent to the cloud AI above</string>
+    <string name="consent_data_4">⚠ Cloud translation (the “Fastest” and “Best quality” profiles, or translation backend set to cloud) — transcript text is sent to the AI you configured, as above</string>
     <string name="consent_data_5">⚠ Your own PC — once paired, audio is sent over an encrypted connection to the computer you paired</string>
     <string name="consent_data_6">• Transcripts sit in the app\'s private database and are not separately encrypted (they rely on the Android sandbox and device encryption)</string>
     <string name="consent_data_7">✗ Not included in Google Backup; uninstalling = key destroyed = data on this phone permanently unrecoverable</string>
@@ -311,14 +323,20 @@
     <string name="retention_title">Storage and clean-up</string>
     <string name="retention_status_audio">Audio: %1$d recordings, %2$s</string>
     <string name="retention_status_text">Text records: %1$s of %2$s</string>
-    <string name="retention_audio_title">Keep audio for</string>
-    <string name="retention_audio_desc_phone">Audio older than this is deleted automatically; the transcript is always kept. Recordings that are not fully transcribed yet are not deleted.</string>
-    <string name="retention_audio_desc_pc">Paired with a computer: audio is deleted from the phone only after the computer confirms it has saved it. The computer side does not save audio in this version, so no audio is deleted for now.</string>
+    <string name="retention_audio_title">Keep audio at least</string>
+    <string name="retention_audio_desc_phone">Recordings younger than this are never touched. After that the audio is deleted automatically; the transcript is always kept. Recordings with speech that has no transcript yet are not deleted.</string>
+    <string name="retention_audio_desc_pc">Recordings younger than this are never touched, even if the computer already has them. After that, audio is deleted from the phone once the computer confirms it has saved it. The computer side does not save audio in this version, so in practice audio goes at the “keep at most” limit below.</string>
     <string name="retention_audio_7d">7 days</string>
     <string name="retention_audio_30d">30 days</string>
+    <string name="retention_audio_60d">60 days</string>
     <string name="retention_audio_90d">90 days</string>
+    <string name="retention_audio_180d">180 days</string>
     <string name="retention_audio_365d">1 year</string>
     <string name="retention_audio_forever">Forever (never delete automatically)</string>
+    <string name="retention_audio_max_title">Keep audio at most</string>
+    <string name="retention_audio_max_desc_pc">At this age audio is deleted from the phone even if the computer has not saved it yet. This cannot be undone. The only exception is a recording with speech that has no transcript at all.</string>
+    <string name="retention_audio_max_desc_phone">At this age audio is deleted even if a better transcription is still pending. The only exception is a recording with speech that has no transcript at all.</string>
+    <string name="retention_audio_max_none">No limit (keep waiting)</string>
     <string name="retention_default_suffix">(default)</string>
     <string name="retention_text_title">Text storage limit</string>
     <string name="retention_text_desc">Transcripts, notes and the search index are small; years of normal use stay under 1 GB. Over the limit: with a paired computer, the oldest records the computer has saved are removed from the phone (still available from the computer); without one, nothing is deleted and you get a warning.</string>
@@ -328,8 +346,9 @@
     <string name="retention_text_2g">2 GB</string>
     <string name="retention_text_5g">5 GB</string>
     <string name="retention_preview">Cleaning up now would delete the audio of %1$d recordings and free %2$s</string>
+    <string name="retention_preview_unconfirmed">%1$d of them are not saved on the computer yet (maximum reached); deleting cannot be undone</string>
     <string name="retention_preview_none">No audio to clean up right now</string>
-    <string name="retention_waiting_pc">%1$d recordings are past the limit and waiting for the computer to confirm</string>
+    <string name="retention_waiting_pc">%1$d recordings are past the minimum and waiting for the computer to confirm (until the maximum at the latest)</string>
     <string name="retention_waiting_transcript">%1$d recordings are past the limit but not fully transcribed, so their audio is kept</string>
     <string name="retention_grace">Automatic clean-up starts on %1$s; until then you can change the settings above or clean up manually</string>
     <string name="retention_text_over_phone_only">Text records are over the limit. Without a paired computer nothing is deleted automatically; you can raise the limit.</string>
@@ -339,6 +358,7 @@
     <string name="retention_running">Cleaning up…</string>
     <string name="retention_confirm_title">Delete expired audio?</string>
     <string name="retention_confirm_body">This deletes the audio of %1$d recordings (%2$s) and cannot be undone. The transcripts are kept.</string>
+    <string name="retention_confirm_body_unconfirmed">%1$d of them are not saved on the computer. Once deleted, these recordings exist nowhere.</string>
     <string name="retention_confirm_ok">Delete</string>
     <string name="retention_done">Deleted the audio of %1$d recordings, freed %2$s</string>
     <string name="retention_done_failed">Deleted the audio of %1$d recordings, freed %2$s; %3$d could not be deleted</string>

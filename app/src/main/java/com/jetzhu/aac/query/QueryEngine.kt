@@ -67,7 +67,7 @@ object QueryEngine {
                 append("] ")
                 // 优先用 Qwen 离线重转的文本(错字率远低于 Whisper base-q5_1);
                 // 未重转的段回退到 Whisper 原文。
-                appendLine(s.qwenText ?: s.text)
+                appendLine(s.qwenText?.takeIf { it.isNotBlank() } ?: s.text)
             }
             appendLine("---")
         }

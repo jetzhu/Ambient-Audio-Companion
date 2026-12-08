@@ -223,6 +223,42 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "llm_local" -> {
+                // 自己的模型连通性自测(模拟器上宿主机是 10.0.2.2):
+                //   adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity \
+                //     --es aac_action llm_local [--es url http://10.0.2.2:8089 --es model test [--es key K]]
+                // 带 url + model 时先保存配置;不带则用已保存的。
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val url = intent.getStringExtra("url")
+                        val model = intent.getStringExtra("model")
+                        if (url != null && model != null) {
+                            ApiKeyStore.setLocalLlm(applicationContext, url, model, intent.getStringExtra("key"))
+                        }
+                        val cfg = ApiKeyStore.getLocalLlm(applicationContext)
+                        if (cfg == null) {
+                            Logger.w(TAG, "llm_local: 没有配置(需要 url 和 model)")
+                            return@launch
+                        }
+                        val parsed = com.jetzhu.aac.query.LocalLlmEndpoint.parse(cfg.url)
+                        Logger.i(TAG, "llm_local 地址: $parsed model=${cfg.model} key=${if (cfg.apiKey != null) "有" else "无"}")
+                        val provider = com.jetzhu.aac.query.LocalLlmProvider.from(cfg)
+                        if (provider == null) {
+                            Logger.w(TAG, "llm_local: 地址不可用")
+                            return@launch
+                        }
+                        val direct = provider.ask("你是连通性测试。", "请用一个字回复:好")
+                        Logger.i(TAG, "llm_local 直连: $direct")
+                        Logger.i(TAG, "llm_local 链: ${ApiKeyStore.getLlmChain(applicationContext)}")
+                        val routed = com.jetzhu.aac.query.LlmRouter.ask(applicationContext, "你是连通性测试。", "请用一个字回复:好")
+                        Logger.i(TAG, "llm_local 经路由: $routed")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "llm_local 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
             "retention_status" -> {
                 // 保留与清理的现状和预演(只统计,不删任何东西)
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)

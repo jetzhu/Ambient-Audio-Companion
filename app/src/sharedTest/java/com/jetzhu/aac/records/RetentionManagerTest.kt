@@ -42,9 +42,9 @@ class RetentionManagerTest {
     private val gb = 1L shl 30
 
     private val phoneOnly = RetentionPolicy(
-        audioRetentionDays = 30, textBudgetBytes = gb, hasPc = false, waitForBestTranscript = false,
+        audioMinDays = 30, audioMaxDays = 60, textBudgetBytes = gb, hasPc = false, waitForBestTranscript = false,
     )
-    private val withPc = phoneOnly.copy(audioRetentionDays = 7, hasPc = true)
+    private val withPc = phoneOnly.copy(audioMinDays = 7, hasPc = true)
 
     @Before
     fun setUp() {
@@ -130,7 +130,7 @@ class RetentionManagerTest {
     @Test
     fun keep_forever_deletes_nothing() = runBlocking {
         addRecording("old", ageDays = 400)
-        val r = retention.pruneAudio(phoneOnly.copy(audioRetentionDays = null))
+        val r = retention.pruneAudio(phoneOnly.copy(audioMinDays = null))
         assertEquals(AudioPruneResult(), r)
         assertTrue(pathOf("old") in files)
     }
@@ -168,6 +168,83 @@ class RetentionManagerTest {
         db.retentionDao().markAudioConfirmed("recent", at = clock)
         assertEquals(0, retention.pruneAudio(withPc).deleted)
         assertTrue(pathOf("recent") in files)
+    }
+
+    @Test
+    fun past_the_maximum_audio_goes_even_though_the_pc_never_confirmed_it() = runBlocking {
+        addRecording("waiting", ageDays = 50)   // 过了最短(7)没到最长(60):等 PC
+        addRecording("expired", ageDays = 70)   // 到了最长:不等了
+        addRecording("copied", ageDays = 70)
+        db.retentionDao().markAudioConfirmed("copied", at = clock)
+
+        val preview = retention.pruneAudio(withPc, dryRun = true)
+        assertEquals(2, preview.deleted)
+        assertEquals("预演要说清其中有几段 PC 没存", 1, preview.deletedWithoutPcCopy)
+        assertEquals(3, files.size)
+
+        val r = retention.pruneAudio(withPc)
+        assertEquals(2, r.deleted)
+        assertEquals(1, r.deletedWithoutPcCopy)
+        assertEquals(1, r.waitingForPc)
+        assertEquals(setOf(pathOf("waiting")), files)
+        assertEquals("", rec("expired")!!.filePath)
+    }
+
+    @Test
+    fun without_a_maximum_audio_waits_for_the_pc_however_long() = runBlocking {
+        addRecording("ancient", ageDays = 900)
+        val r = retention.pruneAudio(withPc.copy(audioMaxDays = null))
+        assertEquals(0, r.deleted)
+        assertEquals(1, r.waitingForPc)
+        assertTrue(pathOf("ancient") in files)
+    }
+
+    @Test
+    fun nothing_goes_before_the_minimum_even_when_the_maximum_is_set_lower() = runBlocking {
+        // 最长(10)比最短(30)还短:按最短算,30 天内的谁都不删
+        val odd = phoneOnly.copy(audioMinDays = 30, audioMaxDays = 10, hasPc = true)
+        addRecording("young", ageDays = 20)
+        addRecording("old", ageDays = 35)
+        db.retentionDao().markAudioConfirmed("young", at = clock)
+
+        val r = retention.pruneAudio(odd)
+        assertEquals(1, r.deleted)
+        assertEquals(1, r.deletedWithoutPcCopy)
+        assertEquals(setOf(pathOf("young")), files)
+    }
+
+    @Test
+    fun the_maximum_stops_the_wait_for_a_better_transcript_but_never_frees_speech_with_no_text() = runBlocking {
+        val policy = phoneOnly.copy(waitForBestTranscript = true)
+        addRecording("improvable40", ageDays = 40)
+        addSegment("improvable40", "a segment that could still be improved", audioRms = 0.2f)
+        addRecording("improvable70", ageDays = 70)
+        addSegment("improvable70", "another segment that could be improved", audioRms = 0.2f)
+        addRecording("noText70", ageDays = 70)
+        addSegment("noText70", "", needsQwen = true)
+
+        val r = retention.pruneAudio(policy)
+        assertEquals(1, r.deleted)
+        assertEquals(2, r.waitingForTranscript)
+        assertEquals(0, r.deletedWithoutPcCopy)
+        assertEquals(setOf(pathOf("improvable40"), pathOf("noText70")), files)
+    }
+
+    @Test
+    fun a_retranscription_that_found_nothing_counts_as_transcribed() = runBlocking {
+        // 重转成功但输出为空(静音、噪声)时写回空串:这段不再算"没转写",也不再排队重转
+        addRecording("noise", ageDays = 40)
+        val placeholder = addSegment("noise", "", needsQwen = true)
+        val live = addSegment("noise", "a hallucinated line over noise", offsetMs = 5_000, audioRms = 0.2f)
+        val policy = phoneOnly.copy(waitForBestTranscript = true)
+        assertEquals(1, retention.pruneAudio(policy, dryRun = true).waitingForTranscript)
+
+        db.transcriptDao().updateQwenText(placeholder, "", at = clock)
+        db.transcriptDao().updateQwenText(live, "", at = clock)
+
+        assertTrue(db.transcriptDao().listPendingQwenReprocess().isEmpty())
+        assertEquals(1, retention.pruneAudio(policy).deleted)
+        assertEquals("空的重转结果不盖掉原来的文字", listOf("segment:$live"), searchIds("hallucinated"))
     }
 
     @Test

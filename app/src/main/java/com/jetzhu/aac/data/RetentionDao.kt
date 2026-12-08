@@ -8,6 +8,7 @@ import androidx.room.Transaction
 data class AudioCandidate(
     val id: String,
     val startTime: Long,
+    val endTime: Long,
     val filePath: String,
     val fileSizeBytes: Long,
     /** PC 确认已保存音频的时间;未确认为 null */
@@ -77,7 +78,8 @@ abstract class RetentionDao {
      */
     @Query(
         """
-        SELECT r.id AS id, r.startTime AS startTime, r.filePath AS filePath, r.fileSizeBytes AS fileSizeBytes,
+        SELECT r.id AS id, r.startTime AS startTime, r.endTime AS endTime,
+               r.filePath AS filePath, r.fileSizeBytes AS fileSizeBytes,
                a.audioConfirmedAt AS audioConfirmedAt,
                (SELECT COUNT(*) FROM transcript_segments ts
                  WHERE ts.recordingId = r.id AND ts.qwenText IS NULL AND ts.needsQwen = 1) AS untranscribed,

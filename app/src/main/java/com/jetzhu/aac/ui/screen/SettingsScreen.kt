@@ -56,6 +56,9 @@ import com.jetzhu.aac.core.LocaleManager
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.ClaudeProvider
 import com.jetzhu.aac.query.GeminiProvider
+import com.jetzhu.aac.query.LocalLlmConfig
+import com.jetzhu.aac.query.LocalLlmEndpoint
+import com.jetzhu.aac.query.LocalLlmProvider
 import com.jetzhu.aac.query.OpenRouterProvider
 import com.jetzhu.aac.query.LLMProvider
 import com.jetzhu.aac.stt.CloudSttProvider
@@ -97,7 +100,13 @@ fun SettingsScreen() {
     var claudeOn by remember { mutableStateOf(true) }
     var geminiOn by remember { mutableStateOf(true) }
     var openrouterOn by remember { mutableStateOf(true) }
-    var llmOrder by remember { mutableStateOf(ApiKeyStore.LlmProviderId.entries.toList()) }
+    // 自己的模型(本地 / 自建):地址 + 模型名 + 可选 key
+    var localUrl by remember { mutableStateOf("") }
+    var localModel by remember { mutableStateOf("") }
+    var localKey by remember { mutableStateOf("") }
+    var showLocalKey by remember { mutableStateOf(false) }
+    var localOn by remember { mutableStateOf(true) }
+    var llmOrder by remember { mutableStateOf(ApiKeyStore.getLlmOrder(context)) }
 
     // 云端 STT(高质量重转):DashScope key(Gemini 复用上面的)+ 开关 + 顺序
     var dashscopeKey by remember { mutableStateOf("") }
@@ -132,6 +141,12 @@ fun SettingsScreen() {
         claudeOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.CLAUDE)
         geminiOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI)
         openrouterOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER)
+        ApiKeyStore.getLocalLlmDraft(context).let {
+            localUrl = it.url
+            localModel = it.model
+            localKey = it.apiKey.orEmpty()
+        }
+        localOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL)
         llmOrder = ApiKeyStore.getLlmOrder(context)
         dashscopeKey = ApiKeyStore.getDashScopeKey(context).orEmpty()
         cloudGeminiOn = ApiKeyStore.isCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI)
@@ -178,6 +193,8 @@ fun SettingsScreen() {
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.CLAUDE, claudeOn)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.GEMINI, geminiOn)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER, openrouterOn)
+                    ApiKeyStore.setLocalLlm(context, localUrl, localModel, localKey)
+                    ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL, localOn)
                     ApiKeyStore.setLlmOrder(context, llmOrder)
                     ApiKeyStore.setDashScopeKey(context, dashscopeKey)
                     ApiKeyStore.setCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI, cloudGeminiOn)
@@ -891,6 +908,92 @@ fun SettingsScreen() {
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (testing) stringResource(R.string.set_testing) else "${stringResource(R.string.set_test)} · OpenRouter") }
 
+            // 自己的模型:地址 + 模型名 + 可选 key + 测试。文本只发到用户填的这个地址。
+            Spacer(Modifier.height(4.dp))
+            Text(stringResource(R.string.set_local_llm), style = MaterialTheme.typography.labelMedium)
+            Text(
+                stringResource(R.string.set_local_llm_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = localUrl,
+                onValueChange = { localUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.set_local_llm_url)) },
+                placeholder = { Text("http://100.x.y.z:11434") },
+                singleLine = true,
+            )
+            val localParsed = LocalLlmEndpoint.parse(localUrl)
+            when (localParsed) {
+                is LocalLlmEndpoint.Parsed.Ok -> Text(
+                    stringResource(
+                        if (localParsed.cleartext) R.string.set_local_llm_will_call_http else R.string.set_local_llm_will_call,
+                        localParsed.chatUrl,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                is LocalLlmEndpoint.Parsed.Bad -> when (localParsed.problem) {
+                    LocalLlmEndpoint.Problem.EMPTY -> {}
+                    LocalLlmEndpoint.Problem.NOT_A_URL -> Text(
+                        stringResource(R.string.set_local_llm_bad_url),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    LocalLlmEndpoint.Problem.PUBLIC_CLEARTEXT -> Text(
+                        stringResource(R.string.set_local_llm_public_http),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = localModel,
+                onValueChange = { localModel = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.set_local_llm_model)) },
+                placeholder = { Text("qwen2.5:14b") },
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = localKey,
+                onValueChange = { localKey = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.set_local_llm_key)) },
+                singleLine = true,
+                visualTransformation = if (showLocalKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showLocalKey = !showLocalKey }) {
+                        Icon(
+                            if (showLocalKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = null,
+                        )
+                    }
+                },
+            )
+            val localReady = localParsed is LocalLlmEndpoint.Parsed.Ok && localModel.isNotBlank()
+            OutlinedButton(
+                enabled = !testing,
+                onClick = {
+                    val p = LocalLlmProvider.from(LocalLlmConfig(localUrl, localModel, localKey.ifBlank { null }))
+                    if (p == null) {
+                        testOk = false
+                        testMessage = context.getString(R.string.set_local_llm_need)
+                        return@OutlinedButton
+                    }
+                    testProviderConnectivity(scope, p, context,
+                        onStart = { testing = true; testOk = null; testMessage = null },
+                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (testing) stringResource(R.string.set_testing)
+                    else "${stringResource(R.string.set_test)} · ${stringResource(R.string.llm_local)}"
+                )
+            }
+
             // 兜底顺序 + 各档开关
             Spacer(Modifier.height(4.dp))
             Text(stringResource(R.string.set_fallback_order), style = MaterialTheme.typography.labelMedium)
@@ -899,12 +1002,16 @@ fun SettingsScreen() {
                     ApiKeyStore.LlmProviderId.CLAUDE -> claudeOn
                     ApiKeyStore.LlmProviderId.GEMINI -> geminiOn
                     ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterOn
+                    ApiKeyStore.LlmProviderId.LOCAL -> localOn
                 }
                 val hasKey = when (id) {
                     ApiKeyStore.LlmProviderId.CLAUDE -> apiKey.isNotBlank()
                     ApiKeyStore.LlmProviderId.GEMINI -> geminiKey.isNotBlank()
                     ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterKey.isNotBlank()
+                    ApiKeyStore.LlmProviderId.LOCAL -> localReady
                 }
+                val noKeyLabel =
+                    if (id == ApiKeyStore.LlmProviderId.LOCAL) R.string.set_local_llm_not_set else R.string.set_no_key_dim
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -913,7 +1020,7 @@ fun SettingsScreen() {
                     Text(stringResource(id.labelRes), style = MaterialTheme.typography.bodyMedium)
                     if (!hasKey) {
                         Text(
-                            " ${stringResource(R.string.set_no_key_dim)}",
+                            " ${stringResource(noKeyLabel)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -934,6 +1041,7 @@ fun SettingsScreen() {
                                 ApiKeyStore.LlmProviderId.CLAUDE -> claudeOn = on
                                 ApiKeyStore.LlmProviderId.GEMINI -> geminiOn = on
                                 ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterOn = on
+                                ApiKeyStore.LlmProviderId.LOCAL -> localOn = on
                             }
                         },
                     )
@@ -1182,7 +1290,8 @@ fun SettingsScreen() {
                 openrouterModel = OpenRouterProvider.DEFAULT_MODEL
                 keepAudio = true
                 claudeOn = true; geminiOn = true; openrouterOn = true
-                llmOrder = ApiKeyStore.LlmProviderId.entries.toList()
+                localUrl = ""; localModel = ""; localKey = ""; localOn = true
+                llmOrder = ApiKeyStore.getLlmOrder(context)
                 dashscopeKey = ""
                 cloudGeminiOn = true; cloudDashscopeOn = true
                 cloudSttOrder = ApiKeyStore.CloudSttProviderId.entries.toList()

@@ -6,9 +6,9 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 
 /**
- * 云端文本 LLM 路由器(翻译 / 问答共用)。
+ * 文本 LLM 路由器(翻译 / 问答共用)。
  *
- * 按用户在设置里配置的**兜底顺序 + 开关**,依次尝试 Claude / Gemini / OpenRouter:
+ * 按用户在设置里配置的**兜底顺序 + 开关**,依次尝试 自己的模型 / Claude / Gemini / OpenRouter:
  * 命中某档成功即返回;失败(配额耗尽 429、网络错误、无 key)则记日志并落到下一档。
  * 全链路失败返回最后一个错误。
  *
@@ -30,7 +30,7 @@ object LlmRouter {
         val chain = ApiKeyStore.getLlmChain(context)
         if (chain.isEmpty()) {
             return AacResult.Failure(
-                AacError.Unknown("未配置可用的云端 LLM(请在设置里填 key 并启用至少一档)")
+                AacError.Unknown("未配置可用的 LLM(请在设置里填 key 或自己的模型地址,并启用至少一档)")
             )
         }
         var lastFailure: AacResult.Failure? = null
@@ -70,6 +70,7 @@ object LlmRouter {
         ApiKeyStore.LlmProviderId.CLAUDE -> "claude"
         ApiKeyStore.LlmProviderId.GEMINI -> "gemini"
         ApiKeyStore.LlmProviderId.OPENROUTER -> "openrouter"
+        ApiKeyStore.LlmProviderId.LOCAL -> "local"
     }
 
     /** 用对应的 key 构造 provider;无 key 返回 null(由调用方跳过)。 */
@@ -82,5 +83,7 @@ object LlmRouter {
             ApiKeyStore.getOpenRouterKey(context)?.let {
                 OpenRouterProvider(it, ApiKeyStore.getOpenRouterModel(context))
             }
+        ApiKeyStore.LlmProviderId.LOCAL ->
+            ApiKeyStore.getLocalLlm(context)?.let { LocalLlmProvider.from(it) }
     }
 }
