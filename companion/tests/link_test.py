@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import io
+import os
+import contextlib
 import sys
 import tempfile
 from pathlib import Path
@@ -33,7 +36,10 @@ except ImportError as exc:  # 没装直连的依赖:说清楚,不算失败
 
 from aac_companion.link import dcproto as P
 from aac_companion.link import linkcode
+from aac_companion.link import qr
+from aac_companion.link import relay
 from aac_companion.link.netutil import advertise_public_address, candidate_summary, stun_reported_private
+from aac_companion.link.relay import RelayCipher
 from aac_companion.link.sealing import Pairing, SealError
 from aac_companion.link.service import LinkService, LinkSettings, check_path, load_or_create_secret, load_settings
 
@@ -50,6 +56,25 @@ ANSWER_BLOB = bytes.fromhex(
     "9ace97dc8a30186b2d4f71dcbd5b3b85818dba920816791006974046a8"
 )
 TOKEN = "test-token"
+INVITE = "aacinv1." + "T" * 24          # 测试用的邀请码,不是真的
+
+# 中继通道的样本:上面那个测试密钥,两边的临时私钥固定为 0x11…11(手机)和 0x22…22(电脑),nonce 固定。
+# 手机端的单元测试(RelayCipherTest.kt)用的是同一组。
+RELAY_TOPIC = "ba54ee78e1c0948368df5d2a1ec17cd0c4cdd598"
+RELAY_PSK = "b6c76c1304463a1a3710682b848f070501933b7c067ea2a999741d60693fd4ff"
+PRIV_C, PRIV_S = int("11" * 32, 16), int("22" * 32, 16)
+NONCE_C, NONCE_S = bytes(range(0xC0, 0xD0)), bytes(range(0xD0, 0xE0))
+HELLO_C = bytes.fromhex(
+    "01c0c1c2c3c4c5c6c7c8c9cacbcccdcecf040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed"
+    "194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794")
+HELLO_S = bytes.fromhex(
+    "01d0d1d2d3d4d5d6d7d8d9dadbdcdddedf04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf3"
+    "50185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285")
+K_C2S = "bb2915b2814478e948a708df2769c498ef4ee78edd6d93d86299775fcc82c6e8"
+K_S2C = "91c5494cbaf73aed1951b92fce147765de3d74430938451e8465f49237d7ff52"
+OK_S = bytes.fromhex("8a437384a67e766da52242077decc296d86b")       # 电脑 -> 手机的第 0 条:"ok"
+OK_C = bytes.fromhex("127d40094b4d1a8ef41e50f68d32c9d3e734")       # 手机 -> 电脑的第 0 条:"ok"
+C_MSG1 = bytes.fromhex("0267ea7fa979be5d28a5c50156fb1db9ea14db96f2e433")   # 手机 -> 电脑的第 1 条:"frame-2"
 
 passed = 0
 
@@ -89,10 +114,48 @@ def test_pure() -> None:
     sid = a.new_sid()
     check("自己封的自己打得开", b.open("offer", b.offer_topic, a.seal("offer", a.offer_topic, sid, "v=0\r\n"))["sid"] == sid)
 
+    print("中继通道的密钥协商")
+    check("中继的信箱名和预共享密钥与手机端一致", p.relay_topic == RELAY_TOPIC and p.relay_psk.hex() == RELAY_PSK)
+
+    def pair(psk_c: bytes = p.relay_psk, psk_s: bytes = p.relay_psk) -> tuple[RelayCipher, RelayCipher]:
+        c = RelayCipher(psk_c, True, _private_value=PRIV_C, _nonce=NONCE_C)
+        srv = RelayCipher(psk_s, False, _private_value=PRIV_S, _nonce=NONCE_S)
+        c.complete(srv.hello)
+        srv.complete(c.hello)
+        return c, srv
+
+    c, srv = pair()
+    check("HELLO 和样本一致", c.hello == HELLO_C and srv.hello == HELLO_S)
+    check("两边算出同一对密钥,和样本一致", c.keys == srv.keys == (bytes.fromhex(K_C2S), bytes.fromhex(K_S2C)))
+    check("封出来的消息和样本一致", srv.seal(b"ok") == OK_S and c.seal(b"ok") == OK_C and c.seal(b"frame-2") == C_MSG1)
+    check("对方打得开,顺序对", c.open(OK_S) == b"ok" and srv.open(OK_C) == b"ok" and srv.open(C_MSG1) == b"frame-2")
+    c, srv = pair()
+    check("自己发的消息弹回给自己:打不开(两个方向的密钥不同)", raises(lambda: c.open(c.seal(b"ok"))))
+    c, srv = pair()
+    check("跳过一条:打不开", raises(lambda: srv.open(C_MSG1)))
+    c, srv = pair()
+    srv.open(OK_C)
+    check("同一条再来一次:打不开", raises(lambda: srv.open(OK_C)))
+    c, srv = pair()
+    bent = bytearray(OK_C)
+    bent[0] ^= 1
+    check("被改过的:打不开", raises(lambda: srv.open(bytes(bent))))
+    c, srv = pair(psk_s=bytes(32))
+    check("配对密钥不一样:对方的 ok 打不开", raises(lambda: c.open(srv.seal(b"ok"))) and c.keys != srv.keys)
+    fresh = RelayCipher(p.relay_psk, True)
+    check("HELLO 长度不对的不收", raises(lambda: fresh.complete(HELLO_S[:-1])))
+    off_curve = HELLO_S[:-1] + bytes([HELLO_S[-1] ^ 1])
+    check("HELLO 里的点不在曲线上的不收", raises(lambda: RelayCipher(p.relay_psk, True).complete(off_curve)))
+    check("版本号不对的不收", raises(lambda: RelayCipher(p.relay_psk, True).complete(b"\x02" + HELLO_S[1:])))
+    a, b = RelayCipher(p.relay_psk, True), RelayCipher(p.relay_psk, True)
+    check("每次连接的临时密钥和 nonce 都是新的", a.hello != b.hello and a.hello[17:] != b.hello[17:])
+
     print("直连码")
     code = linkcode.make("https://example.org/aac-mailbox/", SECRET, ["stun:example.org:3478"])
     info = linkcode.parse(code)
     check("来回一致", info == {"m": "https://example.org/aac-mailbox", "s": SECRET, "t": ["stun:example.org:3478"]})
+    with_invite = linkcode.parse(linkcode.make("https://example.org/aac-mailbox", SECRET, [], INVITE))
+    check("带邀请码的直连码:邀请码在里面", with_invite.get("i") == INVITE and "i" not in info)
     check("开头是 aaclink1.", code.startswith("aaclink1.") and "=" not in code)
     check("太短的密钥不行", raises(lambda: linkcode.make("https://example.org/x", "AAAA", []), SealError))
     check("不是直连码的认得出来", raises(lambda: linkcode.parse("https://example.org"), ValueError))
@@ -132,11 +195,14 @@ def test_pure() -> None:
 
 # ---------------------------------------------------------------- 整条链路(本机回环)
 
-def make_mailbox() -> web.Application:
-    """碰头点:用仓库里真的那个(meeting-point/meetingpoint.py),这样两边的接口对不上时这里就会失败。"""
+def make_mailbox(invites: dict[str, str] | None = None) -> web.Application:
+    """
+    碰头点:用仓库里真的那个(meeting-point/meetingpoint.py),这样两边的接口对不上时这里就会失败。
+    invites = 名字 -> 邀请码:给了就和线上一样,信箱和中继都要邀请码;不给就是开放的信箱、没有中继。
+    """
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "meeting-point"))
     import meetingpoint
-    return meetingpoint.make_app()
+    return meetingpoint.make_app(invites=meetingpoint.InviteBook.of(invites) if invites else None)
 
 
 def make_model() -> web.Application:
@@ -172,6 +238,7 @@ class Phone:
     def __init__(self, code: str, http):
         info = linkcode.parse(code)
         self.mailbox, self.pairing, self.http = info["m"], Pairing(info["s"]), http
+        self.auth = {"Authorization": f"Bearer {info['i']}"} if info.get("i") else {}
         self.pc = RTCPeerConnection()
         self.pending: dict[int, asyncio.Queue] = {}
         self.rid = 0
@@ -190,10 +257,12 @@ class Phone:
         await self.pc.setLocalDescription(await self.pc.createOffer())
         sid = self.pairing.new_sid()
         topic = self.pairing.offer_topic
-        async with self.http.post(f"{self.mailbox}/m/{topic}", data=self.pairing.seal("offer", topic, sid, self.pc.localDescription.sdp)) as r:
-            assert r.status == 204
+        async with self.http.post(f"{self.mailbox}/m/{topic}", headers=self.auth,
+                                  data=self.pairing.seal("offer", topic, sid, self.pc.localDescription.sdp)) as r:
+            if r.status != 204:
+                raise RuntimeError(f"碰头点不收({r.status})")
         answer_topic = self.pairing.answer_topic(sid)
-        async with self.http.get(f"{self.mailbox}/m/{answer_topic}", params={"wait": "3"}) as r:
+        async with self.http.get(f"{self.mailbox}/m/{answer_topic}", params={"wait": "3"}, headers=self.auth) as r:
             if r.status != 200:
                 raise RuntimeError("电脑端没有回应")
             answer = self.pairing.open("answer", answer_topic, await r.read(), expect_sid=sid)
@@ -282,9 +351,220 @@ async def test_end_to_end() -> None:
         await model_runner.cleanup()
 
 
+class RelayPhone:
+    """扮手机,走中继:和 App 里的 RelayLink.kt 做同样的事。"""
+
+    def __init__(self, code: str, http):
+        info = linkcode.parse(code)
+        self.mailbox, self.pairing, self.invite, self.http = info["m"], Pairing(info["s"]), info.get("i"), http
+        self.rid = 0
+
+    async def connect(self, psk: bytes | None = None) -> None:
+        self.stream = await relay.dial(self.http, self.mailbox, self.pairing.relay_topic,
+                                       psk or self.pairing.relay_psk, self.invite)
+
+    async def request(self, method: str, path: str, headers: dict, body: bytes = b"") -> tuple[int, bytes]:
+        self.rid += 1
+        rid = self.rid
+        await self.stream.send(P.frame_json(P.REQ_HEAD, rid, {"method": method, "path": path, "headers": headers}))
+        for piece in P.chunks(body):
+            await self.stream.send(P.frame(P.REQ_BODY, rid, piece))
+        await self.stream.send(P.frame(P.REQ_END, rid))
+        status, out = 0, b""
+        while True:
+            message = await self.stream.recv(timeout=10)
+            if message is None:
+                raise RuntimeError("中继通道关了")
+            mtype, got_rid, payload = P.parse(message)
+            if got_rid != rid:
+                continue
+            if mtype == P.RES_HEAD:
+                status = json.loads(payload)["status"]
+            elif mtype == P.RES_BODY:
+                out += payload
+            elif mtype == P.RES_END:
+                return status, out
+            elif mtype == P.RES_ERROR:
+                raise RuntimeError(json.loads(payload)["error"])
+
+
+async def refused(coro) -> str | None:
+    """这个连接动作被拒了返回原因,没被拒返回 None。"""
+    try:
+        await coro
+    except (RuntimeError, SealError) as exc:
+        return str(exc) or type(exc).__name__
+    return None
+
+
+async def test_relay_end_to_end() -> None:
+    import aiohttp
+
+    print("中继这条路(本机回环:真的碰头点带邀请码 + 假模型服务 + 直连服务 + 扮手机的客户端)")
+    mailbox_runner, mailbox_url = await serve(make_mailbox({"测试": INVITE}))
+    model_runner, model_url = await serve(make_model())
+    settings = LinkSettings(mailbox=mailbox_url, secret=SECRET, upstream=model_url, ice_skip=[], gather_timeout=1.0,
+                            invite=INVITE)
+    service = LinkService(settings)
+    service_task = asyncio.ensure_future(service.run())
+    await asyncio.wait_for(service.ready.wait(), timeout=5)
+    await asyncio.wait_for(service.relay_ready.wait(), timeout=5)
+    await asyncio.sleep(0.2)                      # 等第二条也挂上
+    code = settings.link_code()
+    chat = json.dumps({"model": "test", "messages": [{"role": "user", "content": "你好"}]}).encode()
+    headers = {"content-type": "application/json", "authorization": f"Bearer {TOKEN}"}
+    try:
+        async with aiohttp.ClientSession() as http:
+            phone = RelayPhone(code, http)
+            await phone.connect()
+            check("经中继连上了(密钥协商通过)", len(service.relay_sessions) == 1)
+            status, body = await phone.request("POST", "/v1/chat/completions", headers, chat)
+            check("chat 请求经中继到了模型服务,应答回来了",
+                  status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "收到:你好")
+            big = json.dumps({"model": "test", "messages": [{"role": "user", "content": "长" * 60_000}]}).encode()
+            status, body = await phone.request("POST", "/v1/chat/completions", headers, big)
+            check(f"{len(big) // 1024} KB 的请求和应答经中继分片来回,内容完整",
+                  status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "收到:" + "长" * 60_000)
+            status, _ = await phone.request("GET", "/admin", {})
+            check("中继上也一样:/v1/ 之外的路径不转发(403)", status == 403)
+
+            second = RelayPhone(code, http)
+            await second.connect()
+            status, _ = await second.request("POST", "/v1/chat/completions", headers, chat)
+            check("第一部还连着时,第二部手机也能经中继连上", status == 200 and len(service.relay_sessions) == 2)
+            await second.stream.close()
+            await phone.stream.close()
+            await asyncio.sleep(0.4)
+            check("手机断开之后,电脑端把中继连接收掉", len(service.relay_sessions) == 0)
+
+            third = RelayPhone(code, http)
+            await third.connect()
+            status, _ = await third.request("POST", "/v1/chat/completions", headers, chat)
+            check("用过的等待连接会补上:之后还能再连", status == 200)
+            await third.stream.close()
+
+            no_invite = RelayPhone(linkcode.make(mailbox_url, SECRET, []), http)
+            check("没有邀请码的手机:中继不让进", "401" in (await refused(no_invite.connect()) or ""))
+            stranger = RelayPhone(linkcode.make(mailbox_url, "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc", [], INVITE), http)
+            check("有邀请码但配对密钥不对:找不到这台电脑(信箱名不同)", "没有电脑端在等" in (await refused(stranger.connect()) or ""))
+            await asyncio.sleep(0.3)
+            imposter = RelayPhone(code, http)
+            why = await refused(imposter.connect(psk=bytes(32)))
+            await asyncio.sleep(0.4)              # 等电脑端看到对方关了
+            check("知道信箱名但没有配对密钥:握手通不过,电脑端不留这条连接", why is not None and len(service.relay_sessions) == 0)
+
+            direct = Phone(code, http)
+            await direct.connect()
+            status, _ = await direct.request("POST", "/v1/chat/completions", headers, chat)
+            check("同一个带邀请码的碰头点上,打洞那条路照常能用", status == 200)
+            await direct.pc.close()
+            outsider = Phone(linkcode.make(mailbox_url, SECRET, []), http)
+            why = await refused(outsider.connect())
+            await outsider.pc.close()
+            check("没有邀请码:信箱也不让进", "401" in (why or ""))
+    finally:
+        service_task.cancel()
+        try:
+            await service_task
+        except asyncio.CancelledError:
+            pass
+        await mailbox_runner.cleanup()
+        await model_runner.cleanup()
+
+
+# 二维码的点阵样本:QR_CODE 这一串字画出来的 53 × 53 格,一行一个十六进制数(最高位是最左边一格,1 = 黑)。
+# 手机端的测试(app/src/sharedTest/…/link/LinkCodeQrTest.kt)里是**同一份**:它用 App 里的扫码库把这份点阵解回文字,
+# 再认成直连码。两边的样本对得上,就说明"电脑画的码,手机认得出来"。改了画法,两边一起改。
+QR_CODE = linkcode.make("https://example.org/aac-mailbox", SECRET, ["stun:example.org:3478"], INVITE)
+QR_ROWS = """
+    1fdf7555577c7f 1053a9da565641 174f3fd79a5a5d 174eab9aaaad5d 1750d7dff44c5d 105fd911daec41
+    1fd5555555557f 00155851c3fd00 1cdd357f99d7f3 1cb13a82bab2a9 0f556e75f4d3ad 0f36ba29158998
+    1bde55679d5bd8 1b206aa8999aa5 0adae74996b3e5 030c9489f8ca48 004ad75d51db9a 1c228296abba85
+    01dc565dadbc91 0aaf06a9c3181b 0ac37459d19617 05a320aaa93abc 15db3759001ed9 00a3766a4addfa
+    05fa357f595ff9 0f113a31ba0b11 0b5fe955f21151 1710f6f1983d1a 1bff65df5113ff 010f62daa8a8e5
+    0a74ec77abfa61 0c978662c27750 167cf5761d5782 1ca98abaa892a9 196bf6bd9a10d1 1a8584a6877eda
+    166cd445d7b7bb 10b4e6189abaa0 094b25fd989755 01176a76514551 1b673575595669 0c20029a9ab869
+    1bfa7e25de5851 0c1ecaaa70e990 0277d75fb59bf0 001b6291a9a11c 1fcd1975e6e359 10524ab17b4d19
+    174f877f939dfb 174486999aab3a 175566d7ee195c 1056ba5381eba8 1fd90f59511ddd
+""".split()
+
+
+class FakeTerminal(io.StringIO):
+    """装成一个真的终端(isatty),好测"另一块屏幕"那一套。"""
+
+    def isatty(self) -> bool:
+        return True
+
+
+def test_qr() -> None:
+    print("二维码")
+    try:
+        import segno  # noqa: F401
+    except ImportError:
+        print("  跳过:没有装 segno(pip install -r requirements.txt)")
+        return
+    m = qr.matrix(QR_CODE)
+    rows = ["%014x" % int("".join("1" if cell else "0" for cell in row), 2) for row in m]
+    check("点阵和样本一致(手机端的测试用同一份样本解码)", rows == QR_ROWS)
+    check("……是正方形,53 格", len(m) == 53 and all(len(row) == 53 for row in m))
+    check("……三个角上有定位块(左上、右上、左下),右下没有",
+          all(m[r][c] for r, c in ((0, 0), (0, 52), (52, 0), (6, 6), (0, 46), (46, 0))) and not m[1][1] and not all(m[52][46:53]))
+
+    lines = qr.half_block_lines(QR_CODE, colour=False)
+    check("终端里:一个字符画上下两格,四周留白 4 格", len(lines) == 31 and all(len(line) == 61 for line in lines)
+          and lines[0].strip() == "" and lines[1].strip() == "" and all(line[:4] == "    " and line[-4:] == "    " for line in lines))
+    # 把画出来的字符读回点阵:画法本身不能把格子画错
+    back = []
+    for line in lines:
+        back.append([ch in "▀█" for ch in line])
+        back.append([ch in "▄█" for ch in line])
+    inner = [row[4:57] for row in back[4:57]]
+    check("……画出来的和点阵一格不差", inner == m)
+    coloured = qr.half_block_lines(QR_CODE)
+    check("……固定白底黑字(深色主题的终端里也不会变成反色的码)",
+          all(line.startswith("\x1b[48;5;231m\x1b[38;5;16m") and line.endswith("\x1b[0m") for line in coloured))
+    check("需要的终端大小算得对", qr.needed_size(QR_CODE) == (61, 34))
+
+    piped = io.StringIO()
+    check("输出不是终端(被重定向)时:照样画,不等回车、不换屏幕",
+          qr.show(QR_CODE, stream=piped, stdin=io.StringIO()) == 0 and "▀" in piped.getvalue() and "\x1b[?1049" not in piped.getvalue())
+    saved_env = {k: os.environ.get(k) for k in ("COLUMNS", "LINES")}
+    try:
+        os.environ["COLUMNS"], os.environ["LINES"] = "120", "40"
+        term, keys = FakeTerminal(), FakeTerminal("\n")
+        status = qr.show(QR_CODE, stream=term, stdin=keys)
+        out = term.getvalue()
+        check("真的终端里:换到另一块屏幕显示,按回车后退回来(二维码不留在滚动历史里)",
+              status == 0 and out.startswith("\x1b[?1049h") and out.endswith("\x1b[?1049l") and "▀" in out and keys.read() == "")
+        os.environ["COLUMNS"], os.environ["LINES"] = "80", "24"
+        term = FakeTerminal()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status = qr.show(QR_CODE, stream=term, stdin=FakeTerminal("\n"))
+        check("终端太小:不画半个码,说清楚要多大、还可以存成图片",
+              status == 3 and term.getvalue() == "" and "61 列 × 34 行" in err.getvalue() and "--qr-png" in err.getvalue())
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    with tempfile.TemporaryDirectory() as d:
+        png = Path(d) / "code.png"
+        qr.save_png(QR_CODE, str(png))
+        data = png.read_bytes()
+        width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+        check("存成图片:是 PNG,只有自己能读,大小 = (53 + 留白 8) × 8",
+              data[:8] == b"\x89PNG\r\n\x1a\n" and (png.stat().st_mode & 0o077) == 0 and (width, height) == (488, 488))
+        check("……图片里没有明文的直连码(只有点阵)", QR_CODE.encode() not in data and SECRET.encode() not in data)
+
+
 def main() -> None:
     test_pure()
+    test_qr()
     asyncio.run(test_end_to_end())
+    asyncio.run(test_relay_end_to_end())
     print(f"✅ 直连测试全部通过({passed} 项)")
 
 

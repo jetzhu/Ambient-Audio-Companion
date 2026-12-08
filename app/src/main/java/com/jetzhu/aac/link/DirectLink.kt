@@ -36,12 +36,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * 一个实例只连一次;断了就丢掉,重新建一个。方法都是阻塞的,在工作线程上调用(见 [DirectLinks])。
  * 日志里只写耗时和候选地址的种类,不写地址。
  */
-class DirectLink(private val code: LinkCode) {
-    /** 连接在请求得到任何应答之前就断了(可以换一条新的连接重试)。 */
-    class Dropped(message: String) : IOException(message)
+class DirectLink(private val code: LinkCode) : LinkChannel {
+    override val via = LinkChannel.Via.UDP
 
     private val sealing = Sealing(code.secret)
-    private val mailbox = Mailbox(code.mailbox)
+    private val mailbox = Mailbox(code.mailbox, code.invite)
 
     /** 保护 [pc] / [dc] 的创建、使用和销毁:销毁之后再碰它们会崩在原生代码里 */
     private val lock = Any()
@@ -59,7 +58,7 @@ class DirectLink(private val code: LinkCode) {
     private val srflxCount = AtomicInteger()
 
     /** 现在能不能发请求:通道开着,而且 ICE 没在"断开"状态(换了网络之后会先进这个状态) */
-    val isUsable: Boolean
+    override val isUsable: Boolean
         get() = channelOpen &&
             (iceState == PeerConnection.IceConnectionState.CONNECTED || iceState == PeerConnection.IceConnectionState.COMPLETED)
 
@@ -91,6 +90,10 @@ class DirectLink(private val code: LinkCode) {
 
             // 候选地址收齐了再发(一次发完,不分批):少一轮和碰头点的来回
             val gatheredAll = awaitCandidates(minOf(GATHER_CAP_MS, left() / 2))
+            if (code.stun.isNotEmpty() && srflxCount.get() == 0) {
+                // 问了 STUN 却一个公网地址都没问到:这个网络多半不让 UDP 出去。不必再等电脑端的回应和打洞超时,直接换路
+                throw NoUdpPath("STUN 没有应答(这个网络多半不让 UDP 通过)")
+            }
             val offerSdp = peer.localDescription.description
             val gatheredMs = spent()
 
@@ -112,7 +115,7 @@ class DirectLink(private val code: LinkCode) {
             SdpWait().also { peer.setRemoteDescription(it, SessionDescription(SessionDescription.Type.ANSWER, answer.sdp)) }
                 .await("setRemoteDescription", left())
             if (!opened.await(left(), TimeUnit.MILLISECONDS)) {
-                throw IOException("两边互相连不上(ICE 状态 $iceState;多半是有一边的网络不让 UDP 通过)")
+                throw NoUdpPath("两边互相连不上(ICE 状态 $iceState;多半是有一边的网络不让 UDP 通过)")
             }
             Logger.i(
                 TAG,
@@ -150,10 +153,10 @@ class DirectLink(private val code: LinkCode) {
     /**
      * 发一个请求,等应答收齐(阻塞)。
      * @param timeoutMs 从发出到收齐的总时限
-     * @throws Dropped 连接在收到任何应答之前断了
+     * @throws LinkDropped 连接在收到任何应答之前断了
      * @throws IOException 超时、电脑端报错、中途断了
      */
-    fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long): DcHttp.Response {
+    override fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long): DcHttp.Response {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         val rid = nextRid.getAndIncrement()
         val queue = LinkedBlockingQueue<Any>()
@@ -161,14 +164,14 @@ class DirectLink(private val code: LinkCode) {
         var gotAny = false
         try {
             // 先登记再看状态:在这之后断开的,断开的那一刻会往 queue 里放 CLOSED
-            if (!channelOpen) throw Dropped("直连已经断开")
+            if (!channelOpen) throw LinkDropped("直连已经断开")
             for (frame in DcHttp.requestFrames(rid, method, path, headers, body)) send(frame, deadline)
             val collector = DcHttp.Collector()
             while (true) {
                 val left = deadline - SystemClock.elapsedRealtime()
                 val msg = (if (left > 0) queue.poll(left, TimeUnit.MILLISECONDS) else null)
                     ?: throw IOException("等了 ${timeoutMs / 1000} 秒没有收齐应答")
-                if (msg === CLOSED) throw if (gotAny) IOException("直连中途断了") else Dropped("直连断了")
+                if (msg === CLOSED) throw if (gotAny) IOException("直连中途断了") else LinkDropped("直连断了")
                 gotAny = true
                 collector.accept(msg as DcHttp.Frame)?.let { return it }
             }
@@ -181,9 +184,9 @@ class DirectLink(private val code: LinkCode) {
     private fun send(message: ByteArray, deadline: Long) {
         while (true) {
             synchronized(lock) {
-                val channel = dc?.takeIf { channelOpen } ?: throw Dropped("直连已经断开")
+                val channel = dc?.takeIf { channelOpen } ?: throw LinkDropped("直连已经断开")
                 if (channel.bufferedAmount() <= MAX_BUFFERED) {
-                    if (!channel.send(DataChannel.Buffer(ByteBuffer.wrap(message), true))) throw Dropped("直连发不出去")
+                    if (!channel.send(DataChannel.Buffer(ByteBuffer.wrap(message), true))) throw LinkDropped("直连发不出去")
                     return
                 }
             }
@@ -193,7 +196,7 @@ class DirectLink(private val code: LinkCode) {
     }
 
     /** 关掉并释放。可以重复调用;之后这个实例不能再用。 */
-    fun close() {
+    override fun close() {
         channelOpen = false
         synchronized(lock) {
             dc?.let {

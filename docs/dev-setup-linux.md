@@ -125,7 +125,21 @@ adb -s emulator-5554 shell "run-as com.jetzhu.aac.debug sh -c 'cat > files/link.
 # 3. 让 App 只凭直连码调用一次,看日志里的"直连已建立"和"走 直连"
 adb -s emulator-5554 shell am force-stop com.jetzhu.aac.debug
 bash scripts/dev.sh action llm_local --es model 模型名 --es link_file link.txt
+# 4. 中继:跳过打洞再调一次,看"中继已接通"和"走 中继"(这个开关到进程结束前一直有效;--ez udp_off false 关掉)
+adb -s emulator-5554 shell am force-stop com.jetzhu.aac.debug
+bash scripts/dev.sh action llm_local --ez udp_off true
 ```
+
+- 碰头点要邀请码(这台机器上的就是):先发一个,放到 `companion/data/link_invite.txt`(只有自己能读),再起直连服务、再生成直连码。
+  邀请码会被打进直连码。`bash meeting-point/install.sh invite add <名字> --out <文件>` 发的时候不在屏幕上显示。
+  **邀请码和直连码一样是钥匙**:不放在命令行上,不贴进日志。
+- 要看"网络真的不让 UDP 通过时自己退到中继",在模拟器里把 UDP 挡掉(DNS 留着),测完删掉这两条规则:
+  `adb root`,然后 `adb shell 'iptables -I OUTPUT -p udp ! --dport 53 -j DROP; ip6tables -I OUTPUT -p udp ! --dport 53 -j DROP'`
+  (删:把 `-I` 换成 `-D`)。第一次调用会先花几秒发现打洞不通,之后 5 分钟内直接走中继。
+- 二维码:`bash scripts/dev.sh companion-link code --qr`(终端要够大,大约 65 列 × 36 行),或 `code --qr-png <文件>`。
+  App 里是 设置 → 自己的模型 →「扫码填入直连码」。模拟器的摄像头默认是一块动的色块,扫不了码;
+  真要在模拟器上扫,得用 `-camera-back virtualscene` 启动(`AAC_EMU_FLAGS`),并把二维码图片挂成虚拟场景里的一张海报
+  (改模拟器安装目录下的 `resources/Toren1BD.posters`,测完改回去)。软件渲染下这样启动不太稳,系统界面可能报无响应,等一下就好。
 
 - **直连码就是钥匙**,不要放在命令行上、不要贴进日志:用上面的 `link_file`(模型服务的 key 同理,用 `key_file`)。
 - 带着 debug 动作启动的 App 不显示界面;要看设置页,先 `force-stop`,再不带动作启动。
@@ -163,7 +177,12 @@ adb shell "run-as com.jetzhu.aac.debug sh -c 'rm -f files/link.txt'"
 bash meeting-point/install.sh status     # 在不在跑
 bash meeting-point/install.sh install    # 改了 meeting-point/meetingpoint.py 以后,重新装一次才生效
 bash meeting-point/install.sh logs
+bash meeting-point/install.sh invite list                      # 有哪些邀请码(只有编号、日期、状态、名字)
+bash meeting-point/install.sh invite add <名字> --out <文件>    # 发一个,写进文件,不显示
+bash meeting-point/install.sh invite revoke <编号或名字>        # 作废;一两秒内生效,正连着的中继会被断开
 ```
+
+装好的服务要邀请码:信箱和中继都是,没有有效邀请码的请求一律 401。测试时发一个临时的,测完作废。
 
 ## 7. 还没有的
 
@@ -171,4 +190,4 @@ bash meeting-point/install.sh logs
 - 调真模型的测试:没有。用哪个模型是 App 里的用户配置(云端 key,或自己模型的地址),仓库里不放 key。
   自动测试用 MockWebServer 冒充一个 OpenAI 兼容的服务;在模拟器上手动验证可以在宿主机起一个模型服务(或假的),用上面的 `llm_local` 动作指过去。
   这台机器没有 GPU,跑不了像样的本地模型;要评估笔记和回答的质量,需要 jet 提供一个可用的端点。
-- companion 的测试只有两个脚本:转写 daemon 的冒烟测试,和直连的测试(`tests/link_test.py`,本机回环上建真的数据通道)。碰头点另有自己的自检(`meeting-point/selftest.py`)。三个都由 `dev.sh companion-test` 和 `check` 跑。
+- companion 的测试只有两个脚本:转写 daemon 的冒烟测试,和直连的测试(`tests/link_test.py`,本机回环上建真的数据通道、真的走一遍中继,加上二维码的点阵样本)。碰头点另有自己的自检(`meeting-point/selftest.py`)。三个都由 `dev.sh companion-test` 和 `check` 跑。

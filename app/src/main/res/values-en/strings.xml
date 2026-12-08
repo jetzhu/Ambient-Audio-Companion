@@ -81,8 +81,13 @@
     <string name="set_local_llm_key">API key (optional)</string>
     <string name="set_local_llm_link">Link code (optional)</string>
     <string name="set_local_llm_link_ok">Direct link: when none of the addresses answers, connects straight to your computer without Tailscale. The two sides meet at %1$s; after that nothing passes through it.</string>
+    <string name="set_local_llm_link_scan">Scan the link code</string>
+    <string name="set_local_llm_link_scan_prompt">Point at the link code QR shown on your computer</string>
+    <string name="set_local_llm_link_scan_bad">That QR code is not a link code. On your computer run the link service with code --qr and scan the QR it shows.</string>
     <string name="set_local_llm_link_bad">Not a valid link code. It starts with aaclink1. and must be copied whole from the computer.</string>
     <string name="set_local_llm_used_link">the direct link</string>
+    <string name="set_local_llm_link_ok_relay">Direct link: when none of the addresses answers, connects straight to your computer without Tailscale. The two sides meet at %1$s; after that nothing passes through it. On a network that does not allow a direct connection, traffic is relayed through %1$s instead: it is encrypted and the relay cannot read it.</string>
+    <string name="set_local_llm_used_relay">the relay (through the meeting point, encrypted)</string>
     <string name="set_local_llm_will_call">Will call %1$s</string>
     <string name="set_local_llm_will_call_http">Will call %1$s (plain HTTP: encrypted by Tailscale when it goes over Tailscale; not encrypted on an ordinary LAN)</string>
     <string name="set_local_llm_bad_url">Not a valid address. Example: http://192.168.1.20:11434</string>
@@ -310,7 +315,7 @@
     <string name="consent_do_4">4. When you ask a question, the AI you configured answers from your transcripts</string>
     <string name="consent_data_title">Where data goes</string>
     <string name="consent_data_1">✓ With default settings, audio and transcripts are processed and stored only on this phone. We run no server and collect none of your data.</string>
-    <string name="consent_data_2">⚠ Asking — the transcript text of the chosen period is sent to the AI you configured: a cloud provider (Anthropic Claude / Google Gemini / OpenRouter), or your own model at the address you entered</string>
+    <string name="consent_data_2">⚠ Asking — the transcript text of the chosen period is sent to the AI you configured: a cloud provider (Anthropic Claude / Google Gemini / OpenRouter), or your own model at the address you entered. If you gave your own model a link code: when the address cannot be reached the app connects straight to your computer; on a network that does not allow that, the traffic is relayed through the meeting point (a machine in between), encrypted end to end so the meeting point cannot read it</string>
     <string name="consent_data_3">⚠ Cloud transcription (the “Best quality” profile, or re-pass set to cloud) — audio is sent to Google Gemini or Alibaba Cloud DashScope</string>
     <string name="consent_data_4">⚠ Cloud translation (the “Fastest” and “Best quality” profiles, or translation backend set to cloud) — transcript text is sent to the AI you configured, as above</string>
     <string name="consent_data_5">⚠ Your own PC — once paired, audio is sent over an encrypted connection to the computer you paired</string>

@@ -146,6 +146,10 @@ dependencies {
     // 直连(link 包):WebRTC 数据通道。只用数据通道,不用它的音视频
     implementation(libs.webrtc)
 
+    // 扫直连码的二维码(设置 →「扫码」):相机取景 + 本机识别,画面不保存、不上传
+    implementation(libs.zxing.embedded)
+    implementation(libs.zxing.core)
+
     // ML Kit 端侧翻译(②输出翻译,默认关;zh↔en 语言包各 ~30MB 按需下,离线)
     implementation("com.google.mlkit:translate:17.0.3")
 

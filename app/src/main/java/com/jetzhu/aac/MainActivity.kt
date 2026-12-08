@@ -227,12 +227,13 @@ class MainActivity : ComponentActivity() {
                 // 自己的模型连通性自测(模拟器上宿主机是 10.0.2.2):
                 //   adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity \
                 //     --es aac_action llm_local [--ei slot 2] [--es url http://10.0.2.2:8089 --es model test [--es key K]
-                //       [--es url2 …] [--es url3 …] [--es link_file 文件名]]
+                //       [--es url2 …] [--es url3 …] [--es link_file 文件名]] [--ez udp_off true]
                 // 带 model 和(url 或直连码)时先保存到这一档(slot 1 或 2,默认 1);不带则用已保存的。
                 // url2 / url3 = 同一个模型的其它地址(排在 url 后面,哪个通用哪个)。
                 // link_file = 直连码所在的文件(在 App 自己的 files 目录下)。直连码是钥匙,不要放在命令行上:
                 //   adb shell "run-as com.jetzhu.aac.debug sh -c 'cat > files/link.txt'" < 直连码文件
                 // (--es link <直连码> 也认,只给一次性的测试码用。)key_file 同理:模型服务的 key 放在文件里。
+                // udp_off = 跳过打洞、直接走中继(验证中继用;真机上没法让网络"不通 UDP")。进程结束前一直有效。
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     try {
@@ -263,7 +264,14 @@ class MainActivity : ComponentActivity() {
                         // 直连码不进日志,只写碰头点的主机名
                         val linkInfo = when {
                             cfg.linkCode == null -> "无"
-                            else -> com.jetzhu.aac.link.LinkCode.parse(cfg.linkCode)?.let { "有(碰头点 ${it.mailboxHost},STUN ${it.stun.size} 个)" } ?: "认不出"
+                            else -> com.jetzhu.aac.link.LinkCode.parse(cfg.linkCode)?.let {
+                                "有(碰头点 ${it.mailboxHost},STUN ${it.stun.size} 个,邀请码 ${if (it.invite != null) "有" else "无"})"
+                            } ?: "认不出"
+                        }
+                        if (intent.hasExtra("udp_off")) {
+                            val off = intent.getBooleanExtra("udp_off", false)
+                            com.jetzhu.aac.link.DirectLinks.debugSkipUdp(applicationContext, off)
+                            Logger.i(TAG, "llm_local 调试开关:跳过打洞 = $off")
                         }
                         Logger.i(
                             TAG,
@@ -280,7 +288,11 @@ class MainActivity : ComponentActivity() {
                         }
                         var t0 = System.currentTimeMillis()
                         val direct = provider.ask("你是连通性测试。", "请用一个字回复:好")
-                        val used = if (provider.usedLink) "直连" else provider.usedAddress
+                        val used = when {
+                            provider.usedRelay -> "中继"
+                            provider.usedLink -> "直连"
+                            else -> provider.usedAddress
+                        }
                         Logger.i(TAG, "llm_local $slot 单独调用(${System.currentTimeMillis() - t0} ms,走 $used): $direct")
                         Logger.i(TAG, "llm_local 链: ${ApiKeyStore.getLlmChain(applicationContext)}")
                         t0 = System.currentTimeMillis()

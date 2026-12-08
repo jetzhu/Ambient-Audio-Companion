@@ -22,3 +22,6 @@ faster-whisper>=1.0
 aiortc==1.17.2
 aioice==0.15.1
 aiohttp>=3.9
+# 把直连码画成二维码给手机扫(link/qr.py)。纯 Python,没有别的依赖。
+# 版本范围收着:tests/link_test.py 里有一份点阵样本,编码器换了选法样本要跟着换。
+segno>=1.6,<2

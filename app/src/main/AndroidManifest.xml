@@ -80,6 +80,12 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- 扫直连码的二维码(设置 →「扫码」)用的取景界面,来自 zxing-android-embedded。库里默认只许横屏,这里改成跟着手机转。
+             相机权限(CAMERA)由这个库的清单带进来,只在用户点「扫码」时才申请;App 不拍照、不录像、不保存画面。 -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            tools:replace="screenOrientation" />
     </application>
 
 </manifest>

@@ -4,6 +4,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.link.DcHttp
+import com.jetzhu.aac.link.LinkChannel
+import com.jetzhu.aac.link.LinkReply
 import com.jetzhu.aac.link.LinkUnavailable
 import com.jetzhu.aac.tailscale.TailscaleWake.Recovery
 import com.jetzhu.aac.tailscale.TailscaleWake.Recovery.Outcome
@@ -188,10 +190,10 @@ class LinkPathTest {
 
     private var sent: Sent? = null
 
-    private fun viaLink(key: String? = "sk-own", respond: () -> DcHttp.Response) =
+    private fun viaLink(key: String? = "sk-own", via: LinkChannel.Via = LinkChannel.Via.UDP, respond: () -> DcHttp.Response) =
         LinkLlmProvider("qwen2.5:14b", key) { path, headers, body ->
             sent = Sent(path, headers, String(body))
-            respond()
+            LinkReply(respond(), via)
         }
 
     private fun ok(json: String) = DcHttp.Response(200, mapOf("content-type" to "application/json"), json.toByteArray())
@@ -207,6 +209,26 @@ class LinkPathTest {
         assertTrue(s.body, """"model":"qwen2.5:14b"""" in s.body)
         assertTrue(s.body, """{"role":"system","content":"你是测试。"}""" in s.body)
         assertTrue(s.body, """{"role":"user","content":"说:好"}""" in s.body)
+    }
+
+    @Test
+    fun the_provider_and_the_guard_report_whether_the_relay_was_used() {
+        val good = """{"choices":[{"message":{"role":"assistant","content":"好"}}]}"""
+        for (via in LinkChannel.Via.values()) {
+            val link = viaLink(via = via) { ok(good) }
+            val guard = ReachabilityGuardedProvider(routes = emptyList(), target = "", link = link, check = { error("没有地址,不该探测") })
+            assertTrue(runBlocking { guard.ask("s", "u") } is AacResult.Success)
+            assertEquals(via, link.lastVia)
+            assertTrue(guard.usedLink)
+            assertEquals(via == LinkChannel.Via.RELAY, guard.usedRelay)
+        }
+        val down = viaLink { throw LinkUnavailable("打洞:不通;中继:电脑端没有在中继上等着") }
+        val guard = ReachabilityGuardedProvider(routes = emptyList(), target = "", link = down, check = { error("不该探测") })
+        val failure = runBlocking { guard.ask("s", "u") } as AacResult.Failure
+        assertTrue(failure.error.message, "中继" in failure.error.message)
+        assertNull(down.lastVia)
+        assertFalse(guard.usedLink)
+        assertFalse(guard.usedRelay)
     }
 
     @Test

@@ -37,6 +37,32 @@ class LinkProtocolTest {
     }
 
     @Test
+    fun linkCode_carriesTheInvitationCode() {
+        val c = LinkCode("https://example.org/aac-mailbox", SECRET, emptyList(), "aacinv1.TTTTTTTTTTTTTTTTTTTTTTTT")
+        assertEquals("aacinv1.TTTTTTTTTTTTTTTTTTTTTTTT", LinkCode.parse(c.encode())!!.invite)
+        // 电脑端(linkcode.py)生成的样本:同一个测试密钥,带邀请码
+        val fromComputer = LinkCode.parse(code("""{"m":"https://example.org/aac-mailbox","s":"$SECRET","t":[],"i":"aacinv1.TTTTTTTTTTTTTTTTTTTTTTTT"}"""))
+        assertEquals("aacinv1.TTTTTTTTTTTTTTTTTTTTTTTT", fromComputer!!.invite)
+        assertNull("没有邀请码的直连码照样认", LinkCode.parse(LinkCode("https://example.org/x", SECRET, emptyList()).encode())!!.invite)
+        assertFalse("没有邀请码时不写这一项", "\"i\"" in String(java.util.Base64.getUrlDecoder().decode(
+            LinkCode("https://example.org/x", SECRET, emptyList()).encode().removePrefix(LinkCode.PREFIX))))
+    }
+
+    @Test
+    fun linkCode_dropsAnInvitationCodeThatCouldNotGoIntoAHeader() {
+        for (bad in listOf("short", "has space in it", "line\\nbreak-xxxxxxxx", "x".repeat(200), "引号\"xxxxxxxx")) {
+            val json = kotlinx.serialization.json.buildJsonObject {
+                put("m", kotlinx.serialization.json.JsonPrimitive("https://example.org/x"))
+                put("s", kotlinx.serialization.json.JsonPrimitive(SECRET))
+                put("i", kotlinx.serialization.json.JsonPrimitive(bad))
+            }.toString()
+            val c = LinkCode.parse(code(json))
+            assertNotNull("直连码本身还是认的", c)
+            assertNull(bad, c!!.invite)
+        }
+    }
+
+    @Test
     fun linkCode_trailingSlashAndUnknownFieldsAreFine() {
         val c = LinkCode.parse(code("""{"m":"https://example.org/aac-mailbox/","s":"$SECRET","t":[],"future":1}"""))
         assertEquals("https://example.org/aac-mailbox", c!!.mailbox)

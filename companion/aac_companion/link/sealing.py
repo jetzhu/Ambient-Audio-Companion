@@ -1,7 +1,8 @@
 """用配对密钥把交给碰头点的连接信息封起来。碰头点看到的只有这里产出的东西。
 
     密钥    HKDF-SHA256(ikm=配对密钥, salt=b"p2plink-proto/v1", info=标签, 32 字节)
-            标签:"seal/offer"、"seal/answer"、"topic/offer"、"topic/answer"
+            标签:"seal/offer"、"seal/answer"、"topic/offer"、"topic/answer",
+                  以及中继那条路用的 "topic/tunnel"、"tunnel/psk"(见 relay.py)
     信箱名  offer 的  = hex(key("topic/offer"))[:40]                      (每个配对固定)
             answer 的 = hex(HMAC-SHA256(key("topic/answer"), sid))[:40]   (每次连接一个)
     封好的  0x01 || nonce(12) || AES-256-GCM(key, nonce, 明文, aad)
@@ -61,6 +62,8 @@ class Pairing:
         self._k = {"offer": _hkdf(secret, b"seal/offer"), "answer": _hkdf(secret, b"seal/answer")}
         self.offer_topic = _hkdf(secret, b"topic/offer").hex()[:40]
         self._answer_topic_key = _hkdf(secret, b"topic/answer")
+        self.relay_topic = _hkdf(secret, b"topic/tunnel").hex()[:40]   # 中继上用的信箱名
+        self.relay_psk = _hkdf(secret, b"tunnel/psk")                  # 中继通道密钥协商里的预共享密钥
         self._seen: dict[bytes, float] = {}  # nonce -> 收下的时间
         self._now = now
 

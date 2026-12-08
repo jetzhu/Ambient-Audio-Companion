@@ -13,6 +13,8 @@ kotlinxSerialization = "1.7.1"
 navigationCompose = "2.7.7"
 vadWebrtc = "2.0.7"
 webrtc = "150.7871.09"
+zxingEmbedded = "4.3.0"
+zxingCore = "3.4.1"
 junit = "4.13.2"
 robolectric = "4.13"
 androidxTestCore = "1.6.1"
@@ -53,6 +55,9 @@ vad-webrtc = { group = "com.github.gkonovalov.android-vad", name = "webrtc", ver
 
 # 直连(link 包):WebRTC 数据通道,不靠 Tailscale 连到自己的电脑。预编译的 libwebrtc(Maven Central)
 webrtc = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtc" }
+# 扫直连码的二维码(设置 →「扫码」)。ZXing:纯本机识别,不联网,不需要 Google Play 服务
+zxing-embedded = { group = "com.journeyapps", name = "zxing-android-embedded", version.ref = "zxingEmbedded" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 # 测试。同一套测试(app/src/sharedTest)两处跑:
 #   JVM(Robolectric 提供真实的 SQLite,不需要手机)和 真机 / 模拟器(androidTest)

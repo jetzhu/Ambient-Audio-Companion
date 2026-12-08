@@ -15,7 +15,10 @@ import java.util.Base64
  * - **配对密钥**:两边各自用它把连接信息封起来,碰头点打不开、也伪造不了(见 [Sealing]);
  * - **STUN 服务器**:各自去问一句"我的公网地址是什么"。
  *
- * 格式:`aaclink1.` + base64url(JSON `{"m": 碰头点, "s": 密钥, "t": [stun…]}`)。
+ * - **邀请码**(可以没有):碰头点的主人发的。碰头点要邀请码时,手机每次找它都带上;中继只给带邀请码的用。
+ *   它管的是"谁可以用这个碰头点",不是"连到哪台电脑"(那是配对密钥的事)。
+ *
+ * 格式:`aaclink1.` + base64url(JSON `{"m": 碰头点, "s": 密钥, "t": [stun…], "i": 邀请码}`)。
  *
  * **直连码就是钥匙**:拿到它的人能冒充手机去连那台电脑。不写日志,界面上不显示全文。
  */
@@ -26,18 +29,21 @@ class LinkCode(
     val secret: String,
     /** 如 `stun:example.org:3478`;可以为空(那就只有两边在同一个网络里才连得上) */
     val stun: List<String>,
+    /** 碰头点的邀请码;没有时碰头点若要邀请码就连不上,而且没有中继可走 */
+    val invite: String? = null,
 ) {
     /** 界面上给用户看的:碰头点的主机名 */
     val mailboxHost: String get() = mailbox.toHttpUrlOrNull()?.host ?: mailbox
 
     fun encode(): String =
-        PREFIX + B64_ENCODE.encodeToString(JSON.encodeToString(Wire(mailbox, secret, stun)).toByteArray())
+        PREFIX + B64_ENCODE.encodeToString(JSON.encodeToString(Wire(mailbox, secret, stun, invite)).toByteArray())
 
     @Serializable
     private class Wire(
         @SerialName("m") val mailbox: String = "",
         @SerialName("s") val secret: String = "",
         @SerialName("t") val stun: List<String> = emptyList(),
+        @SerialName("i") val invite: String? = null,
     )
 
     companion object {
@@ -46,6 +52,9 @@ class LinkCode(
         /** 最多认几个 STUN 服务器 */
         private const val MAX_STUN = 4
         private val STUN_URL = Regex("""stuns?:[A-Za-z0-9.\-\[\]:]+""")
+
+        /** 邀请码会原样放进请求头,所以只认这些字符 */
+        private val INVITE = Regex("""[A-Za-z0-9._\-]{8,128}""")
         private val JSON = Json { ignoreUnknownKeys = true }
         private val B64_ENCODE = Base64.getUrlEncoder().withoutPadding()
 
@@ -64,7 +73,8 @@ class LinkCode(
                 if (!url.isHttps && !LocalLlmEndpoint.isPrivateHost(url.host)) return null
                 if (decodeBase64Url(wire.secret).size < 32) return null
                 val stun = wire.stun.map { it.trim() }.filter { STUN_URL.matches(it) }.distinct().take(MAX_STUN)
-                LinkCode(url.toString().trimEnd('/'), wire.secret, stun)
+                val invite = wire.invite?.trim()?.takeIf { INVITE.matches(it) }
+                LinkCode(url.toString().trimEnd('/'), wire.secret, stun, invite)
             } catch (e: Exception) { // 不是 base64 / 不是 JSON
                 null
             }

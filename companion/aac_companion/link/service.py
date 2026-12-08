@@ -25,9 +25,10 @@ from aiortc import RTCConfiguration, RTCDataChannel, RTCIceServer, RTCPeerConnec
 
 from . import dcproto as P
 from . import linkcode
-from .netutil import (MailboxClient, advertise_public_address, candidate_summary, lan_address, pin_link_port,
-                      public_ip_from_stun, resolve_ipv4, selected_pair_label, stun_host, stun_reported_private,
-                      tune_gathering)
+from .netutil import (MailboxClient, MailboxRefused, advertise_public_address, candidate_summary, lan_address,
+                      pin_link_port, public_ip_from_stun, resolve_ipv4, selected_pair_label, stun_host,
+                      stun_reported_private, tune_gathering)
+from .relay import MAX_WS_MESSAGE, accept, invite_headers, relay_url
 from .sealing import Pairing, SealError, new_secret
 
 log = logging.getLogger("aac.link")
@@ -38,6 +39,9 @@ FORWARD_RESPONSE_HEADERS = {"content-type"}
 MAX_REQUEST_BODY = 2 * 1024 * 1024
 MAX_OPEN_REQUESTS = 8
 MAX_SESSIONS = 8                    # 同时最多几条连接;再来新的,最老的那条让位
+RELAY_LISTENERS = 2                 # 在中继上同时等着的连接数(一条被手机接走以后,马上补一条)
+MAX_RELAY_SESSIONS = 4              # 同时最多几条走中继的连接
+RELAY_IDLE_S = 150                  # 中继通道上这么久没有消息就关(碰头点那边 120 秒也会断)
 SEND_HIGH_WATER = 1024 * 1024       # 发送缓冲里积到这么多就先停一停
 SEND_LOW_WATER = 256 * 1024
 UPSTREAM_TIMEOUT_S = 330            # 模型出一段回答可能要几分钟;手机那边等 300 秒
@@ -57,9 +61,10 @@ class LinkSettings:
     public_name: str | None = None  # 这台电脑的公网域名(没有就不填)
     ice_skip: list[str] = field(default_factory=lambda: DEFAULT_ICE_SKIP.split(","))
     gather_timeout: float = 2.0
+    invite: str | None = None       # 碰头点的邀请码(碰头点的主人发的);有它才能用中继
 
     def link_code(self) -> str:
-        return linkcode.make(self.mailbox, self.secret, self.stun)
+        return linkcode.make(self.mailbox, self.secret, self.stun, self.invite)
 
 
 def load_or_create_secret(data_dir: Path) -> str:
@@ -92,7 +97,18 @@ def load_settings(data_dir: Path, env=os.environ) -> LinkSettings:
         public_name=(env.get("AAC_LINK_PUBLIC_NAME") or "").strip() or None,
         ice_skip=[s.strip() for s in env.get("AAC_LINK_ICE_SKIP", DEFAULT_ICE_SKIP).split(",") if s.strip()],
         gather_timeout=float(env.get("AAC_LINK_GATHER_TIMEOUT") or 2.0),
+        invite=load_invite(data_dir, env),
     )
+
+
+def load_invite(data_dir: Path, env=os.environ) -> str | None:
+    """碰头点的邀请码:环境变量 AAC_LINK_INVITE,或者 data/link_invite.txt 里的那一行。没有就是 None。"""
+    invite = (env.get("AAC_LINK_INVITE") or "").strip()
+    if not invite:
+        path = data_dir / "link_invite.txt"
+        if path.exists():
+            invite = path.read_text().strip()
+    return invite or None
 
 
 def check_path(path: str, prefixes: list[str]) -> str | None:
@@ -116,8 +132,8 @@ def check_path(path: str, prefixes: list[str]) -> str | None:
     return None
 
 
-class Session:
-    """一条手机连上来的连接,和在它的数据通道上跑着的请求。"""
+class Forwarder:
+    """一部手机发来的请求,不管它走的是哪条路(打洞直连的数据通道,或者中继通道):收齐、检查、转给上游、把应答送回去。"""
 
     def __init__(self, service: "LinkService", sid: str):
         self.service = service
@@ -125,9 +141,6 @@ class Session:
         self.requests: dict[int, dict] = {}
         self.tasks: set[asyncio.Task] = set()
         self.t0 = time.monotonic()
-        self.pc = RTCPeerConnection(service.rtc_config)
-        self.pc.on("datachannel", self.on_datachannel)
-        self.pc.on("connectionstatechange", self.on_state)
 
     def tag(self) -> str:
         return f"[{self.sid[:6]}]"
@@ -139,43 +152,6 @@ class Session:
         task = asyncio.ensure_future(coro)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-
-    async def on_state(self) -> None:
-        state = self.pc.connectionState
-        if state == "connected":
-            log.info("%s 连上了(+%d ms),走的是 %s", self.tag(), self.ms(), selected_pair_label(self.pc))
-        elif state in ("failed", "closed", "disconnected"):
-            log.info("%s 连接结束:%s(+%d ms)", self.tag(), state, self.ms())
-            await self.close()
-
-    async def close(self) -> None:
-        self.service.sessions.pop(self.sid, None)
-        for t in list(self.tasks):
-            t.cancel()
-        await self.pc.close()
-
-    def on_datachannel(self, channel: RTCDataChannel) -> None:
-        if channel.label != P.LABEL:
-            log.info("%s 不认识的数据通道 %r,关掉", self.tag(), channel.label[:40])
-            channel.close()
-            return
-        channel.bufferedAmountLowThreshold = SEND_LOW_WATER
-        drained = asyncio.Event()
-        channel.on("bufferedamountlow", drained.set)
-
-        async def send(data: bytes) -> None:
-            if channel.bufferedAmount > SEND_HIGH_WATER:
-                drained.clear()
-                await drained.wait()
-            channel.send(data)
-
-        @channel.on("message")
-        def on_message(message) -> None:
-            try:
-                mtype, rid, payload = P.parse(message)
-            except ValueError:
-                return
-            self.dispatch(mtype, rid, payload, send)
 
     def dispatch(self, mtype: int, rid: int, payload: bytes, send) -> None:
         if mtype == P.REQ_HEAD:
@@ -242,6 +218,89 @@ class Session:
             except Exception:
                 pass
 
+class Session(Forwarder):
+    """一条手机打洞连上来的连接,和在它的数据通道上跑着的请求。"""
+
+    def __init__(self, service: "LinkService", sid: str):
+        super().__init__(service, sid)
+        self.pc = RTCPeerConnection(service.rtc_config)
+        self.pc.on("datachannel", self.on_datachannel)
+        self.pc.on("connectionstatechange", self.on_state)
+
+    async def on_state(self) -> None:
+        state = self.pc.connectionState
+        if state == "connected":
+            log.info("%s 连上了(+%d ms),走的是 %s", self.tag(), self.ms(), selected_pair_label(self.pc))
+        elif state in ("failed", "closed", "disconnected"):
+            log.info("%s 连接结束:%s(+%d ms)", self.tag(), state, self.ms())
+            await self.close()
+
+    async def close(self) -> None:
+        self.service.sessions.pop(self.sid, None)
+        for t in list(self.tasks):
+            t.cancel()
+        await self.pc.close()
+
+    def on_datachannel(self, channel: RTCDataChannel) -> None:
+        if channel.label != P.LABEL:
+            log.info("%s 不认识的数据通道 %r,关掉", self.tag(), channel.label[:40])
+            channel.close()
+            return
+        channel.bufferedAmountLowThreshold = SEND_LOW_WATER
+        drained = asyncio.Event()
+        channel.on("bufferedamountlow", drained.set)
+
+        async def send(data: bytes) -> None:
+            if channel.bufferedAmount > SEND_HIGH_WATER:
+                drained.clear()
+                await drained.wait()
+            channel.send(data)
+
+        @channel.on("message")
+        def on_message(message) -> None:
+            try:
+                mtype, rid, payload = P.parse(message)
+            except ValueError:
+                return
+            self.dispatch(mtype, rid, payload, send)
+
+
+class RelaySession(Forwarder):
+    """一部经中继连进来的手机。碰头点只是搬运;密钥协商和加解密在 relay.py。"""
+
+    async def run(self, ws, client_hello: bytes) -> None:
+        service = self.service
+        service.relay_sessions.add(self)          # 握手中的也算一条,免得一堆半开的连接挤进来
+        stream = None
+        try:
+            try:
+                stream = await accept(ws, client_hello, service.pairing.relay_psk)
+            except (SealError, asyncio.TimeoutError) as exc:
+                log.info("%s 中继:握手没通过(%s),关掉", self.tag(), exc or type(exc).__name__)
+                return
+            log.info("%s 中继:连上了(密钥协商 +%d ms)。流量经碰头点转发,内容是端到端加密的", self.tag(), self.ms())
+            while True:
+                try:
+                    message = await stream.recv(timeout=RELAY_IDLE_S)
+                except asyncio.TimeoutError:
+                    break
+                if message is None:
+                    break
+                try:
+                    mtype, rid, payload = P.parse(message)
+                except ValueError:
+                    continue
+                self.dispatch(mtype, rid, payload, stream.send)
+        except SealError as exc:
+            log.info("%s 中继:断开(%s)", self.tag(), exc)
+        finally:
+            service.relay_sessions.discard(self)
+            for t in list(self.tasks):
+                t.cancel()
+            await ws.close()
+            if stream is not None:
+                log.info("%s 中继:连接结束(+%d ms)", self.tag(), self.ms())
+
 
 class LinkService:
     def __init__(self, settings: LinkSettings):
@@ -249,6 +308,9 @@ class LinkService:
         self.pairing = Pairing(settings.secret)
         self.rtc_config = RTCConfiguration(iceServers=[RTCIceServer(urls=u) for u in settings.stun])
         self.sessions: dict[str, Session] = {}
+        self.relay_sessions: set[RelaySession] = set()
+        self.relay_count = 0
+        self.relay_ready = asyncio.Event()   # 至少有一条连接在中继上等着了(测试用)
         self.http: aiohttp.ClientSession
         self.stun_host = stun_host(settings.stun)
         self.lan_ip = lan_address()
@@ -281,13 +343,18 @@ class LinkService:
         tune_gathering(s.ice_skip, s.gather_timeout)
         timeout = aiohttp.ClientTimeout(total=UPSTREAM_TIMEOUT_S, connect=10)
         async with aiohttp.ClientSession(timeout=timeout) as self.http:
-            box = MailboxClient(s.mailbox, self.http)
+            box = MailboxClient(s.mailbox, self.http, s.invite)
             topic = self.pairing.offer_topic
             if s.link_port and self.lan_ip:
                 pin_link_port(asyncio.get_running_loop(), self.lan_ip, s.link_port)
                 log.info("ICE 用 UDP %d 端口(路由器要把它转发到这台电脑)", s.link_port)
             log.info("直连服务启动:请求转给 %s(只允许 %s),碰头点 %s,STUN %d 个", s.upstream, s.allow,
                      urlsplit(s.mailbox).hostname, len(s.stun))
+            relay_tasks = []
+            if s.invite:
+                relay_tasks = [asyncio.ensure_future(self.relay_listen(n)) for n in range(RELAY_LISTENERS)]
+            else:
+                log.info("没有配邀请码(AAC_LINK_INVITE):只有打洞这一条路,打不通时没有中继可用")
             announced = False
             try:
                 while True:
@@ -297,6 +364,12 @@ class LinkService:
                         blob = await box.get(topic, wait=25 if announced else 1)
                     except asyncio.CancelledError:
                         raise
+                    except MailboxRefused as exc:
+                        why = "邀请码无效或已被作废(AAC_LINK_INVITE)" if exc.status == 401 else f"状态 {exc.status}"
+                        log.info("碰头点不让进:%s,30 秒后再试", why)
+                        announced = False
+                        await asyncio.sleep(30)
+                        continue
                     except Exception as exc:
                         log.info("碰头点连不上(%s),3 秒后再试", type(exc).__name__)
                         announced = False
@@ -308,8 +381,59 @@ class LinkService:
                     if blob is not None:
                         asyncio.ensure_future(self.answer(box, topic, blob))
             finally:
+                for task in relay_tasks:
+                    task.cancel()
                 for session in list(self.sessions.values()):
                     await session.close()
+
+    async def relay_listen(self, n: int) -> None:
+        """中继这条路:保持一条 WebSocket 在碰头点的中继上等着;有手机被接过来就服务它,同时换一条新的继续等。只往外连。"""
+        s = self.settings
+        url = relay_url(s.mailbox, self.pairing.relay_topic, "listen")
+        announced = False
+        while True:
+            try:
+                ws = await self.http.ws_connect(url, headers=invite_headers(s.invite), max_msg_size=MAX_WS_MESSAGE,
+                                                heartbeat=20, timeout=aiohttp.ClientWSTimeout(ws_close=5))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                status = getattr(exc, "status", None)
+                if status == 401:
+                    why, pause = "邀请码无效或已被作废(AAC_LINK_INVITE)", 60
+                elif status == 404:
+                    why, pause = "这个碰头点没有开中继", 300
+                elif status in (429, 503):
+                    why, pause = "中继那边名额满了", 30
+                else:
+                    why, pause = (f"状态 {status}" if status else type(exc).__name__), 5
+                if announced or n == 0:
+                    log.info("中继连不上:%s,%d 秒后再试", why, pause)
+                announced = False
+                self.relay_ready.clear()
+                await asyncio.sleep(pause)
+                continue
+            if not announced:
+                if n == 0:
+                    log.info("已经在中继上等着(打洞打不通的手机会从这里进来)")
+                announced = True
+            self.relay_ready.set()
+            try:
+                msg = await ws.receive()          # 一直等到有手机被接过来、发来 HELLO
+            except asyncio.CancelledError:
+                await ws.close()
+                raise
+            if msg.type != aiohttp.WSMsgType.BINARY:
+                await ws.close()                  # 碰头点重启、或者这条连接断了:过一会儿重新去等
+                await asyncio.sleep(1)
+                continue
+            if len(self.relay_sessions) >= MAX_RELAY_SESSIONS:
+                log.info("中继:连接太多,这一条不接")
+                await ws.close()
+                continue
+            self.relay_count += 1
+            session = RelaySession(self, f"r{self.relay_count:05d}")
+            asyncio.ensure_future(session.run(ws, msg.data))
 
     async def answer(self, box: MailboxClient, topic: str, blob: bytes) -> None:
         t0 = time.monotonic()

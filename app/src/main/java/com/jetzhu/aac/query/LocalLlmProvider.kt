@@ -5,6 +5,7 @@ import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.link.DirectLinks
+import com.jetzhu.aac.link.LinkChannel
 import com.jetzhu.aac.link.LinkCode
 import com.jetzhu.aac.link.LinkUnavailable
 import com.jetzhu.aac.tailscale.TailscaleWake
@@ -357,10 +358,14 @@ class ReachabilityGuardedProvider(
     var usedAddress: String? = null
         private set
 
-    /** 最近一次调用走的是不是直连 */
+    /** 最近一次调用走的是不是直连(打洞,或者中继) */
     @Volatile
     var usedLink: Boolean = false
         private set
+
+    /** 最近一次调用走的是不是中继(流量经过碰头点,内容端到端加密);是的话 [usedLink] 也是 true */
+    val usedRelay: Boolean
+        get() = usedLink && (link as? LinkLlmProvider)?.lastVia == LinkChannel.Via.RELAY
 
     override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
         usedAddress = null

@@ -81,8 +81,13 @@
     <string name="set_local_llm_key">API key(可不填)</string>
     <string name="set_local_llm_link">直连码(可不填)</string>
     <string name="set_local_llm_link_ok">直连:填的地址都连不上时,不靠 Tailscale 直接连到你的电脑。两边在 %1$s 碰头,之后的内容不经过它。</string>
+    <string name="set_local_llm_link_scan">扫码填入直连码</string>
+    <string name="set_local_llm_link_scan_prompt">对准电脑上显示的直连码二维码</string>
+    <string name="set_local_llm_link_scan_bad">扫到的不是直连码。在电脑上运行直连服务的 code --qr,扫它显示的那个二维码。</string>
     <string name="set_local_llm_link_bad">认不出这个直连码。它以 aaclink1. 开头,要从电脑端整段复制过来。</string>
     <string name="set_local_llm_used_link">直连</string>
+    <string name="set_local_llm_link_ok_relay">直连:填的地址都连不上时,不靠 Tailscale 直接连到你的电脑。两边在 %1$s 碰头,之后的内容不经过它。所在的网络不让直接连时,改由 %1$s 中转:内容是加密的,它看不到。</string>
+    <string name="set_local_llm_used_relay">中继(经碰头点中转,内容加密)</string>
     <string name="set_local_llm_will_call">将调用 %1$s</string>
     <string name="set_local_llm_will_call_http">将调用 %1$s(明文 HTTP:走 Tailscale 时由 Tailscale 加密;在普通局域网里是不加密的)</string>
     <string name="set_local_llm_bad_url">地址格式不对。例:http://192.168.1.20:11434</string>
@@ -310,7 +315,7 @@
     <string name="consent_do_4">4. 你提问时,用你配置的 AI 基于转写内容回答</string>
     <string name="consent_data_title">数据去向</string>
     <string name="consent_data_1">✓ 默认设置下,录音和转写只在这台手机上处理和保存。我们没有自己的服务器,不收集你的任何数据。</string>
-    <string name="consent_data_2">⚠ 提问 — 所选时段的转写文本会发给你配置的 AI:云端服务商(Anthropic Claude / Google Gemini / OpenRouter),或你自己填了地址的模型</string>
+    <string name="consent_data_2">⚠ 提问 — 所选时段的转写文本会发给你配置的 AI:云端服务商(Anthropic Claude / Google Gemini / OpenRouter),或你自己填了地址的模型。给自己的模型填了直连码时:连不上地址就直接连到你的电脑;所在的网络不让直接连时,经碰头点(一台中转的机器)转发,内容端到端加密,碰头点看不到</string>
     <string name="consent_data_3">⚠ 云端转写(「最高质量」预设,或把高质量重转设为云端)— 录音音频会发给 Google Gemini 或阿里云 DashScope</string>
     <string name="consent_data_4">⚠ 云端翻译(「极速」「最高质量」预设,或把翻译后端设为云端)— 转写文本会发给上面你配置的 AI</string>
     <string name="consent_data_5">⚠ 近端电脑 — 配对后,录音音频会经加密连接发到你配对的那台电脑</string>

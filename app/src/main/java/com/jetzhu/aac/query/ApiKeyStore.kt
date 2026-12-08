@@ -899,8 +899,9 @@ object ApiKeyStore {
      * (知情同意必须针对当前行为)。同步更新 docs/friend-test-kit/consent-form.md。
      * - 1:v0.1–v0.4.5 的原始文本(只说"问答经 Anthropic",未提云端转写/翻译/近端 PC)。
      * - 2:2026-12 重写 —— 按设置逐项说明音频/文本可能发往的云端服务商与近端 PC。
+     * - 3:2026-12-08 —— 自己的模型可以经直连到达;打洞不通时加密流量经碰头点中继(多了一台经手的机器,虽然它看不到内容)。
      */
-    const val CONSENT_VERSION = 2
+    const val CONSENT_VERSION = 3
 
     /**
      * 同意屏 — true 表示用户已确认**当前版本**的告知内容并可进入主界面。

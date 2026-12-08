@@ -2,7 +2,9 @@
 
     python -m aac_companion.link run            启动(前台;Ctrl-C 结束)
     python -m aac_companion.link code           生成直连码,写到 data/link-code.txt(只有自己能读),不显示
-    python -m aac_companion.link code --print   生成直连码并显示出来(给手机扫 / 抄;别让别人看到)
+    python -m aac_companion.link code --qr      把直连码显示成二维码,手机 App 的设置里点「扫码」(按回车后从屏幕上消失)
+    python -m aac_companion.link code --qr-png <文件>   二维码存成图片(只有自己能读;用完删掉)
+    python -m aac_companion.link code --print   生成直连码并显示出来(要手抄 / 复制时用;别让别人看到)
     python -m aac_companion.link new-secret     换一个配对密钥(原来的直连码全部作废,手机上要重新填)
 
 环境变量:
@@ -13,6 +15,8 @@
   AAC_LINK_PUBLIC_NAME     这台电脑的公网域名(没有就不填)
   AAC_LINK_ICE_SKIP        不用哪些网段的本机地址(默认是 Tailscale 的地址段)
   AAC_LINK_GATHER_TIMEOUT  等 STUN 应答最多几秒(默认 2)
+  AAC_LINK_INVITE          碰头点的邀请码(碰头点的主人发的,aacinv1.… 开头)。也可以写在 data/link_invite.txt 里。
+                           碰头点要邀请码时必填;有了它,打洞打不通时才有中继可走。它会被打进直连码,手机不用另外填。
 
 配对密钥在 data/link_secret.txt,第一次运行时生成。**直连码就是钥匙**,和密码一样对待。
 """
@@ -25,7 +29,7 @@ import stat
 import sys
 
 from ..config import DATA_DIR
-from . import linkcode
+from . import linkcode, qr
 from .sealing import new_secret
 from .service import LinkService, load_settings
 
@@ -59,7 +63,18 @@ def main(argv: list[str]) -> int:
         return 2
     if command == "code":
         code = settings.link_code()
-        if "--print" in argv:
+        if "--qr-png" in argv:
+            at = argv.index("--qr-png")
+            if at + 1 >= len(argv) or argv[at + 1].startswith("--"):
+                print("用法: code --qr-png <文件>", file=sys.stderr)
+                return 2
+            qr.save_png(code, argv[at + 1])
+            print(f"二维码已存到 {argv[at + 1]}(只有你能读)。它和直连码一样是钥匙:扫完就删,别发给别人。")
+        elif "--qr" in argv:
+            status = qr.show(code)
+            if status:
+                return status
+        elif "--print" in argv:
             print(code)
         else:
             out = DATA_DIR / "link-code.txt"

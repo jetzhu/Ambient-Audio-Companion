@@ -15,7 +15,8 @@ import javax.crypto.spec.SecretKeySpec
  *
  * ```
  * 密钥      HKDF-SHA256(ikm = 配对密钥, salt = "p2plink-proto/v1", info = 标签, 32 字节)
- *           标签:"seal/offer"、"seal/answer"、"topic/offer"、"topic/answer"
+ *           标签:"seal/offer"、"seal/answer"、"topic/offer"、"topic/answer",
+ *                 以及中继那条路用的 "topic/tunnel"、"tunnel/psk"(见 [RelayCipher])
  * 信箱名    offer 的  = hex(key("topic/offer"))[:40]                          (每个配对固定)
  *           answer 的 = hex(HMAC-SHA256(key("topic/answer"), sid))[:40]       (每次连接一个)
  * 封好的    0x01 || nonce(12) || AES-256-GCM(key, nonce, 明文, aad)
@@ -41,6 +42,12 @@ class Sealing(
     /** offer 放进哪个信箱 */
     val offerTopic: String
 
+    /** 中继上用的信箱名:电脑端在这个名字下等着,手机拨这个名字 */
+    val relayTopic: String
+
+    /** 中继通道密钥协商里的预共享密钥(证明两边都有配对密钥) */
+    internal val relayPsk: ByteArray
+
     private val random = SecureRandom()
     private val seenNonces = HashMap<String, Long>()
 
@@ -51,6 +58,8 @@ class Sealing(
         kAnswer = hkdf(secret, "seal/answer")
         kAnswerTopic = hkdf(secret, "topic/answer")
         offerTopic = hex(hkdf(secret, "topic/offer")).substring(0, 40)
+        relayTopic = hex(hkdf(secret, "topic/tunnel")).substring(0, 40)
+        relayPsk = hkdf(secret, "tunnel/psk")
     }
 
     fun newSid(): String = hex(ByteArray(16).also { random.nextBytes(it) })
@@ -115,7 +124,9 @@ class Sealing(
         private fun aad(kind: String, topic: String): ByteArray = "p2plink-proto/v1|$kind|$topic".toByteArray()
 
         /** HKDF-SHA256(RFC 5869),只取一个输出块(32 字节)。 */
-        private fun hkdf(ikm: ByteArray, label: String): ByteArray = hmac(hmac(SALT, ikm), label.toByteArray() + 1)
+        private fun hkdf(ikm: ByteArray, label: String): ByteArray = hkdf(ikm, SALT, label.toByteArray())
+
+        internal fun hkdf(ikm: ByteArray, salt: ByteArray, info: ByteArray): ByteArray = hmac(hmac(salt, ikm), info + 1)
 
         private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
             Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(data)

@@ -5,6 +5,9 @@
 #   bash meeting-point/install.sh status      在不在跑、开机会不会自己起来、本机能不能问到
 #   bash meeting-point/install.sh restart | stop | logs
 #   bash meeting-point/install.sh uninstall   停掉并去掉服务(装的那份拷贝留着,自己删)
+#   bash meeting-point/install.sh invite add <名字> | list | revoke <编号或名字>
+#                                             邀请码:谁可以用这个碰头点。没有邀请码的请求一律被拒,
+#                                             所以装好以后至少给自己发一个。发、作废都不用重启服务。
 #
 # 服务跑的是装过去的那份拷贝,不是这个仓库里的文件:改了仓库里的代码,要再跑一次 install 才生效。
 # 只在本机 127.0.0.1 上监听;对外的 HTTPS 由反向代理来做(见 README.md)。
@@ -65,6 +68,18 @@ cmd_status() {
     say "不登录也启动: 否 —— 要开机就自己起来,跑一次: loginctl enable-linger \"$USER\""
   fi
   say "本机问得到:  $(health)  (http://127.0.0.1:$PORT/healthz,200 是好的)"
+  local n=0
+  [ -x "$DEST/.venv/bin/python" ] && [ -f "$DEST/invites.json" ] && n="$(cmd_invite list 2>/dev/null | grep -c '有效' || true)"
+  if [ "${n:-0}" -gt 0 ]; then
+    say "有效的邀请码: $n 个"
+  else
+    say "有效的邀请码: 0 个 —— 现在谁都用不了。给自己发一个: bash meeting-point/install.sh invite add <名字>"
+  fi
+}
+
+cmd_invite() {
+  [ -x "$DEST/.venv/bin/python" ] || die "还没装:先跑 bash meeting-point/install.sh install"
+  "$DEST/.venv/bin/python" "$DEST/meetingpoint.py" invite --file "$DEST/invites.json" "$@"
 }
 
 case "${1:-status}" in
@@ -73,7 +88,8 @@ case "${1:-status}" in
   restart)   sc restart "$UNIT"; sleep 1; cmd_status ;;
   stop)      sc stop "$UNIT"; cmd_status ;;
   logs)      journalctl --user -u "$UNIT" -n "${2:-50}" --no-pager ;;
+  invite)    shift; cmd_invite "$@" ;;
   uninstall) sc disable --now "$UNIT" 2>/dev/null || true; rm -f "$UNIT_DIR/$UNIT"; sc daemon-reload
              say "服务已去掉。装的那份拷贝还在 $DEST,不要了可以自己删。" ;;
-  *) die "用法: install.sh install|status|restart|stop|logs|uninstall" ;;
+  *) die "用法: install.sh install|status|restart|stop|logs|uninstall|invite" ;;
 esac

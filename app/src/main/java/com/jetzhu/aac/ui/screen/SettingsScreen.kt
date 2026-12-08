@@ -54,6 +54,8 @@ import com.jetzhu.aac.R
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.LocaleManager
 import com.jetzhu.aac.link.LinkCode
+import com.jetzhu.aac.link.LinkCodeScan
+import com.journeyapps.barcodescanner.ScanContract
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.ClaudeProvider
 import com.jetzhu.aac.query.GeminiProvider
@@ -949,7 +951,11 @@ fun SettingsScreen() {
                             testOk = ok
                             // 有几条路(几个地址,或者还有直连)时,告诉用户这次走的是哪一条
                             val paths = cfg.addresses.size + if (LinkCode.parse(cfg.linkCode) != null) 1 else 0
-                            val used = (if (p.usedLink) context.getString(R.string.set_local_llm_used_link) else p.usedAddress)
+                            val used = when {
+                                p.usedRelay -> context.getString(R.string.set_local_llm_used_relay)
+                                p.usedLink -> context.getString(R.string.set_local_llm_used_link)
+                                else -> p.usedAddress
+                            }
                                 ?.takeIf { ok && paths > 1 }
                             testMessage = if (used != null) context.getString(R.string.set_local_llm_used, msg, used) else msg
                             testing = false
@@ -1362,6 +1368,15 @@ private fun OwnModelFields(
 ) {
     var showKey by remember { mutableStateOf(false) }
     var showLink by remember { mutableStateOf(false) }
+    // 扫码填直连码:扫到的不是直连码时,在下面说一句(扫到的内容本身不显示、不记)
+    var scanProblem by remember { mutableStateOf(false) }
+    val scanPrompt = stringResource(R.string.set_local_llm_link_scan_prompt)
+    val scanner = androidx.activity.compose.rememberLauncherForActivityResult(ScanContract()) { result ->
+        val scanned = result.contents ?: return@rememberLauncherForActivityResult      // 没扫就退出来了
+        val code = LinkCodeScan.accept(scanned)
+        scanProblem = code == null
+        if (code != null) onLink(code)
+    }
     val extraSlots = LocalLlmConfig.MAX_ADDRESSES - 1
     val more = List(extraSlots) { moreUrls.getOrElse(it) { "" } }
     AddressField(
@@ -1421,10 +1436,21 @@ private fun OwnModelFields(
             }
         },
     )
+    TextButton(onClick = { scanProblem = false; scanner.launch(LinkCodeScan.options(scanPrompt)) }) {
+        Text(stringResource(R.string.set_local_llm_link_scan))
+    }
+    if (scanProblem) {
+        Text(
+            stringResource(R.string.set_local_llm_link_scan_bad),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
     if (link.isNotBlank()) {
         val parsed = remember(link) { LinkCode.parse(link) }
         Text(
-            if (parsed != null) stringResource(R.string.set_local_llm_link_ok, parsed.mailboxHost)
+            if (parsed != null && parsed.invite != null) stringResource(R.string.set_local_llm_link_ok_relay, parsed.mailboxHost)
+            else if (parsed != null) stringResource(R.string.set_local_llm_link_ok, parsed.mailboxHost)
             else stringResource(R.string.set_local_llm_link_bad),
             style = MaterialTheme.typography.bodySmall,
             color = if (parsed != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,

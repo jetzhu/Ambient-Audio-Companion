@@ -2,12 +2,12 @@
 # 放到 ~/.config/systemd/user/ 并启用。开机不登录也要启动的话,这个用户要开 linger:
 #   loginctl enable-linger "$USER"
 [Unit]
-Description=AAC meeting point (rendezvous mailbox for the direct link) on 127.0.0.1:@PORT@
+Description=AAC meeting point (rendezvous mailbox and relay for the direct link) on 127.0.0.1:@PORT@
 After=network.target
 
 [Service]
 WorkingDirectory=@DEST@
-ExecStart=@DEST@/.venv/bin/python meetingpoint.py --host 127.0.0.1 --port @PORT@ --behind-proxy
+ExecStart=@DEST@/.venv/bin/python meetingpoint.py serve --host 127.0.0.1 --port @PORT@ --behind-proxy --invites @DEST@/invites.json
 Restart=always
 RestartSec=2
 Nice=10

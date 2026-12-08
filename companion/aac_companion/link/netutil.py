@@ -17,23 +17,34 @@ log = logging.getLogger("aac.link.net")
 class MailboxClient:
     """碰头点("信箱"):往一个信箱名下放一封封好的信,或者去取一封(可以让它等一会儿)。"""
 
-    def __init__(self, base_url: str, session: aiohttp.ClientSession):
+    def __init__(self, base_url: str, session: aiohttp.ClientSession, invite: str | None = None):
         self.base = base_url.rstrip("/")
         self.http = session
+        self.headers = {"Authorization": f"Bearer {invite}"} if invite else {}   # 碰头点的邀请码
 
     async def post(self, topic: str, blob: bytes) -> None:
-        async with self.http.post(f"{self.base}/m/{topic}", data=blob, timeout=aiohttp.ClientTimeout(total=10)) as r:
+        async with self.http.post(f"{self.base}/m/{topic}", data=blob, headers=self.headers,
+                                  timeout=aiohttp.ClientTimeout(total=10)) as r:
             if r.status != 204:
-                raise RuntimeError(f"碰头点不收({r.status})")
+                raise MailboxRefused(r.status)
 
     async def get(self, topic: str, wait: float) -> bytes | None:
         timeout = aiohttp.ClientTimeout(total=wait + 10)
-        async with self.http.get(f"{self.base}/m/{topic}", params={"wait": str(int(wait))}, timeout=timeout) as r:
+        async with self.http.get(f"{self.base}/m/{topic}", params={"wait": str(int(wait))}, headers=self.headers,
+                                 timeout=timeout) as r:
             if r.status == 200:
                 return await r.read()
             if r.status == 204:
                 return None
-            raise RuntimeError(f"碰头点报错({r.status})")
+            raise MailboxRefused(r.status)
+
+
+class MailboxRefused(RuntimeError):
+    """碰头点答了一个表示"不行"的状态码。401 = 没有邀请码,或者邀请码无效 / 被作废了。"""
+
+    def __init__(self, status: int):
+        super().__init__(f"碰头点不收({status})")
+        self.status = status
 
 
 # ---------------------------------------------------------------- 对 aioice 的调整
