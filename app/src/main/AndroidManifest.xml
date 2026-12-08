@@ -27,6 +27,11 @@
     <!-- 启动时自启（可选,玩具版先不用）-->
     <!-- <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /> -->
 
+    <!-- 连不上 Tailscale 里的地址时,要能看到并叫醒官方 Tailscale App(tailscale/TailscaleWake) -->
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+    </queries>
+
     <!--
         usesCleartextTraffic:用户可以把问答 / 翻译指向自己电脑上的模型(设置 → 自己的模型),
         这类服务(Ollama、LM Studio 等)默认是 HTTP。Android 的网络安全配置不能按网段放行,所以这里整体放开,

@@ -1,8 +1,10 @@
 package com.jetzhu.aac.query
 
+import android.content.Context
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.tailscale.TailscaleWake
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -77,6 +79,13 @@ object LocalLlmEndpoint {
         val chatUrl = url.newBuilder().encodedPath(chatPath).query(null).fragment(null)
             .username("").password("").build().toString()
         return Parsed.Ok(chatUrl, cleartext)
+    }
+
+    /** 用户填的地址指向的主机和端口(探测连通性用);地址不可用返回 null。 */
+    fun hostPort(input: String): Pair<String, Int>? {
+        val ok = parse(input) as? Parsed.Ok ?: return null
+        val url = ok.chatUrl.toHttpUrlOrNull() ?: return null
+        return url.host to url.port
     }
 
     /**
@@ -196,6 +205,21 @@ class LocalLlmProvider(
             if (cfg.model.isBlank()) return null
             return LocalLlmProvider(parsed.chatUrl, cfg.model.trim(), cfg.apiKey)
         }
+
+        /**
+         * 同上,但地址在 Tailscale 里时(100.x / *.ts.net)包一层 [TailnetGuardedProvider]:
+         * 调用前先确认连得上,连不上就请 Tailscale 连接。
+         * @param interactive 用户正等着结果(问答、设置里的"测试")
+         * @param wakeTailscale 设置里的开关
+         */
+        fun from(context: Context, cfg: LocalLlmConfig, interactive: Boolean, wakeTailscale: Boolean): LLMProvider? {
+            val provider = from(cfg) ?: return null
+            if (!wakeTailscale) return provider
+            val (host, port) = LocalLlmEndpoint.hostPort(cfg.url) ?: return provider
+            if (!TailscaleWake.isTailnetHost(host)) return provider
+            val app = context.applicationContext
+            return TailnetGuardedProvider(provider) { TailscaleWake.recover(app, host, port, interactive) }
+        }
     }
 }
 
@@ -223,3 +247,28 @@ private data class LocalResponse(
 private data class LocalChoice(
     val message: LocalMessage? = null,
 )
+
+/**
+ * 调用前先确认 Tailscale 里的地址连得上(见 [TailscaleWake])。
+ *
+ * 放在调用**之前**而不是失败之后:Tailscale 没连时,直接调用要等满连接超时才失败;
+ * 先探测一下只要一两秒,连着的时候几乎不花时间。
+ * 确认连不上(叫了也没起来)就直接失败,让兜底链落到下一档,不再白等一次超时。
+ */
+class TailnetGuardedProvider(
+    private val inner: LLMProvider,
+    private val wake: suspend () -> TailscaleWake.Recovery.Outcome,
+) : LLMProvider {
+    override val name: String get() = inner.name
+
+    override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
+        when (wake()) {
+            TailscaleWake.Recovery.Outcome.STILL_DOWN ->
+                return AacResult.Failure(AacError.Unknown("连不上自己的模型:Tailscale 没有连接(已请它连接;通知栏里点一下即可)"))
+            TailscaleWake.Recovery.Outcome.SKIPPED ->
+                return AacResult.Failure(AacError.Unknown("连不上自己的模型:Tailscale 没有连接"))
+            else -> Unit // 连得上、刚叫起来、没装 Tailscale:照常调用,结果由调用本身说了算
+        }
+        return inner.ask(systemPrompt, userMessage, model)
+    }
+}

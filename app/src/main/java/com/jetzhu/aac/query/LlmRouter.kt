@@ -43,7 +43,7 @@ object LlmRouter {
                 Logger.i(TAG, "限速跳过 ${id.name}${if (bulk) "(批量留余量)" else ""}")
                 continue
             }
-            val provider = build(context, id) ?: continue
+            val provider = build(context, id, bulk) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.ask(systemPrompt, userMessage)) {
                 is AacResult.Success -> {
@@ -74,7 +74,7 @@ object LlmRouter {
     }
 
     /** 用对应的 key 构造 provider;无 key 返回 null(由调用方跳过)。 */
-    private fun build(context: Context, id: ApiKeyStore.LlmProviderId): LLMProvider? = when (id) {
+    private fun build(context: Context, id: ApiKeyStore.LlmProviderId, bulk: Boolean): LLMProvider? = when (id) {
         ApiKeyStore.LlmProviderId.CLAUDE ->
             ApiKeyStore.getApiKey(context)?.let { ClaudeProvider(it, ApiKeyStore.getModel(context)) }
         ApiKeyStore.LlmProviderId.GEMINI ->
@@ -84,6 +84,9 @@ object LlmRouter {
                 OpenRouterProvider(it, ApiKeyStore.getOpenRouterModel(context))
             }
         ApiKeyStore.LlmProviderId.LOCAL ->
-            ApiKeyStore.getLocalLlm(context)?.let { LocalLlmProvider.from(it) }
+            ApiKeyStore.getLocalLlm(context)?.let {
+                // 地址在 Tailscale 里时,调用前先确认连得上,连不上就把 Tailscale 叫起来
+                LocalLlmProvider.from(context, it, interactive = !bulk, wakeTailscale = ApiKeyStore.getTailscaleWake(context))
+            }
     }
 }

@@ -259,6 +259,27 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "tailscale_wake" -> {
+                // 叫醒 Tailscale 的自测(不带参数只看现状;带 host/port 则走一遍完整流程):
+                //   adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity \
+                //     --es aac_action tailscale_wake [--es host 100.64.0.1 --ei port 11434]
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val ts = com.jetzhu.aac.tailscale.TailscaleWake
+                        Logger.i(TAG, "tailscale_wake 现状: ${ts.describe(applicationContext)}")
+                        val host = intent.getStringExtra("host")
+                        if (host != null) {
+                            val port = intent.getIntExtra("port", 80)
+                            val outcome = ts.recover(applicationContext, host, port, interactive = true)
+                            Logger.i(TAG, "tailscale_wake $host:$port → $outcome")
+                        }
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "tailscale_wake 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
             "retention_status" -> {
                 // 保留与清理的现状和预演(只统计,不删任何东西)
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)

@@ -83,6 +83,11 @@
     <string name="set_local_llm_public_http">这是公网地址,必须用 https://。http:// 只允许本机、局域网和 Tailscale 地址。</string>
     <string name="set_local_llm_need">请先填好地址和模型名</string>
     <string name="set_local_llm_not_set">(未配置)</string>
+    <string name="set_tailscale_wake">连不上时自动连接 Tailscale</string>
+    <string name="set_tailscale_wake_hint">地址在 Tailscale 里(100.x 或 .ts.net 名字)、而手机上的 Tailscale 没连着时,先请 Tailscale App 连接再调用;叫不起来就发一条通知,点一下即可连接。需要你已经在 Tailscale 里登录过。想让它一直连着,更可靠的办法是在系统设置里给 Tailscale 打开“始终开启的 VPN”。</string>
+    <string name="tailscale_channel">连接提醒</string>
+    <string name="tailscale_notify_title">连不上你的模型</string>
+    <string name="tailscale_notify_text">Tailscale 没有连接。点这里连接。</string>
     <string name="set_openrouter_model_hint">填模型 slug,如 google/gemini-2.5-flash、qwen/qwen-2.5-72b-instruct、anthropic/claude-sonnet-4.6、openai/gpt-4o(末尾加 :free 用免费变体)。仅作翻译/问答,不影响 STT。</string>
     <string name="set_fallback_order">兜底顺序(从上到下依次尝试)</string>
     <string name="set_use_provider">使用此档</string>

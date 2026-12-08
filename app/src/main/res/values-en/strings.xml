@@ -83,6 +83,11 @@
     <string name="set_local_llm_public_http">This is a public address and must use https://. http:// is allowed only for this device, LAN and Tailscale addresses.</string>
     <string name="set_local_llm_need">Enter the address and the model name first</string>
     <string name="set_local_llm_not_set">(not set)</string>
+    <string name="set_tailscale_wake">Connect Tailscale automatically when unreachable</string>
+    <string name="set_tailscale_wake_hint">When the address is on Tailscale (a 100.x address or a .ts.net name) and Tailscale is not connected on this phone, ask the Tailscale app to connect before calling; if that fails, post a notification you can tap to connect. You must already be signed in to Tailscale. To keep it connected all the time, turning on “Always-on VPN” for Tailscale in system settings is more reliable.</string>
+    <string name="tailscale_channel">Connection reminders</string>
+    <string name="tailscale_notify_title">Cannot reach your model</string>
+    <string name="tailscale_notify_text">Tailscale is not connected. Tap to connect.</string>
     <string name="set_openrouter_model_hint">Model slug, e.g. google/gemini-2.5-flash, qwen/qwen-2.5-72b-instruct, anthropic/claude-sonnet-4.6, openai/gpt-4o (append :free for free variants). Used for translation/Q&amp;A only; does not affect STT.</string>
     <string name="set_fallback_order">Fallback order (tried top to bottom)</string>
     <string name="set_use_provider">Use this provider</string>

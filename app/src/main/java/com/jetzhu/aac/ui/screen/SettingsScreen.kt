@@ -106,6 +106,7 @@ fun SettingsScreen() {
     var localKey by remember { mutableStateOf("") }
     var showLocalKey by remember { mutableStateOf(false) }
     var localOn by remember { mutableStateOf(true) }
+    var tailscaleWake by remember { mutableStateOf(true) }
     var llmOrder by remember { mutableStateOf(ApiKeyStore.getLlmOrder(context)) }
 
     // 云端 STT(高质量重转):DashScope key(Gemini 复用上面的)+ 开关 + 顺序
@@ -147,6 +148,7 @@ fun SettingsScreen() {
             localKey = it.apiKey.orEmpty()
         }
         localOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL)
+        tailscaleWake = ApiKeyStore.getTailscaleWake(context)
         llmOrder = ApiKeyStore.getLlmOrder(context)
         dashscopeKey = ApiKeyStore.getDashScopeKey(context).orEmpty()
         cloudGeminiOn = ApiKeyStore.isCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI)
@@ -195,6 +197,7 @@ fun SettingsScreen() {
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER, openrouterOn)
                     ApiKeyStore.setLocalLlm(context, localUrl, localModel, localKey)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL, localOn)
+                    ApiKeyStore.setTailscaleWake(context, tailscaleWake)
                     ApiKeyStore.setLlmOrder(context, llmOrder)
                     ApiKeyStore.setDashScopeKey(context, dashscopeKey)
                     ApiKeyStore.setCloudSttEnabled(context, ApiKeyStore.CloudSttProviderId.GEMINI, cloudGeminiOn)
@@ -972,11 +975,27 @@ fun SettingsScreen() {
                     }
                 },
             )
+            // 地址在 Tailscale 里而 Tailscale 没连着时,自动请它连接
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.set_tailscale_wake), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(R.string.set_tailscale_wake_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = tailscaleWake, onCheckedChange = { tailscaleWake = it })
+            }
             val localReady = localParsed is LocalLlmEndpoint.Parsed.Ok && localModel.isNotBlank()
             OutlinedButton(
                 enabled = !testing,
                 onClick = {
-                    val p = LocalLlmProvider.from(LocalLlmConfig(localUrl, localModel, localKey.ifBlank { null }))
+                    // 和真正调用走同一条路:地址在 Tailscale 里且没连着时,先请它连接(此时我们在前台,最可靠)
+                    val p = LocalLlmProvider.from(
+                        context, LocalLlmConfig(localUrl, localModel, localKey.ifBlank { null }),
+                        interactive = true, wakeTailscale = tailscaleWake,
+                    )
                     if (p == null) {
                         testOk = false
                         testMessage = context.getString(R.string.set_local_llm_need)
@@ -1290,7 +1309,7 @@ fun SettingsScreen() {
                 openrouterModel = OpenRouterProvider.DEFAULT_MODEL
                 keepAudio = true
                 claudeOn = true; geminiOn = true; openrouterOn = true
-                localUrl = ""; localModel = ""; localKey = ""; localOn = true
+                localUrl = ""; localModel = ""; localKey = ""; localOn = true; tailscaleWake = true
                 llmOrder = ApiKeyStore.getLlmOrder(context)
                 dashscopeKey = ""
                 cloudGeminiOn = true; cloudDashscopeOn = true

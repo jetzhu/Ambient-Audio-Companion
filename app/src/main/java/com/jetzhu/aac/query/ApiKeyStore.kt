@@ -54,6 +54,7 @@ object ApiKeyStore {
     private const val KEY_LOCAL_LLM_MODEL = "local_llm_model"           // 自建 / 本地 LLM 模型名
     private const val KEY_LOCAL_LLM_KEY = "local_llm_key"               // 自建 / 本地 LLM 的 Bearer token(可空)
     private const val KEY_LLM_LOCAL_ENABLED = "llm_local_enabled"       // LLM 兜底链:自建 / 本地 开关
+    private const val KEY_TAILSCALE_WAKE = "tailscale_wake"             // 连不上 tailnet 地址时,自动请 Tailscale 连接
     private const val KEY_DASHSCOPE_API_KEY = "dashscope_api_key"       // 阿里云 DashScope key(Qwen3-ASR)
     private const val KEY_CLOUDSTT_GEMINI_ENABLED = "cloudstt_gemini_enabled"       // 云端 STT:Gemini 开关
     private const val KEY_CLOUDSTT_DASHSCOPE_ENABLED = "cloudstt_dashscope_enabled" // 云端 STT:DashScope 开关
@@ -600,6 +601,16 @@ object ApiKeyStore {
             .putString(KEY_LOCAL_LLM_MODEL, model.trim())
             .putString(KEY_LOCAL_LLM_KEY, apiKey?.trim().orEmpty())
             .apply()
+    }
+
+    /**
+     * 自己的模型在 Tailscale 里、而手机上的 Tailscale 没连着时,是否自动请它连接(见 tailscale/TailscaleWake)。
+     * 默认开:只在地址是 tailnet 地址、确实连不上、且装了 Tailscale 时才会动。
+     */
+    fun getTailscaleWake(context: Context): Boolean = getPrefs(context).getBoolean(KEY_TAILSCALE_WAKE, true)
+
+    fun setTailscaleWake(context: Context, on: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_TAILSCALE_WAKE, on).apply()
     }
 
     private fun llmEnabledKey(id: LlmProviderId): String = when (id) {
