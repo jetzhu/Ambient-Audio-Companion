@@ -23,7 +23,7 @@
 
 | 触发 | 发出的数据 | 去向 |
 |---|---|---|
-| 问答 | 所选时间窗的**全部转写文本** + 问题,作 system prompt | LLM 兜底链,顺序和开关可配:用户自己的模型(填了地址才有,默认排最前)→ Claude(Anthropic)→ Gemini(Google)→ OpenRouter |
+| 问答 | 所选时间窗的**全部转写文本** + 问题,作 system prompt | LLM 兜底链,顺序和开关可配:用户自己的模型(填了地址才有,最多两个,默认排最前)→ Claude(Anthropic)→ Gemini(Google)→ OpenRouter |
 | 实时转写用云端(`realtimeSttCloud`,「最高质量」) | **音频**,按句切块 | 云端 STT 兜底链:Gemini-audio → DashScope Qwen3-ASR |
 | 高质量重转 = 云端(`OfflineSttModel.CLOUD`) | **音频** | 同上;若已配对电脑,先试电脑 |
 | 翻译后端 = 云端 LLM(「极速」「最高质量」) | **转写文本**,多段合并一次调用 | 云端 LLM 兜底链 |

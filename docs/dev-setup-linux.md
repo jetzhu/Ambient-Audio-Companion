@@ -75,6 +75,7 @@ bash scripts/dev.sh install                                # 装 debug 包(保�
 bash scripts/dev.sh action records_search --es q 预算       # 触发 App 的 debug 动作
 bash scripts/dev.sh action retention_status                # 保留与清理的现状和预演(不删东西)
 bash scripts/dev.sh action llm_local --es url http://10.0.2.2:8089 --es model 模型名   # 配置"自己的模型"并试一次调用
+bash scripts/dev.sh action llm_local --ei slot 2 --es url http://10.0.2.2:8090 --es model 模型名   # 同上,配第二个(备用)
 bash scripts/dev.sh action tailscale_wake                  # 看得见 Tailscale App 吗、能不能叫它连接
 bash scripts/dev.sh action tailscale_wake --es host 100.64.0.1 --ei port 11434   # 对这个地址走一遍"探测 → 叫醒 → 再探测"
 # 注意:App 已经开着时,再发一个动作可能没反应(日志里没有"处理 debug action")。
