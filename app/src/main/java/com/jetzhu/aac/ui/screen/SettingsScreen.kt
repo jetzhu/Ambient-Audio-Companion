@@ -104,8 +104,12 @@ fun SettingsScreen() {
     var localUrl by remember { mutableStateOf("") }
     var localModel by remember { mutableStateOf("") }
     var localKey by remember { mutableStateOf("") }
-    var showLocalKey by remember { mutableStateOf(false) }
     var localOn by remember { mutableStateOf(true) }
+    // 第二个自己的模型(备用)
+    var local2Url by remember { mutableStateOf("") }
+    var local2Model by remember { mutableStateOf("") }
+    var local2Key by remember { mutableStateOf("") }
+    var local2On by remember { mutableStateOf(true) }
     var tailscaleWake by remember { mutableStateOf(true) }
     var llmOrder by remember { mutableStateOf(ApiKeyStore.getLlmOrder(context)) }
 
@@ -148,6 +152,12 @@ fun SettingsScreen() {
             localKey = it.apiKey.orEmpty()
         }
         localOn = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL)
+        ApiKeyStore.getLocalLlmDraft(context, ApiKeyStore.LlmProviderId.LOCAL_2).let {
+            local2Url = it.url
+            local2Model = it.model
+            local2Key = it.apiKey.orEmpty()
+        }
+        local2On = ApiKeyStore.isLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL_2)
         tailscaleWake = ApiKeyStore.getTailscaleWake(context)
         llmOrder = ApiKeyStore.getLlmOrder(context)
         dashscopeKey = ApiKeyStore.getDashScopeKey(context).orEmpty()
@@ -197,6 +207,8 @@ fun SettingsScreen() {
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.OPENROUTER, openrouterOn)
                     ApiKeyStore.setLocalLlm(context, localUrl, localModel, localKey)
                     ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL, localOn)
+                    ApiKeyStore.setLocalLlm(context, local2Url, local2Model, local2Key, ApiKeyStore.LlmProviderId.LOCAL_2)
+                    ApiKeyStore.setLlmEnabled(context, ApiKeyStore.LlmProviderId.LOCAL_2, local2On)
                     ApiKeyStore.setTailscaleWake(context, tailscaleWake)
                     ApiKeyStore.setLlmOrder(context, llmOrder)
                     ApiKeyStore.setDashScopeKey(context, dashscopeKey)
@@ -911,7 +923,22 @@ fun SettingsScreen() {
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (testing) stringResource(R.string.set_testing) else "${stringResource(R.string.set_test)} · OpenRouter") }
 
-            // 自己的模型:地址 + 模型名 + 可选 key + 测试。文本只发到用户填的这个地址。
+            // 自己的模型(两档):地址 + 模型名 + 可选 key + 测试。文本只发到用户填的这个地址。
+            val testOwnModel = { url: String, modelName: String, key: String ->
+                // 和真正调用走同一条路:先确认地址连得上;在 Tailscale 里且没连着时先请它连接(此时我们在前台,最可靠)
+                val p = LocalLlmProvider.from(
+                    context, LocalLlmConfig(url, modelName, key.ifBlank { null }),
+                    interactive = true, wakeTailscale = tailscaleWake,
+                )
+                if (p == null) {
+                    testOk = false
+                    testMessage = context.getString(R.string.set_local_llm_need)
+                } else {
+                    testProviderConnectivity(scope, p, context,
+                        onStart = { testing = true; testOk = null; testMessage = null },
+                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(stringResource(R.string.set_local_llm), style = MaterialTheme.typography.labelMedium)
             Text(
@@ -919,63 +946,49 @@ fun SettingsScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = localUrl,
-                onValueChange = { localUrl = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.set_local_llm_url)) },
-                placeholder = { Text("http://100.x.y.z:11434") },
-                singleLine = true,
+            OwnModelFields(
+                url = localUrl, onUrl = { localUrl = it },
+                model = localModel, onModel = { localModel = it },
+                key = localKey, onKey = { localKey = it },
             )
-            val localParsed = LocalLlmEndpoint.parse(localUrl)
-            when (localParsed) {
-                is LocalLlmEndpoint.Parsed.Ok -> Text(
-                    stringResource(
-                        if (localParsed.cleartext) R.string.set_local_llm_will_call_http else R.string.set_local_llm_will_call,
-                        localParsed.chatUrl,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            val localReady = ownModelReady(localUrl, localModel)
+            OutlinedButton(
+                enabled = !testing,
+                onClick = { testOwnModel(localUrl, localModel, localKey) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (testing) stringResource(R.string.set_testing)
+                    else "${stringResource(R.string.set_test)} · ${stringResource(R.string.llm_local)}"
                 )
-                is LocalLlmEndpoint.Parsed.Bad -> when (localParsed.problem) {
-                    LocalLlmEndpoint.Problem.EMPTY -> {}
-                    LocalLlmEndpoint.Problem.NOT_A_URL -> Text(
-                        stringResource(R.string.set_local_llm_bad_url),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    LocalLlmEndpoint.Problem.PUBLIC_CLEARTEXT -> Text(
-                        stringResource(R.string.set_local_llm_public_http),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
             }
-            OutlinedTextField(
-                value = localModel,
-                onValueChange = { localModel = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.set_local_llm_model)) },
-                placeholder = { Text("qwen2.5:14b") },
-                singleLine = true,
+
+            // 第二个自己的模型:第一个连不上时轮到它(顺序在下面可调),可以是 Tailscale 里的另一台机器
+            Spacer(Modifier.height(4.dp))
+            Text(stringResource(R.string.set_local_llm_2), style = MaterialTheme.typography.labelMedium)
+            Text(
+                stringResource(R.string.set_local_llm_2_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = localKey,
-                onValueChange = { localKey = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.set_local_llm_key)) },
-                singleLine = true,
-                visualTransformation = if (showLocalKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showLocalKey = !showLocalKey }) {
-                        Icon(
-                            if (showLocalKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = null,
-                        )
-                    }
-                },
+            OwnModelFields(
+                url = local2Url, onUrl = { local2Url = it },
+                model = local2Model, onModel = { local2Model = it },
+                key = local2Key, onKey = { local2Key = it },
             )
-            // 地址在 Tailscale 里而 Tailscale 没连着时,自动请它连接
+            val local2Ready = ownModelReady(local2Url, local2Model)
+            OutlinedButton(
+                enabled = !testing,
+                onClick = { testOwnModel(local2Url, local2Model, local2Key) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (testing) stringResource(R.string.set_testing)
+                    else "${stringResource(R.string.set_test)} · ${stringResource(R.string.llm_local_2)}"
+                )
+            }
+
+            // 地址在 Tailscale 里而 Tailscale 没连着时,自动请它连接(两个自己的模型共用)
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.set_tailscale_wake), style = MaterialTheme.typography.bodyMedium)
@@ -987,31 +1000,6 @@ fun SettingsScreen() {
                 }
                 Switch(checked = tailscaleWake, onCheckedChange = { tailscaleWake = it })
             }
-            val localReady = localParsed is LocalLlmEndpoint.Parsed.Ok && localModel.isNotBlank()
-            OutlinedButton(
-                enabled = !testing,
-                onClick = {
-                    // 和真正调用走同一条路:地址在 Tailscale 里且没连着时,先请它连接(此时我们在前台,最可靠)
-                    val p = LocalLlmProvider.from(
-                        context, LocalLlmConfig(localUrl, localModel, localKey.ifBlank { null }),
-                        interactive = true, wakeTailscale = tailscaleWake,
-                    )
-                    if (p == null) {
-                        testOk = false
-                        testMessage = context.getString(R.string.set_local_llm_need)
-                        return@OutlinedButton
-                    }
-                    testProviderConnectivity(scope, p, context,
-                        onStart = { testing = true; testOk = null; testMessage = null },
-                        onResult = { ok, msg -> testOk = ok; testMessage = msg; testing = false })
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    if (testing) stringResource(R.string.set_testing)
-                    else "${stringResource(R.string.set_test)} · ${stringResource(R.string.llm_local)}"
-                )
-            }
 
             // 兜底顺序 + 各档开关
             Spacer(Modifier.height(4.dp))
@@ -1022,15 +1010,16 @@ fun SettingsScreen() {
                     ApiKeyStore.LlmProviderId.GEMINI -> geminiOn
                     ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterOn
                     ApiKeyStore.LlmProviderId.LOCAL -> localOn
+                    ApiKeyStore.LlmProviderId.LOCAL_2 -> local2On
                 }
                 val hasKey = when (id) {
                     ApiKeyStore.LlmProviderId.CLAUDE -> apiKey.isNotBlank()
                     ApiKeyStore.LlmProviderId.GEMINI -> geminiKey.isNotBlank()
                     ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterKey.isNotBlank()
                     ApiKeyStore.LlmProviderId.LOCAL -> localReady
+                    ApiKeyStore.LlmProviderId.LOCAL_2 -> local2Ready
                 }
-                val noKeyLabel =
-                    if (id == ApiKeyStore.LlmProviderId.LOCAL) R.string.set_local_llm_not_set else R.string.set_no_key_dim
+                val noKeyLabel = if (id.isOwnModel) R.string.set_local_llm_not_set else R.string.set_no_key_dim
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1061,6 +1050,7 @@ fun SettingsScreen() {
                                 ApiKeyStore.LlmProviderId.GEMINI -> geminiOn = on
                                 ApiKeyStore.LlmProviderId.OPENROUTER -> openrouterOn = on
                                 ApiKeyStore.LlmProviderId.LOCAL -> localOn = on
+                                ApiKeyStore.LlmProviderId.LOCAL_2 -> local2On = on
                             }
                         },
                     )
@@ -1310,6 +1300,7 @@ fun SettingsScreen() {
                 keepAudio = true
                 claudeOn = true; geminiOn = true; openrouterOn = true
                 localUrl = ""; localModel = ""; localKey = ""; localOn = true; tailscaleWake = true
+                local2Url = ""; local2Model = ""; local2Key = ""; local2On = true
                 llmOrder = ApiKeyStore.getLlmOrder(context)
                 dashscopeKey = ""
                 cloudGeminiOn = true; cloudDashscopeOn = true
@@ -1328,6 +1319,75 @@ fun SettingsScreen() {
 }
 
 /** RPM 输入框(留空=自动;supportingText 显示当前学到的速率)。 */
+/** 一个"自己的模型"的地址和模型名是不是都填好了、地址可用。 */
+private fun ownModelReady(url: String, model: String): Boolean =
+    LocalLlmEndpoint.parse(url) is LocalLlmEndpoint.Parsed.Ok && model.isNotBlank()
+
+/** 一个"自己的模型"的三个输入框:地址(边填边提示会调用哪里、哪里不对)、模型名、可选的 key。 */
+@Composable
+private fun OwnModelFields(
+    url: String, onUrl: (String) -> Unit,
+    model: String, onModel: (String) -> Unit,
+    key: String, onKey: (String) -> Unit,
+) {
+    var showKey by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = url,
+        onValueChange = onUrl,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.set_local_llm_url)) },
+        placeholder = { Text("http://100.x.y.z:11434") },
+        singleLine = true,
+    )
+    when (val parsed = LocalLlmEndpoint.parse(url)) {
+        is LocalLlmEndpoint.Parsed.Ok -> Text(
+            stringResource(
+                if (parsed.cleartext) R.string.set_local_llm_will_call_http else R.string.set_local_llm_will_call,
+                parsed.chatUrl,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        is LocalLlmEndpoint.Parsed.Bad -> when (parsed.problem) {
+            LocalLlmEndpoint.Problem.EMPTY -> {}
+            LocalLlmEndpoint.Problem.NOT_A_URL -> Text(
+                stringResource(R.string.set_local_llm_bad_url),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            LocalLlmEndpoint.Problem.PUBLIC_CLEARTEXT -> Text(
+                stringResource(R.string.set_local_llm_public_http),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+    OutlinedTextField(
+        value = model,
+        onValueChange = onModel,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.set_local_llm_model)) },
+        placeholder = { Text("qwen2.5:14b") },
+        singleLine = true,
+    )
+    OutlinedTextField(
+        value = key,
+        onValueChange = onKey,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.set_local_llm_key)) },
+        singleLine = true,
+        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(onClick = { showKey = !showKey }) {
+                Icon(
+                    if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = null,
+                )
+            }
+        },
+    )
+}
+
 @Composable
 private fun RpmField(labelRes: Int, rlKey: String, value: String, onValue: (String) -> Unit) {
     OutlinedTextField(

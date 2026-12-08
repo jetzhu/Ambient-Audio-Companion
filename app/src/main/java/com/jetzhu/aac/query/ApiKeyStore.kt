@@ -54,6 +54,10 @@ object ApiKeyStore {
     private const val KEY_LOCAL_LLM_MODEL = "local_llm_model"           // 自建 / 本地 LLM 模型名
     private const val KEY_LOCAL_LLM_KEY = "local_llm_key"               // 自建 / 本地 LLM 的 Bearer token(可空)
     private const val KEY_LLM_LOCAL_ENABLED = "llm_local_enabled"       // LLM 兜底链:自建 / 本地 开关
+    private const val KEY_LOCAL_LLM2_URL = "local_llm2_url"             // 第二个自己的模型(备用):地址
+    private const val KEY_LOCAL_LLM2_MODEL = "local_llm2_model"         // 第二个自己的模型:模型名
+    private const val KEY_LOCAL_LLM2_KEY = "local_llm2_key"             // 第二个自己的模型:Bearer token(可空)
+    private const val KEY_LLM_LOCAL2_ENABLED = "llm_local2_enabled"     // LLM 兜底链:第二个自己的模型 开关
     private const val KEY_TAILSCALE_WAKE = "tailscale_wake"             // 连不上 tailnet 地址时,自动请 Tailscale 连接
     private const val KEY_DASHSCOPE_API_KEY = "dashscope_api_key"       // 阿里云 DashScope key(Qwen3-ASR)
     private const val KEY_CLOUDSTT_GEMINI_ENABLED = "cloudstt_gemini_enabled"       // 云端 STT:Gemini 开关
@@ -143,16 +147,39 @@ object ApiKeyStore {
         CLAUDE(R.string.llm_claude),
         GEMINI(R.string.llm_gemini),
         OPENROUTER(R.string.llm_openrouter),
-        LOCAL(R.string.llm_local);
+        LOCAL(R.string.llm_local),
+
+        /** 第二个自己的模型(备用):第一个连不上时轮到它,可以是 Tailscale 里的另一台机器 */
+        LOCAL_2(R.string.llm_local_2);
+
+        /** 是不是用户自己的模型(而不是云端服务商) */
+        val isOwnModel: Boolean get() = this == LOCAL || this == LOCAL_2
+
         companion object {
             fun fromName(n: String?): LlmProviderId? = entries.find { it.name == n }
         }
     }
 
-    /** 兜底顺序默认值:自己的模型(配了才生效)→ Claude → Gemini → OpenRouter */
+    /** 兜底顺序默认值:自己的模型 → 第二个自己的模型(都是配了才生效)→ Claude → Gemini → OpenRouter */
     private val DEFAULT_LLM_ORDER = listOf(
-        LlmProviderId.LOCAL, LlmProviderId.CLAUDE, LlmProviderId.GEMINI, LlmProviderId.OPENROUTER,
+        LlmProviderId.LOCAL, LlmProviderId.LOCAL_2,
+        LlmProviderId.CLAUDE, LlmProviderId.GEMINI, LlmProviderId.OPENROUTER,
     )
+
+    /**
+     * 把存下来的顺序补成全集(新版本新增的档,旧的存档里没有)。
+     * 自己的模型排最前(和默认顺序一致):配了它的人要的就是先用它;没配时它不进链,排哪都无害。
+     * 第二个自己的模型紧跟在第一个后面:第一个连不上时先试它,再轮到云端。
+     */
+    internal fun normalizeLlmOrder(saved: List<LlmProviderId>): List<LlmProviderId> {
+        var order = saved.distinct()
+        if (LlmProviderId.LOCAL !in order) order = listOf(LlmProviderId.LOCAL) + order
+        if (LlmProviderId.LOCAL_2 !in order) {
+            val at = order.indexOf(LlmProviderId.LOCAL) + 1
+            order = order.take(at) + LlmProviderId.LOCAL_2 + order.drop(at)
+        }
+        return order + LlmProviderId.entries.filter { it !in order }
+    }
 
     /**
      * 云端高质量 STT 提供方(离线重转用,第二刀)。
@@ -337,7 +364,10 @@ object ApiKeyStore {
             setCloudSttOrder(context, listOf(CloudSttProviderId.GEMINI, CloudSttProviderId.DASHSCOPE))
             setLlmOrder(
                 context,
-                listOf(LlmProviderId.GEMINI, LlmProviderId.CLAUDE, LlmProviderId.OPENROUTER, LlmProviderId.LOCAL),
+                listOf(
+                    LlmProviderId.GEMINI, LlmProviderId.CLAUDE, LlmProviderId.OPENROUTER,
+                    LlmProviderId.LOCAL, LlmProviderId.LOCAL_2,
+                ),
             )
         }
         // 仅文字:丢音频(只留文本);其余保留音频
@@ -578,29 +608,43 @@ object ApiKeyStore {
      * 自建 / 本地 LLM 的配置;地址或模型名没填返回 null。
      * 地址是否合规(公网必须 https)由 [LocalLlmEndpoint.parse] 判断,这里只管存取。
      */
-    fun getLocalLlm(context: Context): LocalLlmConfig? {
+    fun getLocalLlm(context: Context, slot: LlmProviderId = LlmProviderId.LOCAL): LocalLlmConfig? {
         val p = getPrefs(context)
-        val url = p.getString(KEY_LOCAL_LLM_URL, null)?.takeIf { it.isNotBlank() } ?: return null
-        val model = p.getString(KEY_LOCAL_LLM_MODEL, null)?.takeIf { it.isNotBlank() } ?: return null
-        return LocalLlmConfig(url, model, p.getString(KEY_LOCAL_LLM_KEY, null)?.takeIf { it.isNotBlank() })
+        val k = localKeys(slot)
+        val url = p.getString(k.url, null)?.takeIf { it.isNotBlank() } ?: return null
+        val model = p.getString(k.model, null)?.takeIf { it.isNotBlank() } ?: return null
+        return LocalLlmConfig(url, model, p.getString(k.key, null)?.takeIf { it.isNotBlank() })
     }
 
-    /** 设置页回填用:没配全也照原样给出已填的部分。 */
-    fun getLocalLlmDraft(context: Context): LocalLlmConfig {
+    /** 设置页回显用:没填全也原样返回已填的部分。 */
+    fun getLocalLlmDraft(context: Context, slot: LlmProviderId = LlmProviderId.LOCAL): LocalLlmConfig {
         val p = getPrefs(context)
+        val k = localKeys(slot)
         return LocalLlmConfig(
-            url = p.getString(KEY_LOCAL_LLM_URL, null).orEmpty(),
-            model = p.getString(KEY_LOCAL_LLM_MODEL, null).orEmpty(),
-            apiKey = p.getString(KEY_LOCAL_LLM_KEY, null)?.takeIf { it.isNotBlank() },
+            url = p.getString(k.url, null).orEmpty(),
+            model = p.getString(k.model, null).orEmpty(),
+            apiKey = p.getString(k.key, null)?.takeIf { it.isNotBlank() },
         )
     }
 
-    fun setLocalLlm(context: Context, url: String, model: String, apiKey: String?) {
+    fun setLocalLlm(
+        context: Context, url: String, model: String, apiKey: String?,
+        slot: LlmProviderId = LlmProviderId.LOCAL,
+    ) {
+        val k = localKeys(slot)
         getPrefs(context).edit()
-            .putString(KEY_LOCAL_LLM_URL, url.trim())
-            .putString(KEY_LOCAL_LLM_MODEL, model.trim())
-            .putString(KEY_LOCAL_LLM_KEY, apiKey?.trim().orEmpty())
+            .putString(k.url, url.trim())
+            .putString(k.model, model.trim())
+            .putString(k.key, apiKey?.trim().orEmpty())
             .apply()
+    }
+
+    private class LocalKeys(val url: String, val model: String, val key: String)
+
+    /** 两个"自己的模型"各存在哪几个键下 */
+    private fun localKeys(slot: LlmProviderId): LocalKeys = when (slot) {
+        LlmProviderId.LOCAL_2 -> LocalKeys(KEY_LOCAL_LLM2_URL, KEY_LOCAL_LLM2_MODEL, KEY_LOCAL_LLM2_KEY)
+        else -> LocalKeys(KEY_LOCAL_LLM_URL, KEY_LOCAL_LLM_MODEL, KEY_LOCAL_LLM_KEY)
     }
 
     /**
@@ -618,6 +662,7 @@ object ApiKeyStore {
         LlmProviderId.GEMINI -> KEY_LLM_GEMINI_ENABLED
         LlmProviderId.OPENROUTER -> KEY_LLM_OPENROUTER_ENABLED
         LlmProviderId.LOCAL -> KEY_LLM_LOCAL_ENABLED
+        LlmProviderId.LOCAL_2 -> KEY_LLM_LOCAL2_ENABLED
     }
 
     /** 某档是否启用(默认全开;实际是否进链还要 [getLlmChain] 校验有无 key)。 */
@@ -632,12 +677,7 @@ object ApiKeyStore {
     fun getLlmOrder(context: Context): List<LlmProviderId> {
         val csv = getPrefs(context).getString(KEY_LLM_FALLBACK_ORDER, null)
             ?: return DEFAULT_LLM_ORDER
-        val parsed = csv.split(",").mapNotNull { LlmProviderId.fromName(it.trim()) }
-        // 补齐 CSV 里缺的档(新版本新增档时),保持全集。
-        // 自己的模型排最前(和默认顺序一致):配了它的人要的就是先用它;没配时它不进链,排哪都无害。
-        val missing = LlmProviderId.entries.filter { it !in parsed }
-        val (localFirst, rest) = missing.partition { it == LlmProviderId.LOCAL }
-        return (localFirst + parsed + rest).distinct()
+        return normalizeLlmOrder(csv.split(",").mapNotNull { LlmProviderId.fromName(it.trim()) })
     }
 
     fun setLlmOrder(context: Context, order: List<LlmProviderId>) {
@@ -655,7 +695,8 @@ object ApiKeyStore {
                 LlmProviderId.CLAUDE -> hasApiKey(context)
                 LlmProviderId.GEMINI -> getGeminiKey(context) != null
                 LlmProviderId.OPENROUTER -> getOpenRouterKey(context) != null
-                LlmProviderId.LOCAL -> getLocalLlm(context)?.let { LocalLlmProvider.from(it) } != null
+                LlmProviderId.LOCAL, LlmProviderId.LOCAL_2 ->
+                    getLocalLlm(context, id)?.let { LocalLlmProvider.from(it) } != null
             }
         }
 

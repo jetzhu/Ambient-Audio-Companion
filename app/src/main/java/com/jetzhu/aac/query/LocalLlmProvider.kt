@@ -207,18 +207,18 @@ class LocalLlmProvider(
         }
 
         /**
-         * 同上,但地址在 Tailscale 里时(100.x / *.ts.net)包一层 [TailnetGuardedProvider]:
-         * 调用前先确认连得上,连不上就请 Tailscale 连接。
+         * 同上,外面包一层 [ReachabilityGuardedProvider]:调用前先确认这个地址连得上(有时限),
+         * 是 Tailscale 里的地址而 Tailscale 没连着时先请它连接。连不上就立刻失败,让兜底链去试下一家。
          * @param interactive 用户正等着结果(问答、设置里的"测试")
-         * @param wakeTailscale 设置里的开关
+         * @param wakeTailscale 设置里的开关;关了只探测、不叫 Tailscale
          */
         fun from(context: Context, cfg: LocalLlmConfig, interactive: Boolean, wakeTailscale: Boolean): LLMProvider? {
             val provider = from(cfg) ?: return null
-            if (!wakeTailscale) return provider
             val (host, port) = LocalLlmEndpoint.hostPort(cfg.url) ?: return provider
-            if (!TailscaleWake.isTailnetHost(host)) return provider
             val app = context.applicationContext
-            return TailnetGuardedProvider(provider) { TailscaleWake.recover(app, host, port, interactive) }
+            return ReachabilityGuardedProvider(provider, "$host:$port") {
+                TailscaleWake.recover(app, host, port, interactive, wakeTailscale)
+            }
         }
     }
 }
@@ -249,26 +249,28 @@ private data class LocalChoice(
 )
 
 /**
- * 调用前先确认 Tailscale 里的地址连得上(见 [TailscaleWake])。
+ * 调用自己的模型之前先确认地址连得上(见 [TailscaleWake])。
  *
- * 放在调用**之前**而不是失败之后:Tailscale 没连时,直接调用要等满连接超时才失败;
- * 先探测一下只要一两秒,连着的时候几乎不花时间。
- * 确认连不上(叫了也没起来)就直接失败,让兜底链落到下一档,不再白等一次超时。
+ * 放在调用**之前**:对方不应答时,直接调用要等满连接超时才失败;先探测只要几秒,连得上的时候几乎不花时间。
+ * 确认连不上(该叫的也叫过了)就直接失败,兜底链马上去试顺序里的下一家 —— 下一家可以是另一台自己的模型。
  */
-class TailnetGuardedProvider(
+class ReachabilityGuardedProvider(
     private val inner: LLMProvider,
-    private val wake: suspend () -> TailscaleWake.Recovery.Outcome,
+    /** 报错里给用户看的 "主机:端口" */
+    private val target: String,
+    private val check: suspend () -> TailscaleWake.Recovery.Outcome,
 ) : LLMProvider {
     override val name: String get() = inner.name
 
     override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
-        when (wake()) {
-            TailscaleWake.Recovery.Outcome.STILL_DOWN ->
-                return AacResult.Failure(AacError.Unknown("连不上自己的模型:Tailscale 没有连接(已请它连接;通知栏里点一下即可)"))
-            TailscaleWake.Recovery.Outcome.SKIPPED ->
-                return AacResult.Failure(AacError.Unknown("连不上自己的模型:Tailscale 没有连接"))
-            else -> Unit // 连得上、刚叫起来、没装 Tailscale:照常调用,结果由调用本身说了算
+        val why = when (check()) {
+            TailscaleWake.Recovery.Outcome.REACHABLE,
+            TailscaleWake.Recovery.Outcome.RECOVERED -> return inner.ask(systemPrompt, userMessage, model)
+            TailscaleWake.Recovery.Outcome.HOST_DOWN -> "$target 没有应答"
+            TailscaleWake.Recovery.Outcome.NO_TAILSCALE -> "$target 没有应答(这是 Tailscale 里的地址,手机上没有装 Tailscale)"
+            TailscaleWake.Recovery.Outcome.STILL_DOWN -> "Tailscale 没有连接(已请它连接;通知栏里点一下即可)"
+            TailscaleWake.Recovery.Outcome.SKIPPED -> "Tailscale 没有连接"
         }
-        return inner.ask(systemPrompt, userMessage, model)
+        return AacResult.Failure(AacError.Unknown("连不上自己的模型:$why"))
     }
 }

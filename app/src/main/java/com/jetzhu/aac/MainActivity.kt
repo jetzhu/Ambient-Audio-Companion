@@ -226,33 +226,44 @@ class MainActivity : ComponentActivity() {
             "llm_local" -> {
                 // 自己的模型连通性自测(模拟器上宿主机是 10.0.2.2):
                 //   adb shell am start -n com.jetzhu.aac.debug/com.jetzhu.aac.MainActivity \
-                //     --es aac_action llm_local [--es url http://10.0.2.2:8089 --es model test [--es key K]]
-                // 带 url + model 时先保存配置;不带则用已保存的。
+                //     --es aac_action llm_local [--ei slot 2] [--es url http://10.0.2.2:8089 --es model test [--es key K]]
+                // 带 url + model 时先保存到这一档(slot 1 或 2,默认 1);不带则用已保存的。
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     try {
+                        val slot = if (intent.getIntExtra("slot", 1) == 2) {
+                            ApiKeyStore.LlmProviderId.LOCAL_2
+                        } else {
+                            ApiKeyStore.LlmProviderId.LOCAL
+                        }
                         val url = intent.getStringExtra("url")
                         val model = intent.getStringExtra("model")
                         if (url != null && model != null) {
-                            ApiKeyStore.setLocalLlm(applicationContext, url, model, intent.getStringExtra("key"))
+                            ApiKeyStore.setLocalLlm(applicationContext, url, model, intent.getStringExtra("key"), slot)
                         }
-                        val cfg = ApiKeyStore.getLocalLlm(applicationContext)
+                        val cfg = ApiKeyStore.getLocalLlm(applicationContext, slot)
                         if (cfg == null) {
-                            Logger.w(TAG, "llm_local: 没有配置(需要 url 和 model)")
+                            Logger.w(TAG, "llm_local: $slot 没有配置(需要 url 和 model)")
                             return@launch
                         }
                         val parsed = com.jetzhu.aac.query.LocalLlmEndpoint.parse(cfg.url)
-                        Logger.i(TAG, "llm_local 地址: $parsed model=${cfg.model} key=${if (cfg.apiKey != null) "有" else "无"}")
-                        val provider = com.jetzhu.aac.query.LocalLlmProvider.from(cfg)
+                        Logger.i(TAG, "llm_local $slot 地址: $parsed model=${cfg.model} key=${if (cfg.apiKey != null) "有" else "无"}")
+                        // 和真正调用同一条路:先确认连得上(有时限),再调用
+                        val provider = com.jetzhu.aac.query.LocalLlmProvider.from(
+                            applicationContext, cfg, interactive = true,
+                            wakeTailscale = ApiKeyStore.getTailscaleWake(applicationContext),
+                        )
                         if (provider == null) {
                             Logger.w(TAG, "llm_local: 地址不可用")
                             return@launch
                         }
+                        var t0 = System.currentTimeMillis()
                         val direct = provider.ask("你是连通性测试。", "请用一个字回复:好")
-                        Logger.i(TAG, "llm_local 直连: $direct")
+                        Logger.i(TAG, "llm_local $slot 单独调用(${System.currentTimeMillis() - t0} ms): $direct")
                         Logger.i(TAG, "llm_local 链: ${ApiKeyStore.getLlmChain(applicationContext)}")
+                        t0 = System.currentTimeMillis()
                         val routed = com.jetzhu.aac.query.LlmRouter.ask(applicationContext, "你是连通性测试。", "请用一个字回复:好")
-                        Logger.i(TAG, "llm_local 经路由: $routed")
+                        Logger.i(TAG, "llm_local 经路由(${System.currentTimeMillis() - t0} ms): $routed")
                     } catch (e: Exception) {
                         Logger.e(TAG, "llm_local 失败: ${e.message}", e)
                     }

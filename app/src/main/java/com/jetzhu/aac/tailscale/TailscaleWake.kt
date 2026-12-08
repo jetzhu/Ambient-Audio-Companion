@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.jetzhu.aac.R
@@ -15,19 +17,25 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 连不上 tailnet 里的地址时,把官方 Tailscale App 的 VPN 叫起来再试。
+ * 调用用户自己的模型之前,确认那个地址连得上;是 Tailscale 里的地址而 Tailscale 没连着时,把它叫起来。
  *
  * 用户自己的模型(或电脑)通常只在 Tailscale 里可达;手机上的 Tailscale 没连着时,调用会直接失败。
  * 我们能做的(2026-12-07 对照 tailscale-android 源码和发布包核实):
  *
- * 1. 发广播 `com.tailscale.ipn.CONNECT_VPN` 给它的 `IPNReceiver`(exported,不要权限,v1.40 起)。
+ * a. 发广播 `com.tailscale.ipn.CONNECT_VPN` 给它的 `IPNReceiver`(exported,不要权限,v1.40 起)。
  *    Tailscale 自己说这条路在它的 App 被系统冻结 / 强行停止后不可靠。
- * 2. 启动它的 `AutomationActivity`(v1.106.3 起,可靠)。但 Android 只允许前台 App 启动别人的 Activity,
+ * b. 启动它的 `AutomationActivity`(v1.106.3 起,可靠)。但 Android 只允许前台 App 启动别人的 Activity,
  *    所以只在我们自己有界面在前台时用。
- * 3. 都不行:发一条通知,用户点一下就连。
+ * c. 都不行:发一条通知,用户点一下就连。
+ *
+ * **每一步都有时限,不会一直等**(jet 2026-12-07 定):a 最多等 [BROADCAST_WAIT_MS],b 最多等 [ACTIVITY_WAIT_MS],
+ * c 不等;整个过程再有一个总上限 [TOTAL_CAP_MS]。到点还连不上就立刻让调用方去试顺序里的下一家。
  *
  * 前提都是用户已经在 Tailscale 里登录过、同意过 VPN 权限;否则 Tailscale 只会弹自己的界面 / 通知。
  * 规则和时序在 [Recovery](纯逻辑,有单元测试);这个 object 只是和 Android 打交道的那一半。
@@ -46,11 +54,27 @@ object TailscaleWake {
     /** 同一条"请连接 Tailscale"的通知最多多久发一次 */
     private const val NOTIFY_INTERVAL_MS = 30L * 60 * 1000
 
-    /** 后台(批量)调用:上次没叫起来之后,这么久之内不再折腾 */
-    private const val BACKGROUND_COOLDOWN_MS = 5L * 60 * 1000
+    /** 第一次探测等多久;连得上的时候这一步只花几毫秒 */
+    const val PROBE_MS = 1_500
+
+    /** 下结论前的第二次探测等多久(刚连上的链路头一个包可能慢) */
+    const val SLOW_PROBE_MS = 3_000
+
+    /** a. 发了广播之后最多等多久 */
+    const val BROADCAST_WAIT_MS = 10_000L
+
+    /** b. 启动了 Tailscale 的 Activity 之后最多等多久 */
+    const val ACTIVITY_WAIT_MS = 10_000L
+
+    /** 整个"探测 + 叫醒"的总上限。正常走不到(各步加起来约 25 秒),是防万一哪一步卡住。 */
+    const val TOTAL_CAP_MS = 30_000L
+
+    /** 没叫起来之后,这么久之内别的调用只探测、不再叫:交互(用户等着)短,后台长 */
+    const val INTERACTIVE_QUIET_MS = 60_000L
+    const val BACKGROUND_QUIET_MS = 5L * 60 * 1000
 
     @Volatile private var lastNotifiedAt = 0L
-    @Volatile private var lastFailedAt = 0L
+    @Volatile private var recovery: Recovery? = null
 
     /**
      * 这个主机是不是 Tailscale 里的地址:100.64.0.0/10、fd7a:115c:a1e0::/48、`*.ts.net`。
@@ -158,13 +182,29 @@ object TailscaleWake {
         }
     }
 
-    /** 给调试动作看的现状:装没装、有没有"只管连接"的 Activity、我们在不在前台。 */
+    /**
+     * 手机上现在是不是已经有一条带 tailnet 地址的 VPN(= Tailscale 连着)。
+     * 连着而对方不应答,说明是那台机器的问题,叫 Tailscale 没用。查不出来按"没连"算(那就照常去叫)。
+     */
+    fun tailnetUp(context: Context): Boolean = try {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION") // allNetworks:没有不需要回调的替代,这里只是看一眼现状
+        cm.allNetworks.any { n ->
+            cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true &&
+                cm.getLinkProperties(n)?.linkAddresses.orEmpty().any { isTailnetHost(it.address.hostAddress.orEmpty()) }
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 给调试动作看的现状:装没装、有没有"只管连接"的 Activity、Tailscale 连没连、我们在不在前台。 */
     fun describe(context: Context): String =
         "installed=${isInstalled(context)} automationActivity=${automationIntent(context) != null} " +
-            "appInForeground=${appInForeground()} notifications=${NotificationManagerCompat.from(context).areNotificationsEnabled()}"
+            "tailnetUp=${tailnetUp(context)} appInForeground=${appInForeground()} " +
+            "notifications=${NotificationManagerCompat.from(context).areNotificationsEnabled()}"
 
-    /** 能不能和 host:port 建立 TCP 连接。域名解析失败也算连不上。 */
-    suspend fun tcpProbe(host: String, port: Int, timeoutMs: Int = 1_500): Boolean = withContext(Dispatchers.IO) {
+    /** 能不能在 timeoutMs 内和 host:port 建立 TCP 连接。域名解析失败也算连不上。 */
+    suspend fun tcpProbe(host: String, port: Int, timeoutMs: Int = PROBE_MS): Boolean = withContext(Dispatchers.IO) {
         try {
             Socket().use { it.connect(InetSocketAddress(host, port), timeoutMs) }
             true
@@ -174,83 +214,144 @@ object TailscaleWake {
     }
 
     /**
-     * 调用 tailnet 里的地址之前:看看连不连得上,连不上就把 Tailscale 叫起来。
-     * @param interactive 用户正等着结果(问答):每次都完整试一遍。
-     *   后台批量调用在上次没叫起来之后的一段时间内只探测、不再叫,免得每段都等十几秒、反复打扰 Tailscale。
+     * 调用自己的模型之前:看看那个地址连不连得上;是 tailnet 地址而 Tailscale 没连着时把它叫起来。
+     * 最多花 [TOTAL_CAP_MS];返回之后调用方要么去调用(连得上),要么直接去试下一家。
+     *
+     * @param interactive 用户正等着结果(问答、设置里的"测试")
+     * @param wake 设置里"自动连接 Tailscale"的开关;关了就只探测、不叫
      */
-    suspend fun recover(context: Context, host: String, port: Int, interactive: Boolean): Recovery.Outcome {
-        val now = System.currentTimeMillis()
-        if (!interactive && now - lastFailedAt < BACKGROUND_COOLDOWN_MS) {
-            return if (tcpProbe(host, port)) Recovery.Outcome.REACHABLE else Recovery.Outcome.SKIPPED
-        }
+    suspend fun recover(
+        context: Context, host: String, port: Int, interactive: Boolean, wake: Boolean = true,
+    ): Recovery.Outcome {
         val app = context.applicationContext
-        val outcome = Recovery(
-            probe = { h, p -> tcpProbe(h, p) },
-            sendBroadcast = { sendConnectBroadcast(app) },
-            startActivity = { startConnectActivityIfForeground(app) },
-            askUser = { notifyUser(app) },
-        ).recover(host, port)
-        if (outcome == Recovery.Outcome.STILL_DOWN) lastFailedAt = now
-        Logger.i(TAG, "$host:$port → $outcome")
+        val r = recovery ?: synchronized(this) {
+            recovery ?: Recovery(
+                probe = { h, p, t -> tcpProbe(h, p, t) },
+                tailnetUp = { tailnetUp(app) },
+                sendBroadcast = { sendConnectBroadcast(app) },
+                startActivity = { startConnectActivityIfForeground(app) },
+                askUser = { notifyUser(app) },
+            ).also { recovery = it }
+        }
+        // 总上限:各步自己都有时限,这里只防哪一步意外卡住
+        val outcome = withTimeoutOrNull(TOTAL_CAP_MS) { r.recover(host, port, interactive, wake) }
+            ?: Recovery.Outcome.STILL_DOWN
+        if (outcome != Recovery.Outcome.REACHABLE) Logger.i(TAG, "$host:$port → $outcome")
         return outcome
     }
 
     /**
-     * 叫醒 Tailscale 的时序,不碰 Android,便于测试。
+     * 探测和叫醒的时序,不碰 Android,便于测试。一个实例一直用(记着上次什么时候没叫起来)。
      *
-     * 探测 → 不是 tailnet 地址就算了 → 发广播,等一会儿 → 还不通且我们在前台:启动它的 Activity,再等一会儿
-     * → 还不通:请用户点通知。
+     * 1. 探测一次([probeMs])。通 → 完。
+     * 2. 不归 Tailscale 管(不是 tailnet 地址 / Tailscale 本来就连着 / 开关关了):再探测一次([slowProbeMs]),
+     *    还不通就下结论"那台机器没应答"。
+     * 3. 归 Tailscale 管:a 发广播,最多等 [broadcastWaitMs];b 我们在前台时启动它的 Activity,最多等 [activityWaitMs];
+     *    c 还不通就请用户点通知,不等。等的过程中 Tailscale 一旦连上而那台机器仍不应答,立刻下结论,不把时间等完。
+     * 4. 没叫起来之后的一段时间内,别的调用只做第 1 步,不再重复第 3 步(顺序里的下一个也在 Tailscale 里时,不必再等一遍)。
+     *
+     * 所有等待都按真实流逝的时间算([now]),探测本身花的时间也算在内。
      */
     class Recovery(
-        private val probe: suspend (host: String, port: Int) -> Boolean,
+        /** 能不能在 timeoutMs 内连上 */
+        private val probe: suspend (host: String, port: Int, timeoutMs: Int) -> Boolean,
+        /** 手机上是不是已经有一条 Tailscale 的 VPN 连着 */
+        private val tailnetUp: () -> Boolean,
         /** 发广播;false = 没装 Tailscale */
         private val sendBroadcast: () -> Boolean,
         /** 启动连接 Activity;false = 走不了这条路 */
         private val startActivity: () -> Boolean,
         private val askUser: () -> Unit,
         private val pause: suspend (ms: Long) -> Unit = { delay(it) },
-        /** 每一步之后最多等多久 */
-        private val waitMs: Long = 10_000,
+        /** 单调时钟,毫秒 */
+        private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+        private val probeMs: Int = PROBE_MS,
+        private val slowProbeMs: Int = SLOW_PROBE_MS,
+        private val broadcastWaitMs: Long = BROADCAST_WAIT_MS,
+        private val activityWaitMs: Long = ACTIVITY_WAIT_MS,
         private val pollMs: Long = 1_000,
+        private val interactiveQuietMs: Long = INTERACTIVE_QUIET_MS,
+        private val backgroundQuietMs: Long = BACKGROUND_QUIET_MS,
     ) {
         enum class Outcome {
-            /** 本来就连得上,什么都不用做 */
+            /** 连得上,什么都不用做 */
             REACHABLE,
 
-            /** 不是 Tailscale 里的地址 */
-            NOT_TAILNET,
-
-            /** 没装 Tailscale */
-            NO_TAILSCALE,
-
-            /** 叫起来了,现在连得上 */
+            /** 把 Tailscale 叫起来了,现在连得上 */
             RECOVERED,
 
-            /** 叫了,还是连不上;已请用户手动连接 */
+            /** 那台机器 / 端口没应答,而且不是 Tailscale 没连的问题 */
+            HOST_DOWN,
+
+            /** 是 Tailscale 里的地址,连不上,手机上也没装 Tailscale */
+            NO_TAILSCALE,
+
+            /** 叫了 Tailscale,到时限还是连不上;已请用户手动连接 */
             STILL_DOWN,
 
-            /** 刚叫过没叫起来,这次只探测了一下,还是连不上(只对后台调用) */
-            SKIPPED,
+            /** 刚叫过没叫起来,这次只探测了一下,还是连不上 */
+            SKIPPED;
+
+            /** 现在可以去调用了吗 */
+            val canCall: Boolean get() = this == REACHABLE || this == RECOVERED
         }
 
-        suspend fun recover(host: String, port: Int): Outcome {
-            if (probe(host, port)) return Outcome.REACHABLE
-            if (!isTailnetHost(host)) return Outcome.NOT_TAILNET
-            if (!sendBroadcast()) return Outcome.NO_TAILSCALE
-            if (waitUntilReachable(host, port)) return Outcome.RECOVERED
-            if (startActivity() && waitUntilReachable(host, port)) return Outcome.RECOVERED
-            askUser()
-            return Outcome.STILL_DOWN
-        }
+        private enum class Wait { REACHABLE, HOST_DOWN, TIMED_OUT }
 
-        private suspend fun waitUntilReachable(host: String, port: Int): Boolean {
-            var waited = 0L
-            while (waited < waitMs) {
-                pause(pollMs)
-                waited += pollMs
-                if (probe(host, port)) return true
+        private val mutex = Mutex()
+        private var lastFailedAt: Long? = null
+
+        suspend fun recover(host: String, port: Int, interactive: Boolean = true, wake: Boolean = true): Outcome {
+            mutex.withLock {
+                if (probe(host, port, probeMs)) return Outcome.REACHABLE
+                if (!wake || !isTailnetHost(host) || tailnetUp()) return secondChance(host, port, Outcome.HOST_DOWN)
+
+                val quietMs = if (interactive) interactiveQuietMs else backgroundQuietMs
+                lastFailedAt?.let { if (now() - it < quietMs) return Outcome.SKIPPED }
+
+                if (!sendBroadcast()) return secondChance(host, port, Outcome.NO_TAILSCALE)
+                when (waitFor(host, port, broadcastWaitMs)) {
+                    Wait.REACHABLE -> return Outcome.RECOVERED
+                    Wait.HOST_DOWN -> return Outcome.HOST_DOWN
+                    Wait.TIMED_OUT -> Unit
+                }
+                if (startActivity()) {
+                    when (waitFor(host, port, activityWaitMs)) {
+                        Wait.REACHABLE -> return Outcome.RECOVERED
+                        Wait.HOST_DOWN -> return Outcome.HOST_DOWN
+                        Wait.TIMED_OUT -> Unit
+                    }
+                }
+                askUser()
+                lastFailedAt = now()
+                return Outcome.STILL_DOWN
             }
-            return false
+        }
+
+        /** 下结论之前再探测一次,时限长一点。 */
+        private suspend fun secondChance(host: String, port: Int, otherwise: Outcome): Outcome =
+            if (probe(host, port, slowProbeMs)) Outcome.REACHABLE else otherwise
+
+        /** 最多等 budgetMs(真实时间,含探测本身),每 [pollMs] 探测一次。 */
+        private suspend fun waitFor(host: String, port: Int, budgetMs: Long): Wait {
+            val deadline = now() + budgetMs
+            while (true) {
+                val beforePause = deadline - now()
+                if (beforePause < MIN_LEFT_MS) return Wait.TIMED_OUT
+                pause(minOf(pollMs, beforePause))
+                val left = deadline - now()
+                if (left < MIN_LEFT_MS) return Wait.TIMED_OUT
+                if (probe(host, port, minOf(probeMs.toLong(), left).toInt())) return Wait.REACHABLE
+                // Tailscale 已经起来了而对方还不应答:再给一次机会就下结论,不把剩下的时间等完
+                if (tailnetUp()) {
+                    return if (probe(host, port, slowProbeMs)) Wait.REACHABLE else Wait.HOST_DOWN
+                }
+            }
+        }
+
+        private companion object {
+            /** 剩下的时间不到这么多就不再探测了(探测也来不及) */
+            const val MIN_LEFT_MS = 200L
         }
     }
 }

@@ -33,17 +33,37 @@ object LlmRouter {
                 AacError.Unknown("未配置可用的 LLM(请在设置里填 key 或自己的模型地址,并启用至少一档)")
             )
         }
+        return runChain(
+            chain, systemPrompt, userMessage, bulk,
+            rpmOf = { ApiKeyStore.getRpm(context, it).toDouble() },
+            build = { build(context, it, bulk) },
+        )
+    }
+
+    /**
+     * 兜底链本身:按顺序一档一档试,成功即返回;失败(连不上、超时、报错、限速)就试下一档。
+     * 每一档自己都有时限(见各 provider 和 [com.jetzhu.aac.tailscale.TailscaleWake]),所以整条链不会卡在某一档上。
+     * 和设置的读取分开,便于测试。
+     */
+    internal suspend fun runChain(
+        chain: List<ApiKeyStore.LlmProviderId>,
+        systemPrompt: String,
+        userMessage: String,
+        bulk: Boolean,
+        rpmOf: (rlKey: String) -> Double,
+        build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
+    ): AacResult<String> {
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
             val rlKey = rlKey(id)
             // 用户手动 RPM(0=自动忽略)同步给限速器
-            com.jetzhu.aac.core.RateLimiter.configure(rlKey, ApiKeyStore.getRpm(context, rlKey).toDouble())
+            com.jetzhu.aac.core.RateLimiter.configure(rlKey, rpmOf(rlKey))
             // 限速:无令牌/冷却中(批量还需留交互余量)→ 直接跳过该档(省一次必撞 429 的往返)
             if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey, bulk)) {
                 Logger.i(TAG, "限速跳过 ${id.name}${if (bulk) "(批量留余量)" else ""}")
                 continue
             }
-            val provider = build(context, id, bulk) ?: continue
+            val provider = build(id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             when (val r = provider.ask(systemPrompt, userMessage)) {
                 is AacResult.Success -> {
@@ -59,7 +79,7 @@ object LlmRouter {
                 }
             }
         }
-        return lastFailure ?: AacResult.Failure(AacError.Unknown("云端 LLM 全链路限速/失败"))
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("LLM 全链路限速/失败"))
     }
 
     /** 是否至少有一档可用(有 key + 启用)。供 UI 判断是否提示用户配置。 */
@@ -71,6 +91,7 @@ object LlmRouter {
         ApiKeyStore.LlmProviderId.GEMINI -> "gemini"
         ApiKeyStore.LlmProviderId.OPENROUTER -> "openrouter"
         ApiKeyStore.LlmProviderId.LOCAL -> "local"
+        ApiKeyStore.LlmProviderId.LOCAL_2 -> "local2"
     }
 
     /** 用对应的 key 构造 provider;无 key 返回 null(由调用方跳过)。 */
@@ -83,9 +104,9 @@ object LlmRouter {
             ApiKeyStore.getOpenRouterKey(context)?.let {
                 OpenRouterProvider(it, ApiKeyStore.getOpenRouterModel(context))
             }
-        ApiKeyStore.LlmProviderId.LOCAL ->
-            ApiKeyStore.getLocalLlm(context)?.let {
-                // 地址在 Tailscale 里时,调用前先确认连得上,连不上就把 Tailscale 叫起来
+        ApiKeyStore.LlmProviderId.LOCAL, ApiKeyStore.LlmProviderId.LOCAL_2 ->
+            ApiKeyStore.getLocalLlm(context, id)?.let {
+                // 调用前先确认连得上(有时限);地址在 Tailscale 里而 Tailscale 没连着时先请它连接
                 LocalLlmProvider.from(context, it, interactive = !bulk, wakeTailscale = ApiKeyStore.getTailscaleWake(context))
             }
     }
