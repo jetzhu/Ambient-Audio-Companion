@@ -10,8 +10,10 @@ uvicorn[standard]>=0.29
 # 局域网发现(mDNS)
 zeroconf>=0.131
 
-# 自签 TLS 证书(slice 4)
-cryptography>=42.0
+# 自签 TLS 证书(slice 4)。直连的 DTLS 也用它带的 OpenSSL:要 4.1 以上才有 DTLS 1.3,
+# 抗量子混合密钥交换(X25519MLKEM768)只在 1.3 里;51.0.1 带的是 OpenSSL 4.1.1,是验证过的版本。
+# 装了旧的也能跑,直连服务启动时会说明用的是经典的密钥交换。
+cryptography>=51.0.1
 
 # 真转写引擎(可选,较重 ~数百 MB 模型按需下载)。
 # 不装也能跑 —— 默认 stub 引擎用于联调协议/配对/发现;装上后设 AAC_COMPANION_ENGINE=faster-whisper 启用。

@@ -1,11 +1,10 @@
 package com.jetzhu.aac.companion
 
+import com.jetzhu.aac.crypto.HybridTls
 import okhttp3.OkHttpClient
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
@@ -46,7 +45,8 @@ object CompanionTls {
     }
 
     private fun apply(builder: OkHttpClient.Builder, tm: X509TrustManager): OkHttpClient {
-        val ctx = SSLContext.getInstance("TLS").apply { init(null, arrayOf<TrustManager>(tm), null) }
+        // 握手用自带的 TLS 库(带抗量子混合密钥交换,见 HybridTls);电脑那头支持了就会用上,不支持照常退回经典的
+        val ctx = HybridTls.context(tm)
         return builder
             .sslSocketFactory(ctx.socketFactory, tm)
             .hostnameVerifier { _, _ -> true }   // 自签 IP:不校验主机名,靠指纹 pin

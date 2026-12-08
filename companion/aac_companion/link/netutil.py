@@ -246,3 +246,34 @@ def selected_pair_label(pc) -> str:
     except Exception:
         pass
     return "?"
+
+
+def key_exchange(pc) -> tuple[str, bool]:
+    """
+    这条连接的 DTLS 握手协商出了什么:(给日志看的文字, 是不是抗量子混合)。
+    例:("DTLSv1.3 X25519MLKEM768", True);读不到时是 ("?", False)。
+
+    为什么要看:混合密钥交换(X25519 + ML-KEM-768)要两头都支持才会用上,任何一头的库换了版本都可能悄悄
+    退回经典的 X25519。连接照样能用、内容照样加密,只是挡不住"先把流量录下来,等以后有了量子计算机再解"。
+    电脑这头需要 OpenSSL 4.1 以上(DTLS 1.3 是 4.1 才有的,混合密钥交换只在 1.3 里),手机那头是 App 里打开的开关。
+    读的是 aiortc 的内部对象(版本钉死在 requirements.txt)。
+    """
+    try:
+        ssl = pc.sctp.transport._ssl
+        version = ssl.get_protocol_version_name()
+        group = ssl.get_group_name() if hasattr(ssl, "get_group_name") else None
+    except Exception:
+        return "?", False
+    if not group:
+        return f"{version} ?", False
+    return f"{version} {group}", "MLKEM" in group.upper()
+
+
+def dtls_library() -> tuple[str, bool]:
+    """这台电脑上 DTLS 用的 OpenSSL:(版本文字, 能不能做抗量子混合密钥交换)。要 4.1 以上,原因见 key_exchange()。"""
+    try:
+        from OpenSSL import SSL
+        text = SSL.SSLeay_version(SSL.SSLEAY_VERSION).decode("ascii", "replace")
+        return " ".join(text.split()[:2]), SSL.OPENSSL_VERSION_NUMBER >= 0x40100000
+    except Exception:
+        return "?", False

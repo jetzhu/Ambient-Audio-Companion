@@ -25,9 +25,9 @@ from aiortc import RTCConfiguration, RTCDataChannel, RTCIceServer, RTCPeerConnec
 
 from . import dcproto as P
 from . import linkcode
-from .netutil import (MailboxClient, MailboxRefused, advertise_public_address, candidate_summary, lan_address,
-                      pin_link_port, public_ip_from_stun, resolve_ipv4, selected_pair_label, stun_host,
-                      stun_reported_private, tune_gathering)
+from .netutil import (MailboxClient, MailboxRefused, advertise_public_address, candidate_summary, dtls_library,
+                      key_exchange, lan_address, pin_link_port, public_ip_from_stun, resolve_ipv4,
+                      selected_pair_label, stun_host, stun_reported_private, tune_gathering)
 from .relay import MAX_WS_MESSAGE, accept, invite_headers, relay_url
 from .sealing import Pairing, SealError, new_secret
 
@@ -230,7 +230,11 @@ class Session(Forwarder):
     async def on_state(self) -> None:
         state = self.pc.connectionState
         if state == "connected":
-            log.info("%s 连上了(+%d ms),走的是 %s", self.tag(), self.ms(), selected_pair_label(self.pc))
+            kex, hybrid = key_exchange(self.pc)
+            log.info("%s 连上了(+%d ms),走的是 %s;密钥交换 %s%s", self.tag(), self.ms(), selected_pair_label(self.pc),
+                     kex, "(抗量子混合)" if hybrid else "")
+            if not hybrid:
+                self.service.warn_classical(kex)
         elif state in ("failed", "closed", "disconnected"):
             log.info("%s 连接结束:%s(+%d ms)", self.tag(), state, self.ms())
             await self.close()
@@ -315,6 +319,18 @@ class LinkService:
         self.stun_host = stun_host(settings.stun)
         self.lan_ip = lan_address()
         self.ready = asyncio.Event()   # 已经在碰头点上等着了(测试用)
+        self.warned_classical = False
+
+    def warn_classical(self, kex: str) -> None:
+        """打洞连上了,但密钥交换不是抗量子混合的:说一次原因(每条连接自己的那行日志里一直有协商结果)。"""
+        if self.warned_classical:
+            return
+        self.warned_classical = True
+        library, capable = dtls_library()
+        why = ("手机上的 App 是旧版本(没有打开混合密钥交换)" if capable
+               else f"这台电脑的 {library} 太旧,要 4.1 以上(pip install -U cryptography pyopenssl)")
+        log.warning("这条直连的密钥交换是经典的(%s):%s。连接照常能用、内容照常加密,"
+                    "只是挡不住\"先把流量录下来,以后有了量子计算机再解开\"", kex, why)
 
     async def public_candidates(self, sdp: str) -> tuple[str, str]:
         """STUN 给不出这台电脑的公网地址时,从别处得到它,加进 answer(原因见 netutil.py)。"""
@@ -350,6 +366,12 @@ class LinkService:
                 log.info("ICE 用 UDP %d 端口(路由器要把它转发到这台电脑)", s.link_port)
             log.info("直连服务启动:请求转给 %s(只允许 %s),碰头点 %s,STUN %d 个", s.upstream, s.allow,
                      urlsplit(s.mailbox).hostname, len(s.stun))
+            library, capable = dtls_library()
+            if capable:
+                log.info("打洞直连的密钥交换:%s,支持抗量子混合(X25519MLKEM768);手机端也支持时就用它", library)
+            else:
+                log.warning("打洞直连的密钥交换:%s 太旧,做不了抗量子混合(要 4.1 以上:pip install -U cryptography pyopenssl);"
+                            "连接照常能用,用的是经典的密钥交换", library)
             relay_tasks = []
             if s.invite:
                 relay_tasks = [asyncio.ensure_future(self.relay_listen(n)) for n in range(RELAY_LISTENERS)]

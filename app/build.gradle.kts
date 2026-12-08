@@ -107,6 +107,14 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+// JVM 上的单元测试不带 App 自带的那份 TLS 库(conscrypt-android):它的原生部分只有 Android 版,
+// 而且它的类和 Robolectric 自己用的 conscrypt-openjdk-uber 同名,放在一起 Robolectric 就起不来。
+// 排除以后,JVM 上 HybridTls 拿到的是 Robolectric 那份旧版本(能握手,但不报混合密钥交换);
+// "握手里有没有报"由设备上的那一遍测试把关。
+configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
+    exclude(group = "org.conscrypt", module = "conscrypt-android")
+}
+
 dependencies {
     // Android 核心
     implementation(libs.androidx.core.ktx)
@@ -150,6 +158,10 @@ dependencies {
     implementation(libs.zxing.embedded)
     implementation(libs.zxing.core)
 
+    // 自带的 TLS 库:App 发出去的 HTTPS/WSS 握手里带上抗量子混合密钥交换(crypto/HybridTls.kt)。
+    // 只给 OkHttp 用,不装成全局的安全提供者 —— 录音加密、密钥库那一套不经过它
+    implementation(libs.conscrypt.android)
+
     // ML Kit 端侧翻译(②输出翻译,默认关;zh↔en 语言包各 ~30MB 按需下,离线)
     implementation("com.google.mlkit:translate:17.0.3")
 
@@ -159,6 +171,7 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.okhttp.tls)
 
     // 设备上跑同一套测试:bash scripts/dev.sh device-test
     androidTestImplementation(libs.junit)
@@ -166,4 +179,5 @@ dependencies {
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.okhttp.mockwebserver)
+    androidTestImplementation(libs.okhttp.tls)
 }

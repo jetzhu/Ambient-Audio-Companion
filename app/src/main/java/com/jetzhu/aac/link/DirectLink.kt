@@ -226,19 +226,31 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
         val peer = synchronized(lock) { pc }
         peer?.getStats { report ->
             val stats = report.statsMap
-            val pairId = stats.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId") as? String
+            val transport = stats.values.firstOrNull { it.type == "transport" }?.members
+            val pairId = transport?.get("selectedCandidatePairId") as? String
             val pair = stats[pairId]?.members
             if (pair != null) {
                 fun kind(idKey: String): String =
                     stats[pair[idKey] as? String]?.members?.let { "${it["candidateType"]}/${it["protocol"]}" } ?: "?"
                 text = "${kind("localCandidateId")} ↔ ${kind("remoteCandidateId")}"
             }
+            // 加密层的版本和套件(密钥交换用的组这里读不到,在电脑端的日志里)
+            val dtls = dtlsVersionName(transport?.get("tlsVersion") as? String)
+            if (dtls != null) text += ",$dtls ${transport?.get("dtlsCipher") ?: "?"}"
             done.countDown()
         }
         done.await(STATS_WAIT_MS, TimeUnit.MILLISECONDS)
         text
     } catch (e: Exception) {
         "?"
+    }
+
+    /** 统计里的版本是十六进制的协议号:FEFC = DTLS 1.3(混合密钥交换只在 1.3 里),FEFD = DTLS 1.2。 */
+    private fun dtlsVersionName(hex: String?): String? = when (hex?.uppercase()) {
+        null, "" -> null
+        "FEFC" -> "DTLS 1.3"
+        "FEFD" -> "DTLS 1.2"
+        else -> "DTLS 0x$hex"
     }
 
     private class SdpWait : SdpObserver {
@@ -353,6 +365,9 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
         /** 放进等应答的队列里,表示"连接没了" */
         private val CLOSED = Any()
 
+        /** 见 [factory] 里的说明。 */
+        private const val DTLS_FIELD_TRIALS = "WebRTC-EnableDtlsPqc/Enabled/"
+
         private var factory: PeerConnectionFactory? = null
 
         /** 第一次用时加载 WebRTC 的原生库(约十几 MB,只加载一次);之后一直留着。 */
@@ -361,6 +376,11 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
             val t0 = SystemClock.elapsedRealtime()
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    // 打开 DTLS 握手里的抗量子混合密钥交换(X25519MLKEM768)。这个版本的库带着它,但默认不用:
+                    // 没有这个开关时,电脑那头报了混合的,这头只挑经典的 X25519(2026-12-08 实测)。
+                    // 协商结果手机这头读不到(统计里只有版本和加密套件),看电脑端直连服务的日志:"密钥交换 … X25519MLKEM768"。
+                    // 升级这个库以后要重新看一眼:开关是实验性质的,名字可能变,变了就悄悄退回经典的。
+                    .setFieldTrials(DTLS_FIELD_TRIALS)
                     // 库自己的日志很多(每次连接几十行,还带着本机的网络信息):只留警告以上的,而且只在 debug 包里输出
                     .setInjectableLogger(
                         { message, _, tag -> if (BuildConfig.DEBUG) Log.w("AAC/webrtc", "$tag: ${message.trimEnd()}") },

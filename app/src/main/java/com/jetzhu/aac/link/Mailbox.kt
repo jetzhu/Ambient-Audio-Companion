@@ -1,5 +1,6 @@
 package com.jetzhu.aac.link
 
+import com.jetzhu.aac.crypto.HybridTls
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,6 +62,6 @@ class Mailbox(private val base: String, private val invite: String? = null) {
         const val MAX_BLOB = 64 * 1024
 
         /** 共用连接池;每次调用再按自己的时限派生一个 */
-        val HTTP: OkHttpClient by lazy { OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build() }
+        val HTTP: OkHttpClient by lazy { HybridTls.on(OkHttpClient.Builder()).connectTimeout(5, TimeUnit.SECONDS).build() }
     }
 }

@@ -15,6 +15,7 @@ vadWebrtc = "2.0.7"
 webrtc = "150.7871.09"
 zxingEmbedded = "4.3.0"
 zxingCore = "3.4.1"
+conscrypt = "2.7.0"
 junit = "4.13.2"
 robolectric = "4.13"
 androidxTestCore = "1.6.1"
@@ -48,6 +49,8 @@ androidx-security-crypto = { group = "androidx.security", name = "security-crypt
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 # 测试里冒充一个 OpenAI 兼容的 LLM 服务
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
+# 测试里现造一张自签证书起 HTTPS 服务(HybridTlsTest)
+okhttp-tls = { group = "com.squareup.okhttp3", name = "okhttp-tls", version.ref = "okhttp" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 
 # VAD(Step 6 实时转写,JitPack)
@@ -58,6 +61,9 @@ webrtc = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webr
 # 扫直连码的二维码(设置 →「扫码」)。ZXing:纯本机识别,不联网,不需要 Google Play 服务
 zxing-embedded = { group = "com.journeyapps", name = "zxing-android-embedded", version.ref = "zxingEmbedded" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
+# 自带一份 TLS 库,握手里带上抗量子混合密钥交换(X25519MLKEM768);系统自带的那份还没有。用法见 crypto/HybridTls.kt。
+# 2.7.0 起它默认就报这个组;换版本以后跑一遍 HybridTlsTest(设备上)确认握手里还有。
+conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscrypt" }
 
 # 测试。同一套测试(app/src/sharedTest)两处跑:
 #   JVM(Robolectric 提供真实的 SQLite,不需要手机)和 真机 / 模拟器(androidTest)

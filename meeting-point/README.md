@@ -122,4 +122,11 @@ companion/.venv/bin/python meeting-point/selftest.py      # 或 bash scripts/dev
   两头各自的实现来自系统自带的密码库),但"怎么把它们拼起来"是这个项目自己定的(见 `companion/aac_companion/link/relay.py` 开头)。
   两头的实现互相对过固定的样本,也在真机上通过了;这不等于有人专门找过它的毛病。
 - 真的重启一次机器(只验证了:服务已启用、linger 已开、进程被杀后自己起来)。
+
+## HTTPS 的密钥交换
+
+碰头点前面的反向代理(Caddy)负责 TLS。用 Go 1.24 以上编译的 Caddy 默认就接受抗量子混合密钥交换 X25519MLKEM768,
+不需要配置;2026-12-08 在这台机器上(Caddy 2.11.9)实测过:客户端报了就用它,只报 X25519 的照常用 X25519。
+App 从同一天的版本起会报(见 `app/.../crypto/HybridTls.kt`)。电脑端的直连服务用的是 Python 自带的 ssl(系统 OpenSSL),
+多数系统上还不会报。这条 HTTPS 上经过的只有封好的信、已经端到端加密的中继流量,和邀请码。
 - 很多人同时用。上限是按"几个朋友和家人"估的。

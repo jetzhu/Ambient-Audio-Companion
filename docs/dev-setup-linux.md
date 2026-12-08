@@ -141,6 +141,14 @@ bash scripts/dev.sh action llm_local --ez udp_off true
   真要在模拟器上扫,得用 `-camera-back virtualscene` 启动(`AAC_EMU_FLAGS`),并把二维码图片挂成虚拟场景里的一张海报
   (改模拟器安装目录下的 `resources/Toren1BD.posters`,测完改回去)。软件渲染下这样启动不太稳,系统界面可能报无响应,等一下就好。
 
+- 看密钥交换是不是抗量子混合的(X25519MLKEM768):
+  - 打洞直连:看**电脑端**直连服务的日志,每条连接一行 `密钥交换 DTLSv1.3 X25519MLKEM768(抗量子混合)`。
+    手机这头读不到用的是哪个组,它的"直连已建立"那行里只有 `DTLS 1.3` 和加密套件。协商出来是经典的,电脑端会警告一次并说原因。
+  - App 发出去的 HTTPS:`HybridTlsTest` 在设备上读 App 自己的握手(ClientHello),没报混合的就红。它只在设备上有意义,
+    JVM 上那两条会跳过(原因见下一条),所以**改了 TLS 相关的东西要跑 `device-test`**,只跑 `test` 不够。
+  - JVM 单元测试的类路径里特意排除了 `conscrypt-android`(`app/build.gradle.kts` 里有说明):它的类和 Robolectric 自己带的
+    Conscrypt 同名,放在一起所有 Robolectric 测试都起不来(`UnsatisfiedLinkError: no conscrypt_jni`)。
+  - 电脑端自己的那一半由 `tests/link_test.py` 把关:本机回环的数据通道协商不出混合的,那一项就不过(OpenSSL 要 4.1 以上)。
 - **直连码就是钥匙**,不要放在命令行上、不要贴进日志:用上面的 `link_file`(模型服务的 key 同理,用 `key_file`)。
 - 带着 debug 动作启动的 App 不显示界面;要看设置页,先 `force-stop`,再不带动作启动。
 - 模拟器只有 2 个核,录音时端侧语音识别(转译运行)就把它占满了:录音的同时测直连,耗时和丢帧都不说明问题。
@@ -168,6 +176,13 @@ adb shell "run-as com.jetzhu.aac.debug sh -c 'rm -f files/link.txt'"
 - 手机锁屏时也能跑 debug 动作。但 Samsung 会在动作跑完几秒后把进程冻住(`/proc/<pid>/cgroup` 里是 `freezer:/frozen`):
   直连在冻住期间断掉,下一次调用重新建立。要测"同一条直连被复用",两次调用之间隔几秒就行,别隔几十秒。
 - 不要在别人的手机上开麦克风权限做录音测试,除非对方同意。
+- 2026-12-08 起测试机换成了一部 Pixel 4(Android 13,LTE)。它不像 Samsung 那样冻住进程:屏幕亮着时,隔 30 秒再调用,直连还在。
+  它有锁屏密码:锁着的时候 debug 动作(`llm_local`、`start` / `stop` 录音)照样能跑,但要点界面的(同意屏、设置、扫码)得先有人解锁。
+- 手机在移动网络上时 App 不会自己下语音模型(只在不计流量的网络上下)。要测录音和识别,把模型从电脑经 USB 推过去,不花手机流量:
+  下载 `ModelDownloader.kt` 里 sherpa 的那个 zip,解开,把四个文件推到
+  `/sdcard/Android/data/com.jetzhu.aac.debug/files/models/sherpa-stream-zh-en/`。之后 `dev.sh action test_sherpa_provider`
+  会拿 App 自带的一段公开录音(jfk.wav)跑一遍识别,不用麦克风。
+- 日志里有转写出来的文字(`实时段[…]`):在别人的环境里录过音之后,贴日志前先把这些行去掉。
 
 ### 碰头点
 

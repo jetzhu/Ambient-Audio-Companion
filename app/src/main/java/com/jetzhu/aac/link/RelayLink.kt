@@ -2,6 +2,7 @@ package com.jetzhu.aac.link
 
 import android.os.SystemClock
 import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.crypto.HybridTls
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -236,7 +237,7 @@ class RelayLink(private val code: LinkCode, private val http: OkHttpClient = HTT
 
         /** 每 20 秒一个 ping:连接死了能发现,也让路上的设备别把它当闲置连接掐掉 */
         private val HTTP: OkHttpClient by lazy {
-            OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+            HybridTls.on(OkHttpClient.Builder()).pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
         }
     }
 }

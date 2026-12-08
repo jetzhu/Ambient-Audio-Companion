@@ -4,6 +4,7 @@ import android.content.Context
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.crypto.HybridTls
 import com.jetzhu.aac.link.DirectLinks
 import com.jetzhu.aac.link.LinkChannel
 import com.jetzhu.aac.link.LinkCode
@@ -214,7 +215,7 @@ class LocalLlmProvider(
          * 而一个模型的每个地址都有一个 provider,多数根本不会被调用。共用还能复用已经建好的连接。
          */
         private val http: OkHttpClient by lazy {
-            OkHttpClient.Builder()
+            HybridTls.on(OkHttpClient.Builder())
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(300, TimeUnit.SECONDS)
                 .callTimeout(300, TimeUnit.SECONDS)

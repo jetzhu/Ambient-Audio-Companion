@@ -3,6 +3,7 @@ package com.jetzhu.aac.query
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.crypto.HybridTls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -36,7 +37,7 @@ class OpenRouterProvider(
 
     override val name: String = "openrouter"
 
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    private val http: OkHttpClient = HybridTls.on(OkHttpClient.Builder())
         .callTimeout(120, TimeUnit.SECONDS)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)

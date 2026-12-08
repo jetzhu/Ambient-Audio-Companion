@@ -3,6 +3,7 @@ package com.jetzhu.aac.stt
 import android.content.Context
 import android.net.ConnectivityManager
 import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.crypto.HybridTls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +30,7 @@ import java.util.zip.ZipInputStream
 object ModelDownloader {
     private const val TAG = "ModelDownloader"
 
-    private val http = OkHttpClient.Builder()
+    private val http = HybridTls.on(OkHttpClient.Builder())
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()

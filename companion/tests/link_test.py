@@ -38,7 +38,8 @@ from aac_companion.link import dcproto as P
 from aac_companion.link import linkcode
 from aac_companion.link import qr
 from aac_companion.link import relay
-from aac_companion.link.netutil import advertise_public_address, candidate_summary, stun_reported_private
+from aac_companion.link.netutil import (advertise_public_address, candidate_summary, dtls_library, key_exchange,
+                                        stun_reported_private)
 from aac_companion.link.relay import RelayCipher
 from aac_companion.link.sealing import Pairing, SealError
 from aac_companion.link.service import LinkService, LinkSettings, check_path, load_or_create_secret, load_settings
@@ -191,6 +192,7 @@ def test_pure() -> None:
           "203.0.113.9 3480 typ srflx" in out and "192.168.1.1 3480" not in out
           and summary == {"added": [(3480, "forwarded")], "dropped": 1})
     check("日志用的摘要不带地址", candidate_summary(out) == "host=1 srflx=1")
+    check("还没连上的连接:密钥交换读不到,不算混合", key_exchange(object()) == ("?", False))
 
 
 # ---------------------------------------------------------------- 整条链路(本机回环)
@@ -305,6 +307,12 @@ async def test_end_to_end() -> None:
             phone = Phone(settings.link_code(), http)
             await phone.connect()
             check("数据通道建起来了", phone.dc.readyState == "open")
+            # 两头都是这台电脑上的库:协商不出混合密钥交换,说明这里的 OpenSSL 不够新(要 4.1 以上),
+            # 那真手机连上来也只会是经典的 X25519
+            kex, hybrid = key_exchange(phone.pc)
+            check(f"密钥交换是抗量子混合的(协商出 {kex};库 {dtls_library()[0]})", hybrid and dtls_library()[1])
+            seen = [key_exchange(s.pc) for s in service.sessions.values()]
+            check("电脑这头读到的协商结果和手机那头一样", seen == [(kex, hybrid)])
 
             chat = json.dumps({"model": "test", "messages": [{"role": "user", "content": "你好"}]}).encode()
             headers = {"content-type": "application/json", "authorization": f"Bearer {TOKEN}"}
