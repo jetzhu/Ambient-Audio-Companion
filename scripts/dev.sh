@@ -5,8 +5,9 @@
 #   bash scripts/dev.sh setup           一次性准备:取 STT 库和模型、建 companion 虚拟环境、装模拟器、建 AVD
 #   bash scripts/dev.sh test [参数]     JVM 单元测试(Robolectric,不需要设备);参数原样传给 Gradle
 #   bash scripts/dev.sh build           打 debug APK
-#   bash scripts/dev.sh companion-test  companion 冒烟测试
+#   bash scripts/dev.sh companion-test  companion 冒烟测试 + 直连测试
 #   bash scripts/dev.sh companion-run   前台跑 companion(Ctrl-C 结束)
+#   bash scripts/dev.sh companion-link [run|code|new-secret]   直连服务(手机不靠 Tailscale 连到这台电脑的模型;见 companion/README.md)
 #   bash scripts/dev.sh check           不需要设备的全部检查:单元测试 + release 编译 + companion 冒烟
 #   bash scripts/dev.sh emu start|stop|status   无界面模拟器(需要 KVM 权限,见 doctor)
 #   bash scripts/dev.sh install         把 debug APK 装到设备(保留数据)
@@ -193,7 +194,12 @@ cmd_build() {
 
 cmd_companion_test() {
   [ -x companion/.venv/bin/python ] || die "没有 companion 虚拟环境,先跑 'bash scripts/dev.sh setup'"
-  ( cd companion && .venv/bin/python -m tests.smoke_test )
+  ( cd companion && .venv/bin/python -m tests.smoke_test && .venv/bin/python -m tests.link_test )
+}
+
+cmd_companion_link() {
+  [ -x companion/.venv/bin/python ] || die "没有 companion 虚拟环境,先跑 'bash scripts/dev.sh setup'"
+  ( cd companion && exec .venv/bin/python -m aac_companion.link "$@" )
 }
 
 cmd_companion_run() {
@@ -207,8 +213,8 @@ cmd_check() {
   cmd_test
   say "==> release 编译"
   gradle :app:compileReleaseKotlin -q
-  say "==> companion 冒烟测试"
-  cmd_companion_test | tail -1
+  say "==> companion 冒烟测试 + 直连测试"
+  cmd_companion_test | grep -E "^(✅|跳过)"
   say "==> check 通过"
 }
 
@@ -308,6 +314,7 @@ case "${1:-help}" in
   build)          shift; cmd_build "$@" ;;
   companion-test) shift; cmd_companion_test "$@" ;;
   companion-run)  shift; cmd_companion_run "$@" ;;
+  companion-link) shift; cmd_companion_link "$@" ;;
   check)          shift; cmd_check "$@" ;;
   emu)            shift; cmd_emu "$@" ;;
   install)        shift; cmd_install "$@" ;;

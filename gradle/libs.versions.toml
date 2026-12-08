@@ -12,6 +12,7 @@ okhttp = "4.12.0"
 kotlinxSerialization = "1.7.1"
 navigationCompose = "2.7.7"
 vadWebrtc = "2.0.7"
+webrtc = "150.7871.09"
 junit = "4.13.2"
 robolectric = "4.13"
 androidxTestCore = "1.6.1"
@@ -49,6 +50,9 @@ kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 
 # VAD(Step 6 实时转写,JitPack)
 vad-webrtc = { group = "com.github.gkonovalov.android-vad", name = "webrtc", version.ref = "vadWebrtc" }
+
+# 直连(link 包):WebRTC 数据通道,不靠 Tailscale 连到自己的电脑。预编译的 libwebrtc(Maven Central)
+webrtc = { group = "io.github.webrtc-sdk", name = "android", version.ref = "webrtc" }
 
 # 测试。同一套测试(app/src/sharedTest)两处跑:
 #   JVM(Robolectric 提供真实的 SQLite,不需要手机)和 真机 / 模拟器(androidTest)

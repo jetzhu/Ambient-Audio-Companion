@@ -58,6 +58,10 @@ object ApiKeyStore {
     private const val KEY_LOCAL_LLM2_MODEL = "local_llm2_model"         // 第二个自己的模型:模型名
     private const val KEY_LOCAL_LLM2_KEY = "local_llm2_key"             // 第二个自己的模型:Bearer token(可空)
     private const val KEY_LLM_LOCAL2_ENABLED = "llm_local2_enabled"     // LLM 兜底链:第二个自己的模型 开关
+    private const val KEY_LOCAL_LLM_MORE_URLS = "local_llm_more_urls"   // 自己的模型的其它地址(每行一个,排在第一个地址后面)
+    private const val KEY_LOCAL_LLM2_MORE_URLS = "local_llm2_more_urls" // 第二个自己的模型的其它地址
+    private const val KEY_LOCAL_LLM_LINK = "local_llm_link"             // 自己的模型的直连码(是钥匙,和 key 一样对待)
+    private const val KEY_LOCAL_LLM2_LINK = "local_llm2_link"           // 第二个自己的模型的直连码
     private const val KEY_TAILSCALE_WAKE = "tailscale_wake"             // 连不上 tailnet 地址时,自动请 Tailscale 连接
     private const val KEY_DASHSCOPE_API_KEY = "dashscope_api_key"       // 阿里云 DashScope key(Qwen3-ASR)
     private const val KEY_CLOUDSTT_GEMINI_ENABLED = "cloudstt_gemini_enabled"       // 云端 STT:Gemini 开关
@@ -605,15 +609,25 @@ object ApiKeyStore {
     }
 
     /**
-     * 自建 / 本地 LLM 的配置;地址或模型名没填返回 null。
-     * 地址是否合规(公网必须 https)由 [LocalLlmEndpoint.parse] 判断,这里只管存取。
+     * 自建 / 本地 LLM 的配置;没填模型名、或者地址和直连码都没填,返回 null。
+     * 地址是否合规(公网必须 https)由 [LocalLlmEndpoint.parse] 判断,直连码认不认得出来由 LinkCode.parse 判断,这里只管存取。
      */
     fun getLocalLlm(context: Context, slot: LlmProviderId = LlmProviderId.LOCAL): LocalLlmConfig? {
         val p = getPrefs(context)
         val k = localKeys(slot)
-        val url = p.getString(k.url, null)?.takeIf { it.isNotBlank() } ?: return null
         val model = p.getString(k.model, null)?.takeIf { it.isNotBlank() } ?: return null
-        return LocalLlmConfig(url, model, p.getString(k.key, null)?.takeIf { it.isNotBlank() })
+        // 第一个地址没填、只填了后面的:后面的顶上来
+        val addresses = (listOf(p.getString(k.url, null).orEmpty()) + moreUrls(p.getString(k.more, null)))
+            .filter { it.isNotBlank() }
+        val link = p.getString(k.link, null)?.takeIf { it.isNotBlank() }
+        if (addresses.isEmpty() && link == null) return null
+        return LocalLlmConfig(
+            url = addresses.firstOrNull().orEmpty(),
+            model = model,
+            apiKey = p.getString(k.key, null)?.takeIf { it.isNotBlank() },
+            moreUrls = addresses.drop(1),
+            linkCode = link,
+        )
     }
 
     /** 设置页回显用:没填全也原样返回已填的部分。 */
@@ -624,27 +638,44 @@ object ApiKeyStore {
             url = p.getString(k.url, null).orEmpty(),
             model = p.getString(k.model, null).orEmpty(),
             apiKey = p.getString(k.key, null)?.takeIf { it.isNotBlank() },
+            moreUrls = moreUrls(p.getString(k.more, null)),
+            linkCode = p.getString(k.link, null)?.takeIf { it.isNotBlank() },
         )
     }
 
+    /**
+     * @param moreUrls 同一个模型的其它地址,按顺序排在 [url] 后面(见 [LocalLlmConfig.moreUrls]);
+     *   位置原样保存(中间留空的也留着),设置页才能照原样回显。
+     * @param linkCode 直连码(见 [LocalLlmConfig.linkCode]);不填就是不用直连
+     */
     fun setLocalLlm(
         context: Context, url: String, model: String, apiKey: String?,
         slot: LlmProviderId = LlmProviderId.LOCAL,
+        moreUrls: List<String> = emptyList(),
+        linkCode: String? = null,
     ) {
         val k = localKeys(slot)
         getPrefs(context).edit()
             .putString(k.url, url.trim())
             .putString(k.model, model.trim())
             .putString(k.key, apiKey?.trim().orEmpty())
+            .putString(k.more, moreUrls.joinToString("\n") { it.trim().replace("\n", "") }.trimEnd('\n'))
+            .putString(k.link, linkCode?.trim().orEmpty())
             .apply()
     }
 
-    private class LocalKeys(val url: String, val model: String, val key: String)
+    /** 存的时候每行一个地址 */
+    private fun moreUrls(stored: String?): List<String> =
+        stored?.takeIf { it.isNotBlank() }?.split("\n")?.map { it.trim() }.orEmpty()
+
+    private class LocalKeys(val url: String, val model: String, val key: String, val more: String, val link: String)
 
     /** 两个"自己的模型"各存在哪几个键下 */
     private fun localKeys(slot: LlmProviderId): LocalKeys = when (slot) {
-        LlmProviderId.LOCAL_2 -> LocalKeys(KEY_LOCAL_LLM2_URL, KEY_LOCAL_LLM2_MODEL, KEY_LOCAL_LLM2_KEY)
-        else -> LocalKeys(KEY_LOCAL_LLM_URL, KEY_LOCAL_LLM_MODEL, KEY_LOCAL_LLM_KEY)
+        LlmProviderId.LOCAL_2 -> LocalKeys(
+            KEY_LOCAL_LLM2_URL, KEY_LOCAL_LLM2_MODEL, KEY_LOCAL_LLM2_KEY, KEY_LOCAL_LLM2_MORE_URLS, KEY_LOCAL_LLM2_LINK,
+        )
+        else -> LocalKeys(KEY_LOCAL_LLM_URL, KEY_LOCAL_LLM_MODEL, KEY_LOCAL_LLM_KEY, KEY_LOCAL_LLM_MORE_URLS, KEY_LOCAL_LLM_LINK)
     }
 
     /**
@@ -696,7 +727,7 @@ object ApiKeyStore {
                 LlmProviderId.GEMINI -> getGeminiKey(context) != null
                 LlmProviderId.OPENROUTER -> getOpenRouterKey(context) != null
                 LlmProviderId.LOCAL, LlmProviderId.LOCAL_2 ->
-                    getLocalLlm(context, id)?.let { LocalLlmProvider.from(it) } != null
+                    getLocalLlm(context, id)?.let { LocalLlmProvider.isUsable(it) } == true
             }
         }
 

@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.query.LocalLlmEndpoint.Parsed
 import com.jetzhu.aac.query.LocalLlmEndpoint.Problem
+import com.jetzhu.aac.tailscale.TailscaleWake
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -118,6 +119,70 @@ class LocalLlmTest {
         assertNull("没填模型", LocalLlmProvider.from(LocalLlmConfig("http://192.168.1.20:11434", " ")))
         assertNull("公网明文", LocalLlmProvider.from(LocalLlmConfig("http://llm.example.com", "m")))
         assertNull("没填地址", LocalLlmProvider.from(LocalLlmConfig("", "m")))
+    }
+
+    // ---------------------------------------------------------------- 几个地址
+
+    @Test
+    fun the_address_list_keeps_the_users_order_without_blanks_or_repeats() {
+        val cfg = LocalLlmConfig(
+            " http://192.168.1.20:11434 ", "m",
+            moreUrls = listOf("", "http://100.101.102.103:11434", "http://192.168.1.20:11434", "https://pc.example.com", "https://x.example.com"),
+        )
+        assertEquals(
+            listOf("http://192.168.1.20:11434", "http://100.101.102.103:11434", "https://pc.example.com"),
+            cfg.addresses,
+        )
+        assertEquals("最多 ${LocalLlmConfig.MAX_ADDRESSES} 个", LocalLlmConfig.MAX_ADDRESSES, cfg.addresses.size)
+        assertEquals("只填一个时和以前一样", listOf("http://a.local:1"), LocalLlmConfig("http://a.local:1", "m").addresses)
+    }
+
+    @Test
+    fun an_address_that_breaks_the_rules_is_left_out_and_the_others_still_work() {
+        val cfg = LocalLlmConfig(
+            "http://192.168.1.20:11434", "m",
+            moreUrls = listOf("http://llm.example.com", "https://llm.example.com"), // 第二个:公网明文,不允许
+        )
+        assertEquals(
+            listOf("192.168.1.20:11434", "llm.example.com:443"),
+            LocalLlmProvider.perAddress(cfg).map { it.hostPort },
+        )
+        assertEquals(
+            "第一个地址不能用时,后面可用的顶上",
+            "llm.example.com:443",
+            LocalLlmProvider.from(LocalLlmConfig("http://llm.example.com", "m", moreUrls = listOf("https://llm.example.com")))?.hostPort,
+        )
+        assertTrue("没填模型", LocalLlmProvider.perAddress(cfg.copy(model = " ")).isEmpty())
+    }
+
+    @Test
+    fun with_several_addresses_the_call_goes_to_the_one_that_is_up() = runBlocking {
+        // 真的连接:第一个地址端口上没人听,第二个是 MockWebServer。走和 App 里一样的探测(TailscaleWake.tcpProbe)。
+        val dead = MockWebServer().apply { start() }
+        val deadUrl = "http://127.0.0.1:${dead.port}"
+        dead.shutdown()
+        server.enqueue(reply("第二个地址在"))
+        val cfg = LocalLlmConfig(deadUrl, "m", moreUrls = listOf("http://127.0.0.1:${server.port}"))
+        val routes = LocalLlmProvider.perAddress(cfg)
+        val targets = listOf(dead.port, server.port).map { TailscaleWake.Recovery.Target("127.0.0.1", it) }
+        val recovery = TailscaleWake.Recovery(
+            probe = { h, p, t -> TailscaleWake.tcpProbe(h, p, t) },
+            tailnetUp = { false }, sendBroadcast = { false }, startActivity = { false }, askUser = {},
+        )
+        val guarded = ReachabilityGuardedProvider(routes, targets.joinToString("、")) { recovery.recover(targets) }
+
+        assertEquals(AacResult.Success("第二个地址在"), guarded.ask("", "hi"))
+        assertEquals("127.0.0.1:${server.port}", guarded.usedAddress)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun a_probe_gives_up_at_its_time_limit() = runBlocking {
+        // 192.0.2.0/24 是留给文档用的地址段,不会有机器应答:要么马上报"到不了",要么一直没回音
+        val t0 = System.nanoTime()
+        assertFalse(TailscaleWake.tcpProbe("192.0.2.1", 9, timeoutMs = 300))
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("300 ms 的时限(用了 $ms ms)", ms < 1_500)
     }
 
     // ---------------------------------------------------------------- 收发

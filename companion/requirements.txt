@@ -16,3 +16,9 @@ cryptography>=42.0
 # 真转写引擎(可选,较重 ~数百 MB 模型按需下载)。
 # 不装也能跑 —— 默认 stub 引擎用于联调协议/配对/发现;装上后设 AAC_COMPANION_ENGINE=faster-whisper 启用。
 faster-whisper>=1.0
+
+# 直连(aac_companion/link:手机不靠 Tailscale 直接连到这台电脑上的模型服务)。
+# 只跑转写 daemon 的话可以不装。版本钉死:link/netutil.py 改了 aioice 的两处内部,升级前要重新验证。
+aiortc==1.17.2
+aioice==0.15.1
+aiohttp>=3.9

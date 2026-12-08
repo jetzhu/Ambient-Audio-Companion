@@ -76,6 +76,8 @@ bash scripts/dev.sh action records_search --es q 预算       # 触发 App 的 d
 bash scripts/dev.sh action retention_status                # 保留与清理的现状和预演(不删东西)
 bash scripts/dev.sh action llm_local --es url http://10.0.2.2:8089 --es model 模型名   # 配置"自己的模型"并试一次调用
 bash scripts/dev.sh action llm_local --ei slot 2 --es url http://10.0.2.2:8090 --es model 模型名   # 同上,配第二个(备用)
+bash scripts/dev.sh action llm_local --es url http://192.168.1.20:11434 --es url2 http://10.0.2.2:8089 --es model 模型名   # 同一个模型的几个地址(url2、url3),哪个通用哪个
+bash scripts/dev.sh action llm_local --es model 模型名 --es link_file link.txt   # 只用直连码(见下面"直连"一节);可以和 url 一起给
 bash scripts/dev.sh action tailscale_wake                  # 看得见 Tailscale App 吗、能不能叫它连接
 bash scripts/dev.sh action tailscale_wake --es host 100.64.0.1 --ei port 11434   # 对这个地址走一遍"探测 → 叫醒 → 再探测"
 # 注意:App 已经开着时,再发一个动作可能没反应(日志里没有"处理 debug action")。
@@ -107,10 +109,35 @@ ANDROID_SERIAL=<序列号> bash scripts/dev.sh device-test --phone
 - 不好说:端侧 STT。APK 只有 arm64 的 native 库,在 x86_64 模拟器上靠转译运行;Whisper 编译时用了 `armv8.2-a+fp16`,转译层未必支持。**这一项还没有在模拟器上验证过。**
 - 不能:mDNS 发现 companion(模拟器在 NAT 后面)、真实麦克风环境、耗电和发热、国产 ROM 杀后台。这些要真机。
 
-## 6. 还没有的
+## 6. 直连(手机不靠 Tailscale 连到电脑上的模型)
+
+手机端在 `app/src/main/java/com/jetzhu/aac/link/`,电脑端在 `companion/aac_companion/link/`(说明见 `companion/README.md`)。
+
+在这台机器上从头到尾跑一遍(模拟器 ↔ 本机的直连服务 ↔ 一个假的模型服务):
+
+```bash
+# 1. 一个假的或真的模型服务,比如在 8089 端口;然后起直连服务(前台)
+AAC_LINK_MAILBOX=https://<碰头点>/aac-mailbox AAC_LINK_STUN=stun:<STUN 主机>:3478 \
+AAC_LINK_UPSTREAM=http://127.0.0.1:8089 bash scripts/dev.sh companion-link run
+# 2. 生成直连码(写到 companion/data/link-code.txt,不显示),放进模拟器里 App 自己的目录
+AAC_LINK_MAILBOX=… AAC_LINK_STUN=… bash scripts/dev.sh companion-link code
+adb -s emulator-5554 shell "run-as com.jetzhu.aac.debug sh -c 'cat > files/link.txt'" < companion/data/link-code.txt
+# 3. 让 App 只凭直连码调用一次,看日志里的"直连已建立"和"走 直连"
+adb -s emulator-5554 shell am force-stop com.jetzhu.aac.debug
+bash scripts/dev.sh action llm_local --es model 模型名 --es link_file link.txt
+```
+
+- **直连码就是钥匙**,不要放在命令行上、不要贴进日志:用上面的 `link_file`(模型服务的 key 同理,用 `key_file`)。
+- 带着 debug 动作启动的 App 不显示界面;要看设置页,先 `force-stop`,再不带动作启动。
+- 模拟器只有 2 个核,录音时端侧语音识别(转译运行)就把它占满了:录音的同时测直连,耗时和丢帧都不说明问题。
+- 这台机器和第二台测试机在同一个 tailnet 里,而且这台机器把对方的内网地址路由到 Tailscale 上:
+  两台之间测打洞时,要让客户端只用公网候选地址(原型客户端的 `--offer-only srflx --remote-only srflx`),
+  否则连接可能悄悄走了 Tailscale,测的就不是打洞了。
+
+## 7. 还没有的
 
 - CI:没有。现在靠本机 `dev.sh check`。
 - 调真模型的测试:没有。用哪个模型是 App 里的用户配置(云端 key,或自己模型的地址),仓库里不放 key。
   自动测试用 MockWebServer 冒充一个 OpenAI 兼容的服务;在模拟器上手动验证可以在宿主机起一个模型服务(或假的),用上面的 `llm_local` 动作指过去。
   这台机器没有 GPU,跑不了像样的本地模型;要评估笔记和回答的质量,需要 jet 提供一个可用的端点。
-- companion 的测试只有一个冒烟脚本。
+- companion 的测试只有两个脚本:转写 daemon 的冒烟测试,和直连的测试(`tests/link_test.py`,本机回环上建真的数据通道)。

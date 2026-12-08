@@ -6,6 +6,7 @@ import com.jetzhu.aac.query.LLMProvider
 import com.jetzhu.aac.query.ReachabilityGuardedProvider
 import com.jetzhu.aac.tailscale.TailscaleWake.Recovery
 import com.jetzhu.aac.tailscale.TailscaleWake.Recovery.Outcome
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -206,6 +207,130 @@ class TailscaleWakeTest {
         assertEquals(listOf("broadcast", "activity", "notify"), steps)
     }
 
+    // ── 一个模型有几个地址:一起探测,排在前面的优先 ──
+    // 这几条用真的时间(时限都缩得很短):要验证的正是"同时探测"省下的那段等待。
+
+    /** 每个主机多久应答;不在表里 = 一直不应答(探测要等满时限) */
+    private val answersAfterMs = mutableMapOf<String, Long>()
+
+    /** 探测开始之后才连上的主机(叫醒 Tailscale 之后):主机 → 是否已经连上 */
+    private val cameUp = mutableSetOf<String>()
+    private var probedHosts = mutableListOf<String>()
+    private val lan = "192.168.1.20"
+    private val publicName = "pc.example.com"
+
+    private fun several(
+        tailnetIsUp: Boolean = false,
+        preferEarlierMs: Long = 150,
+        probeMs: Int = 300,
+        onBroadcast: () -> Unit = {},
+    ) = Recovery(
+        probe = { host, _, timeoutMs ->
+            synchronized(probedHosts) { probedHosts += host }
+            val after = answersAfterMs[host] ?: if (host in cameUp) 5L else null
+            if (after != null && after <= timeoutMs) {
+                delay(after)
+                true
+            } else {
+                delay(timeoutMs.toLong())
+                false
+            }
+        },
+        tailnetUp = { tailnetIsUp },
+        sendBroadcast = { steps += "broadcast"; onBroadcast(); installed },
+        startActivity = { steps += "activity"; canStartActivity },
+        askUser = { steps += "notify" },
+        probeMs = probeMs,
+        slowProbeMs = 400,
+        broadcastWaitMs = 1_500,
+        activityWaitMs = 1_500,
+        pollMs = 100,
+        preferEarlierMs = preferEarlierMs,
+    )
+
+    private fun targets(vararg hosts: String) = hosts.map { Recovery.Target(it, 11434) }
+
+    /** 跑一次,返回结论和真实用掉的毫秒数 */
+    private fun timed(r: Recovery, vararg hosts: String, wake: Boolean = true): Pair<Recovery.Found, Long> {
+        val t0 = System.nanoTime()
+        val found = runBlocking { r.recover(targets(*hosts), interactive = true, wake = wake) }
+        return found to (System.nanoTime() - t0) / 1_000_000
+    }
+
+    @Test
+    fun when_several_addresses_answer_the_earlier_one_is_used() {
+        answersAfterMs[lan] = 60 // 排在前面的慢一点,但在"再等一会儿"的时间之内
+        answersAfterMs[tailnetHost] = 5
+        val (found, _) = timed(several(), lan, tailnetHost)
+        assertEquals(Recovery.Found(Outcome.REACHABLE, 0), found)
+        assertEquals("都通的时候用不着 Tailscale", emptyList<String>(), steps)
+    }
+
+    @Test
+    fun an_earlier_address_that_does_not_answer_is_not_waited_out() {
+        answersAfterMs[tailnetHost] = 5 // 在外面:家里的地址不通,Tailscale 的通
+        val (found, ms) = timed(several(probeMs = 1_500), lan, tailnetHost)
+        assertEquals(Recovery.Found(Outcome.REACHABLE, 1), found)
+        assertTrue("只为前面的地址再等一小会儿(150 ms),不等满它的时限 1.5 秒(用了 $ms ms)", ms < 1_000)
+    }
+
+    @Test
+    fun an_earlier_address_that_fails_at_once_costs_no_extra_wait() {
+        answersAfterMs[tailnetHost] = 40
+        val refusing = Recovery(
+            probe = { host, _, _ -> if (host == lan) false else { delay(40); true } }, // 前面的:连接被拒,立刻知道不通
+            tailnetUp = { false }, sendBroadcast = { false }, startActivity = { false }, askUser = {},
+            preferEarlierMs = 5_000,
+        )
+        val (found, ms) = timed(refusing, lan, tailnetHost)
+        assertEquals(Recovery.Found(Outcome.REACHABLE, 1), found)
+        assertTrue("前面的已经确定不通,就不必再等它(用了 $ms ms)", ms < 2_000)
+    }
+
+    @Test
+    fun several_silent_addresses_cost_one_time_limit_not_one_each() {
+        val (found, ms) = timed(several(), lan, "192.168.1.21", publicName)
+        assertEquals(Recovery.Found(Outcome.HOST_DOWN), found)
+        assertEquals("没有 Tailscale 里的地址,不该去叫它", emptyList<String>(), steps)
+        // 一次快的(300)加一次慢的(400);一个一个探测的话是 3 × 700
+        assertTrue("三个地址同时探测(用了 $ms ms)", ms in 650..1_400)
+        assertEquals("每个地址都探测了两次", 6, probedHosts.size)
+    }
+
+    @Test
+    fun tailscale_is_not_woken_while_another_address_answers() {
+        answersAfterMs[lan] = 5 // 在家:局域网地址通;Tailscale 没连着
+        val (found, _) = timed(several(), lan, tailnetHost)
+        assertEquals(Recovery.Found(Outcome.REACHABLE, 0), found)
+        assertEquals(emptyList<String>(), steps)
+    }
+
+    @Test
+    fun when_no_address_answers_tailscale_is_woken_and_its_address_is_used() {
+        // 在外面,Tailscale 没连着:家里的地址不通,叫醒 Tailscale 之后它那个地址通了
+        val r = several(onBroadcast = { cameUp += tailnetHost })
+        val (found, ms) = timed(r, lan, tailnetHost)
+        assertEquals(Recovery.Found(Outcome.RECOVERED, 1), found)
+        assertEquals(listOf("broadcast"), steps)
+        assertTrue("连上之后马上返回(用了 $ms ms)", ms < 1_200)
+    }
+
+    @Test
+    fun with_several_addresses_and_the_switch_off_tailscale_is_never_asked() {
+        val (found, _) = timed(several(), lan, tailnetHost, wake = false)
+        assertEquals(Recovery.Found(Outcome.HOST_DOWN), found)
+        assertEquals(emptyList<String>(), steps)
+    }
+
+    @Test
+    fun when_waking_fails_too_every_address_is_given_up_within_the_limits() {
+        canStartActivity = true
+        val (found, ms) = timed(several(), lan, tailnetHost)
+        assertEquals(Recovery.Found(Outcome.STILL_DOWN), found)
+        assertEquals(listOf("broadcast", "activity", "notify"), steps)
+        assertTrue("探测 300 + 广播后最多 1500 + Activity 后最多 1500(用了 $ms ms)", ms < 300 + 1_500 + 1_500 + 600)
+    }
+
     // ── 包在模型外面的那一层 ──
 
     private var asked = 0
@@ -218,7 +343,11 @@ class TailscaleWakeTest {
     }
 
     private fun askThrough(outcome: Outcome) =
-        runBlocking { ReachabilityGuardedProvider(model, "100.101.102.103:11434") { outcome }.ask("s", "u") }
+        runBlocking {
+            ReachabilityGuardedProvider(listOf(model), "100.101.102.103:11434") {
+                Recovery.Found(outcome, if (outcome.canCall) 0 else -1)
+            }.ask("s", "u")
+        }
 
     @Test
     fun the_model_is_called_only_when_the_address_answers() {
@@ -234,6 +363,34 @@ class TailscaleWakeTest {
             }
             assertEquals(o.name, o == Outcome.REACHABLE || o == Outcome.RECOVERED, o.canCall)
         }
+    }
+
+    @Test
+    fun with_several_addresses_the_call_goes_to_the_one_that_answered() {
+        val askedOf = mutableListOf<String>()
+        fun route(name: String) = object : LLMProvider {
+            override val name = name
+            override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
+                askedOf += name
+                return AacResult.Success("来自 $name")
+            }
+        }
+        val guarded = ReachabilityGuardedProvider(listOf(route("家里"), route("tailscale"), route("公网")), "a、b、c") {
+            Recovery.Found(Outcome.REACHABLE, 1)
+        }
+        val r = runBlocking { guarded.ask("s", "u") }
+        assertEquals("来自 tailscale", (r as AacResult.Success).value)
+        assertEquals("只调用一次,只调用通的那个", listOf("tailscale"), askedOf)
+    }
+
+    @Test
+    fun with_several_addresses_the_failure_names_them_all() {
+        val guarded = ReachabilityGuardedProvider(listOf(model, model), "192.168.1.20:11434、100.101.102.103:11434") {
+            Recovery.Found(Outcome.HOST_DOWN)
+        }
+        val message = (runBlocking { guarded.ask("s", "u") } as AacResult.Failure).error.message!!
+        assertTrue(message, message.contains("192.168.1.20:11434、100.101.102.103:11434 没有应答"))
+        assertEquals(0, asked)
     }
 
     @Test

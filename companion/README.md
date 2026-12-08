@@ -77,6 +77,39 @@ python -m aac_companion
 ```
 Linux 上也可以在仓库根目录跑 `bash scripts/dev.sh companion-test`。
 
+## 直连:手机不靠 Tailscale 连到这台电脑上的模型(2026-12-08 新增)
+
+`aac_companion/link/` 是一个**独立的进程**,和上面的转写 daemon 互不相干。它让手机 App 在外面也能用这台电脑上的
+模型服务(Ollama 等),不需要 Tailscale,也不需要在路由器上开端口:手机和这台电脑各自在路由器上"打洞",直接连上。
+
+需要三样东西:
+- **碰头点**:两边都连得上的一个 HTTPS 地址,只用来交换"怎么连到我"的信息(信息是用配对密钥封好的,碰头点看不懂也改不了;连上之后不再经过它)。
+  目前没有公共的碰头点:用的是开发机上手动启动的那个原型进程。
+- **STUN 服务器**:各自问一句"我的公网地址是什么"。
+- **直连码**:碰头点地址 + 配对密钥 + STUN 地址打包成的一串字,复制到手机 App 的 设置 → 自己的模型 →「直连码」。
+
+```bash
+cd companion
+export AAC_LINK_MAILBOX=https://example.org/aac-mailbox     # 碰头点(必填)
+export AAC_LINK_STUN=stun:example.org:3478                  # STUN,逗号分隔
+export AAC_LINK_UPSTREAM=http://127.0.0.1:11434             # 请求转给谁(默认就是这个,Ollama 的地址)
+.venv/bin/python -m aac_companion.link run                  # 启动(前台)
+.venv/bin/python -m aac_companion.link code                 # 生成直连码 → data/link-code.txt(不显示)
+.venv/bin/python -m aac_companion.link code --print         # …或者直接显示出来
+.venv/bin/python -m aac_companion.link new-secret           # 换配对密钥(原来的直连码全部作废)
+```
+
+其它环境变量见 `aac_companion/link/__main__.py`(路由器做了端口转发时填 `AAC_LINK_PORT`,有公网域名时填 `AAC_LINK_PUBLIC_NAME`)。
+
+要知道的:
+- **直连码就是钥匙**:拿到它的人能以手机的身份连到这台电脑,用上面配的那个模型服务。配对密钥在 `data/link_secret.txt`(只有自己能读)。
+- **它不是开放代理**:只把请求转给 `AAC_LINK_UPSTREAM` 这一个地址,只转 `/v1/` 下面的路径,只允许 GET / POST。
+- 日志里只有路径、大小、耗时和候选地址的种类,没有内容、没有地址、没有密钥。
+- 依赖 `aiortc`(版本钉死了:`link/netutil.py` 改了它的两处内部,升级前要重跑测试)。只跑转写 daemon 可以不装。
+- 有一边的网络不让 UDP 通过时连不上;那种情况要靠中继(经碰头点走 TCP),**还没做**。
+- 测试:`.venv/bin/python -m tests.link_test`(42 项,含本机回环上真的建一条数据通道)。
+- 没有审过的地方:封信用的那套密码学设计(`link/sealing.py`)还没有请懂行的人看过。
+
 ## 状态(slice 进度)— **全部完成**(详见 docs/tiered-architecture.md §5 / ADR-018)
 - **slice 1 ✅**:协议 v1 + daemon(mDNS 广播 + 一次性配对 + stub/faster-whisper 引擎)。
 - **slice 2 ✅**:手机端 `PcCompanionSttProvider`(镜像 `CloudSttProvider`)+ mDNS 发现 + 配对 UI。

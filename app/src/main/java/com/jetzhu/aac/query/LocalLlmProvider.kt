@@ -4,6 +4,9 @@ import android.content.Context
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.link.DirectLinks
+import com.jetzhu.aac.link.LinkCode
+import com.jetzhu.aac.link.LinkUnavailable
 import com.jetzhu.aac.tailscale.TailscaleWake
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,7 +29,26 @@ data class LocalLlmConfig(
     val model: String,
     /** 可选:服务端要 Bearer token 时填 */
     val apiKey: String? = null,
-)
+    /**
+     * 同一个模型的其它地址(可不填),按顺序排在 [url] 后面。
+     * 同一台机器在不同网络里地址不一样:在家是局域网地址,在外面是 Tailscale 里的地址或者公网的 https 地址。
+     */
+    val moreUrls: List<String> = emptyList(),
+    /**
+     * 直连码(可不填):电脑端给出的一串字,有了它就能不靠 Tailscale 直接连到那台电脑(见 link 包)。
+     * 它就是钥匙,和 API key 一样对待:加密保存,不写日志。
+     */
+    val linkCode: String? = null,
+) {
+    /** 这个模型的全部地址,按用户排的顺序:去掉没填的和重复的,最多 [MAX_ADDRESSES] 个。 */
+    val addresses: List<String>
+        get() = (listOf(url) + moreUrls).map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_ADDRESSES)
+
+    companion object {
+        /** 一个模型最多填几个地址 */
+        const val MAX_ADDRESSES = 3
+    }
+}
 
 /**
  * 自建 / 本地 LLM 的地址规则。
@@ -141,16 +163,8 @@ class LocalLlmProvider(
 
     override val name: String = "local"
 
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(300, TimeUnit.SECONDS)
-        .callTimeout(300, TimeUnit.SECONDS)
-        .build()
-
-    private val json: Json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-    }
+    /** 日志和报错里用的 "主机:端口" */
+    val hostPort: String = chatUrl.toHttpUrlOrNull()?.let { "${it.host}:${it.port}" } ?: chatUrl
 
     override suspend fun ask(
         systemPrompt: String,
@@ -158,17 +172,13 @@ class LocalLlmProvider(
         model: String?,
     ): AacResult<String> = withContext(Dispatchers.IO) {
         try {
-            val messages = buildList {
-                if (systemPrompt.isNotBlank()) add(LocalMessage(role = "system", content = systemPrompt))
-                add(LocalMessage(role = "user", content = userMessage))
-            }
-            val req = LocalRequest(model = model ?: this@LocalLlmProvider.model, maxTokens = maxTokens, messages = messages)
+            val useModel = model ?: this@LocalLlmProvider.model
             // 日志里不写地址之外的东西:不记 key,不记内容
-            Logger.d(TAG, "请求: model=${req.model}, system=${systemPrompt.length}字, user=${userMessage.length}字")
+            Logger.d(TAG, "请求: model=$useModel, system=${systemPrompt.length}字, user=${userMessage.length}字")
 
             val httpReq = Request.Builder()
                 .url(chatUrl)
-                .post(json.encodeToString(req).toRequestBody(JSON_MEDIA))
+                .post(LocalChat.requestBody(useModel, maxTokens, systemPrompt, userMessage).toRequestBody(JSON_MEDIA))
                 .header("content-type", "application/json")
                 .apply { apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") } }
                 .build()
@@ -183,8 +193,7 @@ class LocalLlmProvider(
                         AacError.Unknown("本地 LLM ${resp.code}: ${text.take(300)}")
                     )
                 }
-                val parsed = json.decodeFromString<LocalResponse>(text)
-                val answer = parsed.choices.firstOrNull()?.message?.content?.takeIf { it.isNotBlank() }
+                val answer = LocalChat.answer(text)
                     ?: return@withContext AacResult.Failure(AacError.Unknown("本地 LLM 返回无 message content"))
                 Logger.i(TAG, "回答 OK (${dt}ms): len=${answer.length}")
                 AacResult.Success(answer)
@@ -199,28 +208,86 @@ class LocalLlmProvider(
         private const val TAG = "LocalLlmProvider"
         private val JSON_MEDIA = "application/json".toMediaType()
 
-        /** 配置能用就造一个 provider;地址不合规(见 [LocalLlmEndpoint])或没填模型返回 null。 */
-        fun from(cfg: LocalLlmConfig): LocalLlmProvider? {
-            val parsed = LocalLlmEndpoint.parse(cfg.url) as? LocalLlmEndpoint.Parsed.Ok ?: return null
-            if (cfg.model.isBlank()) return null
-            return LocalLlmProvider(parsed.chatUrl, cfg.model.trim(), cfg.apiKey)
+        /**
+         * 所有"自己的模型"共用一个 client,用到时才建:建一个 client 不便宜(要准备证书校验那一套),
+         * 而一个模型的每个地址都有一个 provider,多数根本不会被调用。共用还能复用已经建好的连接。
+         */
+        private val http: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(300, TimeUnit.SECONDS)
+                .callTimeout(300, TimeUnit.SECONDS)
+                .build()
         }
 
         /**
-         * 同上,外面包一层 [ReachabilityGuardedProvider]:调用前先确认这个地址连得上(有时限),
-         * 是 Tailscale 里的地址而 Tailscale 没连着时先请它连接。连不上就立刻失败,让兜底链去试下一家。
+         * 每个可用的地址一个 provider,按用户排的顺序。地址不合规(见 [LocalLlmEndpoint])的跳过;
+         * 没填模型、或者一个可用的地址都没有,返回空。
+         */
+        fun perAddress(cfg: LocalLlmConfig): List<LocalLlmProvider> {
+            if (cfg.model.isBlank()) return emptyList()
+            return cfg.addresses.mapNotNull { address ->
+                (LocalLlmEndpoint.parse(address) as? LocalLlmEndpoint.Parsed.Ok)
+                    ?.let { LocalLlmProvider(it.chatUrl, cfg.model.trim(), cfg.apiKey) }
+            }
+        }
+
+        /** 配置能用就造一个 provider(用第一个可用的地址,不探测);没有可用的地址或没填模型返回 null。 */
+        fun from(cfg: LocalLlmConfig): LocalLlmProvider? = perAddress(cfg).firstOrNull()
+
+        /** 这份配置能不能用:有模型名,并且至少有一个合规的地址或者一个认得出来的直连码。 */
+        fun isUsable(cfg: LocalLlmConfig): Boolean =
+            cfg.model.isNotBlank() && (perAddress(cfg).isNotEmpty() || LinkCode.parse(cfg.linkCode) != null)
+
+        /**
+         * 真正调用时用的:外面包一层 [ReachabilityGuardedProvider],调用前先看哪条路连得上(每一步都有时限)。
+         * 顺序见 [ReachabilityGuardedProvider]:填的地址 → 直连(填了直连码时)→ 请 Tailscale 连接。
+         * 还是连不上就立刻失败,让兜底链去试下一家。
          * @param interactive 用户正等着结果(问答、设置里的"测试")
          * @param wakeTailscale 设置里的开关;关了只探测、不叫 Tailscale
          */
-        fun from(context: Context, cfg: LocalLlmConfig, interactive: Boolean, wakeTailscale: Boolean): LLMProvider? {
-            val provider = from(cfg) ?: return null
-            val (host, port) = LocalLlmEndpoint.hostPort(cfg.url) ?: return provider
-            val app = context.applicationContext
-            return ReachabilityGuardedProvider(provider, "$host:$port") {
-                TailscaleWake.recover(app, host, port, interactive, wakeTailscale)
+        fun from(
+            context: Context, cfg: LocalLlmConfig, interactive: Boolean, wakeTailscale: Boolean,
+        ): ReachabilityGuardedProvider? {
+            val routes = perAddress(cfg)
+            val targets = routes.map { route ->
+                val (host, port) = LocalLlmEndpoint.hostPort(route.chatUrl) ?: return null
+                TailscaleWake.Recovery.Target(host, port)
             }
+            val link = LinkLlmProvider.from(context, cfg)
+            if (routes.isEmpty() && link == null) return null
+            val app = context.applicationContext
+            val code = LinkCode.parse(cfg.linkCode)
+            return ReachabilityGuardedProvider(
+                routes = routes,
+                target = targets.joinToString("、"),
+                link = link,
+                linkReady = { code != null && DirectLinks.isOpen(code) },
+                quick = { TailscaleWake.quickProbe(app, targets) },
+                check = { skipQuickProbe -> TailscaleWake.recover(app, targets, interactive, wakeTailscale, skipQuickProbe) },
+            )
         }
     }
+}
+
+/** OpenAI chat-completions 的请求 / 应答 JSON。自己的模型走地址([LocalLlmProvider])和走直连([LinkLlmProvider])共用。 */
+internal object LocalChat {
+    private val json: Json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+    }
+
+    fun requestBody(model: String, maxTokens: Int, systemPrompt: String, userMessage: String): String {
+        val messages = buildList {
+            if (systemPrompt.isNotBlank()) add(LocalMessage(role = "system", content = systemPrompt))
+            add(LocalMessage(role = "user", content = userMessage))
+        }
+        return json.encodeToString(LocalRequest(model = model, maxTokens = maxTokens, messages = messages))
+    }
+
+    /** 应答里的回答文本;没有(或者是空的)返回 null。应答不是合法 JSON 时抛异常。 */
+    fun answer(responseText: String): String? =
+        json.decodeFromString<LocalResponse>(responseText).choices.firstOrNull()?.message?.content?.takeIf { it.isNotBlank() }
 }
 
 // --- API JSON 模型(OpenAI 兼容,private)---
@@ -249,28 +316,89 @@ private data class LocalChoice(
 )
 
 /**
- * 调用自己的模型之前先确认地址连得上(见 [TailscaleWake])。
+ * 调用自己的模型之前先确认有一条路连得上(见 [TailscaleWake] 和 link 包),每一步都有时限。
  *
  * 放在调用**之前**:对方不应答时,直接调用要等满连接超时才失败;先探测只要几秒,连得上的时候几乎不花时间。
- * 确认连不上(该叫的也叫过了)就直接失败,兜底链马上去试顺序里的下一家 —— 下一家可以是另一台自己的模型。
+ * 确认连不上(该试的都试过了)就直接失败,兜底链马上去试顺序里的下一家 —— 下一家可以是另一台自己的模型。
+ *
+ * 几条路的顺序(jet 2026-12-08 定):
+ * 1. 用户填的地址(家里局域网的、Tailscale 里的、公网 https 的),一起探测,排在前面的优先;
+ * 2. 直连(填了直连码时):都不通才用,最多等几秒;
+ * 3. 请 Tailscale 连接(有 Tailscale 里的地址、而 Tailscale 没连着时);
+ * 4. 失败,交给顺序里的下一家。
+ *
+ * 没填直连码时就是原来的做法:[check] 一次做完探测和叫 Tailscale。
+ *
+ * 一个例外:**直连现成开着**(刚用过,还没闲到被关掉)时直接用它,不先探测地址。
+ * 不然人在外面连着问几个问题,每一个都要先为"家里的地址"等满探测的时限,才轮到那条已经开着的直连。
+ * 直连闲下来关掉之后,下一次调用又从第 1 步开始。
  */
 class ReachabilityGuardedProvider(
-    private val inner: LLMProvider,
-    /** 报错里给用户看的 "主机:端口" */
+    /** 同一个模型的每个地址一个 provider,顺序和 [check] 探测的一致;只填了直连码时为空 */
+    private val routes: List<LLMProvider>,
+    /** 报错里给用户看的 "主机:端口"(几个地址时用顿号隔开) */
     private val target: String,
-    private val check: suspend () -> TailscaleWake.Recovery.Outcome,
+    /** 经直连调用;没填直连码为 null。直连没连上时,它的失败带着 [LinkUnavailable] */
+    private val link: LLMProvider? = null,
+    /** 只做第 1 步的快速探测:返回 [routes] 里该用哪一个,都不通返回 null。有直连时才用得上 */
+    private val quick: (suspend () -> Int?)? = null,
+    /** 直连是不是现成开着 */
+    private val linkReady: (suspend () -> Boolean)? = null,
+    /**
+     * 探测,该叫 Tailscale 时叫;返回的下标指 [routes] 里该用哪一个。
+     * skipQuickProbe = 快速探测刚做过了(见 [quick]),不用再做一遍
+     */
+    private val check: suspend (skipQuickProbe: Boolean) -> TailscaleWake.Recovery.Found,
 ) : LLMProvider {
-    override val name: String get() = inner.name
+    override val name: String get() = routes.firstOrNull()?.name ?: link?.name ?: "local"
+
+    /** 最近一次调用走的是哪个地址("主机:端口");还没调用过、那次没连上、或者走的是直连,为 null。设置里的"测试"用它告诉用户。 */
+    @Volatile
+    var usedAddress: String? = null
+        private set
+
+    /** 最近一次调用走的是不是直连 */
+    @Volatile
+    var usedLink: Boolean = false
+        private set
 
     override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
-        val why = when (check()) {
-            TailscaleWake.Recovery.Outcome.REACHABLE,
-            TailscaleWake.Recovery.Outcome.RECOVERED -> return inner.ask(systemPrompt, userMessage, model)
-            TailscaleWake.Recovery.Outcome.HOST_DOWN -> "$target 没有应答"
-            TailscaleWake.Recovery.Outcome.NO_TAILSCALE -> "$target 没有应答(这是 Tailscale 里的地址,手机上没有装 Tailscale)"
-            TailscaleWake.Recovery.Outcome.STILL_DOWN -> "Tailscale 没有连接(已请它连接;通知栏里点一下即可)"
-            TailscaleWake.Recovery.Outcome.SKIPPED -> "Tailscale 没有连接"
+        usedAddress = null
+        usedLink = false
+        var linkProblem = ""
+        var probed = false
+        if (link != null) {
+            if (routes.isNotEmpty() && linkReady?.invoke() != true) {
+                probed = true
+                quick?.invoke()?.let { return viaRoute(it, systemPrompt, userMessage, model) }
+            }
+            val result = link.ask(systemPrompt, userMessage, model)
+            val notConnected = result is AacResult.Failure && result.error.cause is LinkUnavailable
+            if (!notConnected) {
+                // 连上了:不管模型答得对不对,都算走过直连;模型出错不再去叫 Tailscale(那台机器是通的)
+                usedLink = true
+                return result
+            }
+            linkProblem = ";${(result as AacResult.Failure).error.message}"
+            if (routes.isEmpty()) return AacResult.Failure(AacError.Unknown("连不上自己的模型:${result.error.message}", result.error.cause))
         }
-        return AacResult.Failure(AacError.Unknown("连不上自己的模型:$why"))
+        val found = check(probed)
+        val others = if (routes.size > 1) ",其它地址也没有应答" else ""
+        val why = when (found.outcome) {
+            TailscaleWake.Recovery.Outcome.REACHABLE,
+            TailscaleWake.Recovery.Outcome.RECOVERED -> return viaRoute(found.index, systemPrompt, userMessage, model)
+            TailscaleWake.Recovery.Outcome.HOST_DOWN -> "$target 没有应答"
+            TailscaleWake.Recovery.Outcome.NO_TAILSCALE -> "$target 没有应答(有 Tailscale 里的地址,而手机上没有装 Tailscale)"
+            TailscaleWake.Recovery.Outcome.STILL_DOWN -> "Tailscale 没有连接(已请它连接;通知栏里点一下即可)$others"
+            TailscaleWake.Recovery.Outcome.SKIPPED -> "Tailscale 没有连接$others"
+        }
+        return AacResult.Failure(AacError.Unknown("连不上自己的模型:$why$linkProblem"))
+    }
+
+    private suspend fun viaRoute(index: Int, systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
+        // 探测说"通",下标却不对:不该发生;退回第一个地址,让调用自己去报错
+        val route = routes.getOrNull(index) ?: routes.first()
+        usedAddress = (route as? LocalLlmProvider)?.hostPort
+        return route.ask(systemPrompt, userMessage, model)
     }
 }

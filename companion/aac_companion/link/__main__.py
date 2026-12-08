@@ -1,0 +1,84 @@
+"""直连服务的入口。
+
+    python -m aac_companion.link run            启动(前台;Ctrl-C 结束)
+    python -m aac_companion.link code           生成直连码,写到 data/link-code.txt(只有自己能读),不显示
+    python -m aac_companion.link code --print   生成直连码并显示出来(给手机扫 / 抄;别让别人看到)
+    python -m aac_companion.link new-secret     换一个配对密钥(原来的直连码全部作废,手机上要重新填)
+
+环境变量:
+  AAC_LINK_MAILBOX         碰头点地址(必填),如 https://example.org/aac-mailbox
+  AAC_LINK_STUN            STUN 服务器,逗号分隔,如 stun:example.org:3478
+  AAC_LINK_UPSTREAM        请求转给谁(默认 http://127.0.0.1:11434,Ollama 的默认地址)
+  AAC_LINK_PORT            路由器转发到这台电脑的 UDP 端口(没做端口转发就不填)
+  AAC_LINK_PUBLIC_NAME     这台电脑的公网域名(没有就不填)
+  AAC_LINK_ICE_SKIP        不用哪些网段的本机地址(默认是 Tailscale 的地址段)
+  AAC_LINK_GATHER_TIMEOUT  等 STUN 应答最多几秒(默认 2)
+
+配对密钥在 data/link_secret.txt,第一次运行时生成。**直连码就是钥匙**,和密码一样对待。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import stat
+import sys
+
+from ..config import DATA_DIR
+from . import linkcode
+from .sealing import new_secret
+from .service import LinkService, load_settings
+
+
+def _write_private(path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows 控制台默认不是 UTF-8
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    command = argv[0] if argv else "run"
+    if command in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if command == "new-secret":
+        _write_private(DATA_DIR / "link_secret.txt", new_secret() + "\n")
+        (DATA_DIR / "link-code.txt").unlink(missing_ok=True)
+        print("配对密钥已更换。原来的直连码作废;用 code 重新生成,再填到手机上。")
+        return 0
+    try:
+        settings = load_settings(DATA_DIR)
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    if command == "code":
+        code = settings.link_code()
+        if "--print" in argv:
+            print(code)
+        else:
+            out = DATA_DIR / "link-code.txt"
+            _write_private(out, code + "\n")
+            print(f"直连码({len(code)} 个字符)已写到 {out}(只有你能读)。把它整段复制到手机 App 的设置 →「直连码」。")
+        info = linkcode.parse(code)
+        print(f"碰头点: {info['m']}   STUN: {', '.join(info['t']) or '无(只有手机和电脑在同一个网络里才连得上)'}", file=sys.stderr)
+        return 0
+    if command != "run":
+        print(__doc__)
+        return 2
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("aioice").setLevel(logging.WARNING)
+    try:
+        asyncio.run(LinkService(settings).run())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
