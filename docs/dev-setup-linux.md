@@ -77,6 +77,8 @@ bash scripts/dev.sh action retention_status                # 保留与清理的�
 bash scripts/dev.sh action llm_local --es url http://10.0.2.2:8089 --es model 模型名   # 配置"自己的模型"并试一次调用
 bash scripts/dev.sh action tailscale_wake                  # 看得见 Tailscale App 吗、能不能叫它连接
 bash scripts/dev.sh action tailscale_wake --es host 100.64.0.1 --ei port 11434   # 对这个地址走一遍"探测 → 叫醒 → 再探测"
+# 注意:App 已经开着时,再发一个动作可能没反应(日志里没有"处理 debug action")。
+# 在模拟器上先停掉再发:adb shell am force-stop com.jetzhu.aac.debug(不要对正在录音的手机这么做)
 bash scripts/dev.sh logcat                                 # 只看本 App 的日志
 bash scripts/dev.sh emu stop
 ```
