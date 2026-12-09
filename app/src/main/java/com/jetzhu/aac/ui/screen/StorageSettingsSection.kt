@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,9 +26,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.jetzhu.aac.R
+import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.records.RetentionRunner
 import com.jetzhu.aac.records.RetentionStatus
@@ -52,8 +55,13 @@ fun StorageSettingsSection() {
     var confirming by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var erasing by remember { mutableStateOf(false) }
+    var eraseMessage by remember { mutableStateOf<String?>(null) }
+    val forgottenCount by remember(context) {
+        AacDatabase.get(context.applicationContext).forgetDao().observeCount()
+    }.collectAsState(initial = 0)
 
-    LaunchedEffect(refresh) {
+    LaunchedEffect(refresh, forgottenCount) {
         audioRetention = ApiKeyStore.getAudioRetention(context)
         audioMaxKeep = ApiKeyStore.getAudioMaxKeep(context)
         textBudget = ApiKeyStore.getTextBudget(context)
@@ -261,6 +269,40 @@ fun StorageSettingsSection() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+
+    // --- 删除记录:四种删法各是什么(FGT-3),和其中两种的入口 ---
+    Spacer(Modifier.height(16.dp))
+    Text(stringResource(R.string.removal_title), style = MaterialTheme.typography.titleSmall)
+    Text(
+        stringResource(R.string.removal_explain),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        stringResource(R.string.removal_pc_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (forgottenCount > 0) {
+        Text(stringResource(R.string.removal_forgotten_count, forgottenCount), style = MaterialTheme.typography.bodySmall)
+    }
+    OutlinedButton(onClick = { ForgetUi.open() }, modifier = Modifier.fillMaxWidth().testTag("settings_forget")) {
+        Text(stringResource(R.string.forget_menu))
+    }
+    OutlinedButton(onClick = { erasing = true }, modifier = Modifier.fillMaxWidth().testTag("settings_erase")) {
+        Text(stringResource(R.string.removal_erase_button), color = MaterialTheme.colorScheme.error)
+    }
+    eraseMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (erasing) {
+        EraseDialog(
+            onDismiss = { erasing = false },
+            onDone = {
+                erasing = false
+                eraseMessage = it
+                refresh++
+            },
+        )
     }
 
     // --- 手动清理前确认:删除不可恢复 ---

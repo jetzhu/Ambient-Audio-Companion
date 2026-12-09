@@ -89,8 +89,9 @@ interface TranscriptSegmentDao {
         limit: Int = 50,
     ): List<TranscriptSegmentEntity>
 
-    @Query("UPDATE transcript_segments SET qwenText = :text, qwenAt = :at WHERE id = :id")
-    suspend fun updateQwenText(id: Long, text: String, at: Long)
+    /** 写入重转结果。[engine] = 哪条路转的(REC-10),见 [TranscriptSegmentEntity.qwenEngine]。 */
+    @Query("UPDATE transcript_segments SET qwenText = :text, qwenAt = :at, qwenEngine = :engine WHERE id = :id")
+    suspend fun updateQwenText(id: Long, text: String, at: Long, engine: String? = null)
 
     @Query("SELECT COUNT(*) FROM transcript_segments WHERE qwenText IS NOT NULL")
     suspend fun countQwenReprocessed(): Int
@@ -129,4 +130,28 @@ interface TranscriptSegmentDao {
         """
     )
     suspend fun listBetween(startMs: Long, endMs: Long): List<TranscriptWithTime>
+
+    /**
+     * 写笔记用:绝对时间窗内的转写段,带上所属录音的时区(算"哪一天"用)和重转状态,按时间正序。
+     * 没有文字的占位段也在里面 —— 分段只看时间,不看有没有字(见 [com.jetzhu.aac.notes.Sectioner])。
+     */
+    @Query(
+        """
+        SELECT
+            ts.id AS id,
+            ts.text AS text,
+            ts.qwenText AS qwenText,
+            ts.qwenAt AS qwenAt,
+            ts.needsQwen AS needsQwen,
+            ts.audioRms AS audioRms,
+            (r.startTime + ts.startMs) AS absoluteStartMs,
+            (r.startTime + ts.endMs) AS absoluteEndMs,
+            r.timeZone AS timeZone
+        FROM transcript_segments ts
+        JOIN recordings r ON ts.recordingId = r.id
+        WHERE (r.startTime + ts.startMs) >= :startMs AND (r.startTime + ts.startMs) < :endMs
+        ORDER BY absoluteStartMs ASC, ts.id ASC
+        """
+    )
+    suspend fun listForNotes(startMs: Long, endMs: Long): List<SegmentForNotes>
 }

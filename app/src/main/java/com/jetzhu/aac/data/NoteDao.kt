@@ -51,6 +51,24 @@ interface NoteDao {
     )
     fun observeOverlapping(startMs: Long, endMs: Long): Flow<List<NoteWithItems>>
 
+    /**
+     * 时间段和 ([startMs], [endMs]) 真的有重叠的笔记,**含墓碑**。只是首尾相接的不算。
+     * 生成器写一段的笔记之前用它:和用户改过 / 删过的笔记撞上就不写,和以前生成的撞上就换掉(NOTE-2a)。
+     */
+    @Query("SELECT * FROM notes WHERE startMs < :endMs AND endMs > :startMs ORDER BY startMs ASC")
+    suspend fun listOverlappingAll(startMs: Long, endMs: Long): List<NoteEntity>
+
+    /** 一条笔记在库里的全部条目行(含用户删掉后留下的标记行)。 */
+    @Query("SELECT * FROM note_items WHERE noteId = :noteId ORDER BY position ASC")
+    suspend fun listItems(noteId: String): List<NoteItemEntity>
+
+    @Query("SELECT * FROM note_items WHERE id = :itemId")
+    suspend fun getItem(itemId: String): NoteItemEntity?
+
+    /** 真删一条笔记(条目随外键 CASCADE)。只用于"被新生成的一版换掉";用户删除走墓碑([tombstone])。 */
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteRow(id: String)
+
     @Insert
     suspend fun insertItems(items: List<NoteItemEntity>)
 
@@ -65,6 +83,7 @@ interface NoteDao {
         SELECT i.* FROM note_items i
         JOIN notes n ON n.id = i.noteId
         WHERE n.deletedAt IS NULL
+          AND i.dismissed = 0
           AND i.kind = :kind
           AND COALESCE(i.atMs, n.startMs) BETWEEN :startMs AND :endMs
         ORDER BY COALESCE(i.atMs, n.startMs) ASC, i.position ASC
@@ -72,11 +91,23 @@ interface NoteDao {
     )
     suspend fun listItemsByKind(kind: String, startMs: Long, endMs: Long): List<NoteItemEntity>
 
-    @Query("UPDATE note_items SET done = :done WHERE id = :itemId")
+    /** 勾 / 取消待办。这一条从此算用户动过(REC-5a)。 */
+    @Query("UPDATE note_items SET done = :done, userEdited = 1 WHERE id = :itemId")
     suspend fun setItemDone(itemId: String, done: Boolean)
 
-    /** 把条目的改动记到笔记上:标记用户改过 + 更新时间(同步靠 updatedAt 发现变化)。 */
-    @Query("UPDATE notes SET userEdited = 1, updatedAt = :at WHERE id = (SELECT noteId FROM note_items WHERE id = :itemId)")
+    /** 用户改了这一条的字。 */
+    @Query("UPDATE note_items SET text = :text, userEdited = 1 WHERE id = :itemId")
+    suspend fun setItemText(itemId: String, text: String)
+
+    /** 用户删掉这一条:清空内容,留下标记行(itemKey 还在,重新生成时同一条不再出现)。 */
+    @Query("UPDATE note_items SET dismissed = 1, userEdited = 1, text = '', owner = NULL, due = NULL, done = 0 WHERE id = :itemId")
+    suspend fun dismissItem(itemId: String)
+
+    /**
+     * 条目有改动时更新所属笔记的时间(同步靠 updatedAt 发现变化)。
+     * **不**把整条笔记标成用户改过:被保护的只是那一条,笔记其余部分还可以重新生成(REC-5a)。
+     */
+    @Query("UPDATE notes SET updatedAt = :at WHERE id = (SELECT noteId FROM note_items WHERE id = :itemId)")
     suspend fun touchByItem(itemId: String, at: Long)
 
     /** 墓碑化:清空内容,只留 id + 时间(条目另行删除)。 */

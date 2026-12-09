@@ -20,8 +20,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SearchFtsEntity::class,
         StoreMetaEntity::class,
         CaptureArchiveEntity::class,
+        // v6 起:写笔记的记账(哪些段问过模型但没有笔记),只在手机上
+        NoteSectionEntity::class,
+        // v7 起:用户要求忘掉的时间段(FGT-1),见 protocol/records.md §5a
+        ForgottenSpanEntity::class,
     ],
-    version = 5,
+    version = 7,
     exportSchema = true, // 导出到 app/schemas/,用于校验 Migration SQL
 )
 abstract class AacDatabase : RoomDatabase() {
@@ -39,6 +43,9 @@ abstract class AacDatabase : RoomDatabase() {
     abstract fun searchDao(): SearchDao
 
     abstract fun retentionDao(): RetentionDao
+    abstract fun noteSectionDao(): NoteSectionDao
+
+    abstract fun forgetDao(): ForgetDao
 
     companion object {
         private const val DB_NAME = "aac.db"
@@ -136,9 +143,54 @@ abstract class AacDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 → v6:写第一条真的笔记之前,把记录模型里几处"以后再改就贵了"的地方补上(构建顺序第 2 步)。
+         * 只**加列、加表**,已有的行一个字不动;新列在老数据上是 NULL 或默认值。
+         * - recordings.timeZone:录的时候手机在哪个时区(REC-11,"这段话算哪一天"靠它)。
+         * - transcript_segments.engine / qwenEngine:两版转写各是谁转的(REC-10)。
+         * - notes.promptVersion / pages.promptVersion:生成时用的提示词版本。
+         * - note_items.itemKey / userEdited / dismissed:条目的稳定标识,和"用户动过这一条"(REC-5a)。
+         * - note_sections:写笔记的记账(只在手机上)。
+         *
+         * 建表语句逐字取自 Room 导出的 app/schemas/…/6.json;AacDatabaseMigrationTest 会校验。
+         */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val statements = listOf(
+                    "ALTER TABLE `recordings` ADD COLUMN `timeZone` TEXT",
+                    "ALTER TABLE `transcript_segments` ADD COLUMN `engine` TEXT",
+                    "ALTER TABLE `transcript_segments` ADD COLUMN `qwenEngine` TEXT",
+                    "ALTER TABLE `notes` ADD COLUMN `promptVersion` TEXT",
+                    "ALTER TABLE `pages` ADD COLUMN `promptVersion` TEXT",
+                    "ALTER TABLE `note_items` ADD COLUMN `itemKey` TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE `note_items` ADD COLUMN `userEdited` INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE `note_items` ADD COLUMN `dismissed` INTEGER NOT NULL DEFAULT 0",
+                    "CREATE TABLE IF NOT EXISTS `note_sections` (`startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, `outcome` TEXT NOT NULL, `sourceStamp` INTEGER NOT NULL, `promptVersion` TEXT, `attempts` INTEGER NOT NULL, `triedAt` INTEGER NOT NULL, `detail` TEXT, PRIMARY KEY(`startMs`, `endMs`))",
+                )
+                statements.forEach(db::execSQL)
+            }
+        }
+
+        /**
+         * v6 → v7:忘掉一段(FGT-1)。只**新建**一张表 forgotten_spans(用户要求忘掉的时间段,只有时间没有内容),
+         * 已有的表和数据一个字不动。
+         *
+         * 建表语句逐字取自 Room 导出的 app/schemas/…/7.json;AacDatabaseMigrationTest 会校验。
+         */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val statements = listOf(
+                    "CREATE TABLE IF NOT EXISTS `forgotten_spans` (`id` TEXT NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `appliedAt` INTEGER, `syncedAt` INTEGER, PRIMARY KEY(`id`))",
+                    "CREATE INDEX IF NOT EXISTS `index_forgotten_spans_startMs` ON `forgotten_spans` (`startMs`)",
+                    "CREATE INDEX IF NOT EXISTS `index_forgotten_spans_endMs` ON `forgotten_spans` (`endMs`)",
+                )
+                statements.forEach(db::execSQL)
+            }
+        }
+
         /** 全部 Migration。测试(MigrationTestHelper)也用这一份,保证测的就是线上跑的。 */
         val ALL_MIGRATIONS: Array<Migration>
-            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
         @Volatile
         private var INSTANCE: AacDatabase? = null

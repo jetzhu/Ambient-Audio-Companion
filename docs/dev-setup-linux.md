@@ -74,6 +74,10 @@ bash scripts/dev.sh device-test                            # 在模拟器上跑�
 bash scripts/dev.sh install                                # 装 debug 包(保留数据)
 bash scripts/dev.sh action records_search --es q 预算       # 触发 App 的 debug 动作
 bash scripts/dev.sh action retention_status                # 保留与清理的现状和预演(不删东西)
+bash scripts/dev.sh action notes_seed                      # 造一天的转写(两场谈话 + 一句零碎的话)。只在模拟器上起作用,真手机上什么都不做
+bash scripts/dev.sh action notes_plan [--es day 2026-12-08] # 看这一天:几段、各是什么状态、几条笔记、有没有日摘要(只看,不问模型)
+bash scripts/dev.sh action notes_run  [--es day 2026-12-08] # 等于在笔记页点「现在写」
+bash scripts/dev.sh action notes_remote --es allow off     # 「允许云端模型写笔记」开关(不带 allow 只打印现状)
 bash scripts/dev.sh action llm_local --es url http://10.0.2.2:8089 --es model 模型名   # 配置"自己的模型"并试一次调用
 bash scripts/dev.sh action llm_local --ei slot 2 --es url http://10.0.2.2:8090 --es model 模型名   # 同上,配第二个(备用)
 bash scripts/dev.sh action llm_local --es url http://192.168.1.20:11434 --es url2 http://10.0.2.2:8089 --es model 模型名   # 同一个模型的几个地址(url2、url3),哪个通用哪个
@@ -211,4 +215,9 @@ bash meeting-point/install.sh invite revoke <编号或名字>        # 作废;�
 - 调真模型的测试:没有。用哪个模型是 App 里的用户配置(云端 key,或自己模型的地址),仓库里不放 key。
   自动测试用 MockWebServer 冒充一个 OpenAI 兼容的服务;在模拟器上手动验证可以在宿主机起一个模型服务(或假的),用上面的 `llm_local` 动作指过去。
   这台机器没有 GPU,跑不了像样的本地模型;要评估笔记和回答的质量,需要 jet 提供一个可用的端点。
+  笔记的流程(切段 → 问模型 → 写入 → 日摘要 → 界面)在模拟器上是用一个**照约定的 JSON 格式回答的假模型**验证的:
+  宿主机上起一个 OpenAI 兼容的假服务,`llm_local --es url http://10.0.2.2:<端口>` 指过去,`notes_seed` 造转写,再打开「笔记」页或 `notes_run`。
+  这只能说明流程是通的,说明不了笔记写得好不好。
+- debug 动作的两个坑:(1) 冷启动时带动作,App 只执行动作、**不显示界面**,之后再发动作也不会被处理 —— 要看界面就先正常打开 App,再发动作;
+  (2) `dev.sh action` 带了 `--activity-single-top`,App 已经开着时动作才送得到(Android 14 上不带这个参数只会把窗口提到前面)。
 - companion 的测试只有两个脚本:转写 daemon 的冒烟测试,和直连的测试(`tests/link_test.py`,本机回环上建真的数据通道、真的走一遍中继,加上二维码的点阵样本)。碰头点另有自己的自检(`meeting-point/selftest.py`)。三个都由 `dev.sh companion-test` 和 `check` 跑。

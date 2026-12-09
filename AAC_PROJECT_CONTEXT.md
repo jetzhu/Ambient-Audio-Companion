@@ -26,7 +26,9 @@ AAC = Ambient Audio Companion(全天候音频助手)。
 ## 仍然有效的约束
 
 - 不做 iOS,不做自研硬件。平台 = Android 手机 app(Kotlin + Compose)+ PC companion(Python)。
-- 不做账号、登录、多用户。
+- 不做账号、登录。**几个人可以共用一台电脑**(jet 2026-12-09 定,还没做):每人在电脑上有自己的一份归档,
+  别人的手机看不到;每台设备一把钥匙;每个人都能用自己的设备直接问电脑。成员只是电脑上的一条记录,不是账号。
+  设计见 `docs/household-design.md`。
 - 不上 Google Play,不上任何应用商店。
 - **现在没有我们自己的服务后端。** 录音、转写、笔记、索引只放在用户自己的手机和电脑上。
   处理可以离开设备(用户用自己的 key 调第三方模型 API),存储不离开。
@@ -49,8 +51,10 @@ AAC = Ambient Audio Companion(全天候音频助手)。
 | 高质量重转 | 已有。端侧 Qwen3-ASR、云端 STT(Gemini audio、DashScope)或已配对的 PC。触发时机用户可选:尽快 / Wi-Fi + 充电 / 手动 |
 | 翻译 | 已有。端侧 ML Kit 或云端 LLM 链 |
 | 问答 | 最简形态:选一个时间窗,把窗内全部转写文本发给 LLM 链。链上每一档都是用户在设置里配的:自己的模型(填地址,OpenAI 兼容,2026-12-07 新增,可填两个,默认排最前;同一台机器可填最多三个地址 —— 家里局域网 / Tailscale / 公网 https —— 调用前一起探测,排在前面的优先,哪个通用哪个)→ Claude → Gemini → OpenRouter。调用自己的模型前先探测地址(约 5 秒内放弃);地址在 Tailscale 里而 Tailscale 没连着时先请 Tailscale App 连接(最多约 20 秒);每一步都有时限,到点就试下一档(`tailscale/TailscaleWake`,可关;没在登录了 Tailscale 的真机上验证过)。2026-12-08 新增**直连**(`link` 包 + `companion/aac_companion/link`):在自己的模型那里再填一串电脑端给出的「直连码」,填的地址都不通时,手机和电脑各自在路由器上打洞(WebRTC 数据通道)直接连上,不靠 Tailscale;最多等 6 秒,开着的直连闲 60 秒关掉。模拟器上、跨两个网络、真机(Samsung,5G,锁屏;16 次成功 16 次)都验证过;真机上屏幕亮着在前台用、录音的同时用还没验证;碰头点是 `meeting-point/` 里的常驻服务。同一天又加了三样:**中继**(打洞不通时,加密流量经碰头点转发;手机先试打洞、不通再走中继,模拟器挡掉 UDP 和真机 5G 都验证过);碰头点的**邀请码**(谁可以用碰头点;没有账号、不收邮箱,jet 2026-12-08 定;可单独作废,作废后一两秒内断开);**二维码**(电脑端 `link code --qr` 显示,App 设置里「扫码填入直连码」;App 因此多了相机权限,只在扫码时用;真手机对着真屏幕还没扫过)。**STUN 分两档**(jet 2026-12-08 定):先用公共的(内置 Cloudflare、Google、Twilio 三家,可换),它们一个都问不到时才用自己的;手机和电脑建连接前各自先问一遍来挑,问不到公共的会记 2 分钟(`link/Stun.kt`、`link/stun.py`;Pixel 4 的 LTE 上三种情况都验证过)。中继的密钥协商是项目自己拼的,没有第三方审查。**抗量子**(jet 2026-12-08 定):打洞直连的握手和 App 发出去的 HTTPS 握手用混合密钥交换 X25519MLKEM768(经典 + 抗量子,对方支持才用上;电脑端要 OpenSSL 4.1 以上,日志里有每条连接的协商结果);细节和没覆盖到的地方见 `docs/requirements.md` 8.2 |
-| 记录库 | 2026-12-07 新建(Room 数据库 v5 起):笔记、页面、链接,加上对转写 / 笔记 / 页面的全文检索,有单元测试。**界面上还没有任何功能用它** |
-| 笔记和页面的生成、基于检索的问答 | 没有 |
+| 记录库 | 2026-12-07 新建(Room 数据库 v5 起,现在是 v7):笔记、页面、链接,加上对转写 / 笔记 / 页面的全文检索,有单元测试。笔记和每日摘要在用它;问答还没用 |
+| 笔记和每日摘要 | 2026-12-09 新建(构建顺序第 2 步),只在手机上:转写按时间切段(静 5 分钟或满 30 分钟),每段经 LLM 链写一条笔记(标题、摘要、人物 / 决定 / 待办 / 关键事实),一天的笔记汇总成每日摘要;「笔记」页按天看,可以勾待办、改 / 删条目、删笔记、看原话;一天从凌晨 4 点算起,按录音时的时区。什么时候写跟"高质量重转"的触发时机走;「允许云端模型写笔记」开关(「纯本地隐私」默认关)。代码在 `notes/`,规则在 `protocol/records.md` §2a。**没有用真模型验证过质量**(这台机器上没有模型);只在模拟器上跑过,没在真机上跑过 |
+| 忘掉一段、抹掉记录 | 2026-12-09 新建(jet 定了提前做,`docs/requirements.md` 6.9 节和 HH-12)。「忘掉一段」:最近 10 分钟 / 1 小时 / 一条笔记的时间 / 自己选一段,从录音通知、时间线和笔记页的 `⋮`、笔记卡片、设置页进;录音、转写、笔记、索引一起删,摘要重写,留一个只有时间的记号挡住重新生成;正在录音时也能用(录音不停)。「抹掉这部手机上的记录」在设置页,要先停录音、再打字确认。两样都只动手机这一份(电脑现在不存记录);不能撤销。规则在 `protocol/records.md` §5a,代码在 `records/`(`Forgetter`、`PhoneEraser`、`ForgetRunner`)。**只在模拟器上验证过,没装到真机上** |
+| 人物页 / 项目页、基于检索的问答、PC 端生成笔记 | 没有 |
 | 保留期 | 2026-12-07 新建,单元测试在 JVM 和模拟器上都通过,还没在真机上跑过。音频有两个期限(设置里可改):至少留 30 天,最多留 60 天;删的只是音频,文字留着。60 天是硬期限:没存到 PC、没重转、甚至有话没转出文字的也删,手机上的转写就是记录。手机上的文字有存储预算(默认 1 GB,可改)。PC 归档还没做,没人能确认"PC 已有一份",所以配了 PC 的手机:音频到 60 天才删,文字不删(`docs/requirements.md` 的 CAP-7、STO-2、STO-3、STO-3a) |
 
 另外:Whisper 不再是实时引擎,代码里只剩基准和调试工具在用它。数据库去掉了"缺 Migration 就清库"的兜底。
@@ -59,6 +63,8 @@ AAC = Ambient Audio Companion(全天候音频助手)。
 **PC companion** — Python FastAPI daemon:mDNS 发现、PIN 配对、bearer token、持久实例 ID、自签 TLS + 指纹 pin;
 引擎只有 `stub` 和 `faster-whisper`。它是**无状态的转写端点,什么都不存**。
 归档、索引、双向同步(`docs/requirements.md` 第 5 节)都还没做。
+做的时候从一开始就按"几个人共用一台电脑"来(`docs/requirements.md` 第 5.5 节、`docs/household-design.md`):
+现在可以配对多部手机,但 token 不知道是谁的,直连是全机一把配对密钥、直接转给模型服务,转写在请求里一次跑一个。
 
 ## 东西在哪
 
@@ -69,6 +75,7 @@ AAC = Ambient Audio Companion(全天候音频助手)。
 | `meeting-point/` | 直连用的碰头点(一个小服务,跑在有公网地址的机器上:信箱 + 中继 + 邀请码;`meetingpoint.py` + 安装脚本 + 自检;说明见里面的 README) |
 | `protocol/` | 两端共用的契约:`sync-protocol.md`(配对 + 转写 API v1)、`records.md`(记录模型 v1) |
 | `docs/requirements.md` | 目标、需求、状态、决策 —— **先读这个** |
+| `docs/household-design.md` | 几个人共用一台电脑的设计:成员 / 设备 / 钥匙、每人一份归档、直接问电脑、排队(2026-12-09 定了方向,没做) |
 | `docs/tiered-architecture.md`、`docs/decisions.md` | 分层架构设计;ADR 日志(历史记录) |
 | `docs/v0.1-design.md` | v0.1 的历史设计,不代表现状 |
 | `docs/friend-test-kit/` | 知情同意书、风险清单、安装指南 |
@@ -87,6 +94,8 @@ app 的子包:`audio`(录音服务、Opus、VAD 切片)· `stt`(实时转写、�
 - 日志用 `Logger` 单例(`core/Logger.kt`),不要直接 `Log.d`。
 - 引擎和供应商走接口(`SttProvider`、`LiveTranscriber`、`CloudSttProvider`、`LLMProvider`),新增实现不要绕开。
 - 笔记 / 页面 / 链接的写入都走 `RecordStore`,不要直接用 DAO。
+- 日志里不写转写和笔记的内容(只写数量、长度、状态)。
+- 改写笔记 / 摘要的提示词:`NotePrompts` 里的版本号(`note-1`、`digest-1`)跟着 +1。
 - 改表必须写 Migration,并在 `AacDatabaseMigrationTest` 里加上升级路径。
 - 改两端契约 = 改 `protocol/`,并在同一次提交里改手机和 PC 两端。
 - 同意屏文案涉及数据去向或风险的改动:`CONSENT_VERSION` +1,并同步 `docs/friend-test-kit/` 里的两份文档。
@@ -114,5 +123,6 @@ Windows + Android Studio 的做法见 `SETUP.md`。
 
 1. `docs/requirements.md` —— 第 3 节现状、第 7 节构建顺序、第 8 节决策。
 2. `protocol/records.md` —— 要碰笔记、页面、检索时。
-3. `docs/tiered-architecture.md` 和 `docs/decisions.md` —— 要了解某个设计为什么是现在这样时。
-4. 相关代码。文档和代码对不上时,以代码为准,并把文档改对。
+3. `docs/household-design.md` —— 要碰 companion 的配对、直连、存储、问答,或者碰头点的上限时。
+4. `docs/tiered-architecture.md` 和 `docs/decisions.md` —— 要了解某个设计为什么是现在这样时。
+5. 相关代码。文档和代码对不上时,以代码为准,并把文档改对。

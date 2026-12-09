@@ -14,14 +14,19 @@ class SherpaLiveTranscriber(
 
     override fun feed(pcm: FloatArray) {
         val s = session ?: return
-        s.feed(pcm).forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
+        s.feed(pcm).forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs, engine = LiveTranscriber.ENGINE_SHERPA)) }
         onInterim(s.currentText())  // endpoint 后 currentText 为空 → 实时行自动清掉
     }
 
     override suspend fun finish() {
-        session?.finish()?.forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs)) }
+        session?.finish()?.forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs, engine = LiveTranscriber.ENGINE_SHERPA)) }
         onInterim("")
     }
 
-    override fun release() { /* StreamSession 在 finish() 里 release 了 stream */ }
+    override fun discard() {
+        session?.discard()
+        onInterim("")
+    }
+
+    override fun release() { /* StreamSession 在 finish() / discard() 里 release 了 stream */ }
 }

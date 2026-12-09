@@ -51,4 +51,10 @@ data class RecordingEntity(
 
     /** 转写完成时间(epoch ms),null 表示尚未转写 */
     val transcribedAt: Long? = null,
+    /**
+     * 录这一段时手机所在的时区(IANA 名字,如 "Asia/Shanghai";REC-11)。
+     * "这段话算哪一天"按它算([com.jetzhu.aac.records.DayClock]):出差跨了时区,旧录音仍归在当时当地的那一天。
+     * null = 加这一列之前录的,按手机现在的时区算。
+     */
+    val timeZone: String? = null,
 )

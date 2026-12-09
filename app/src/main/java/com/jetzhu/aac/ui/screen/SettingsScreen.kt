@@ -1291,6 +1291,10 @@ fun SettingsScreen() {
         RpmField(R.string.stt_dashscope, "dashscope", rpmDashscope) { rpmDashscope = it }
 
         Spacer(Modifier.height(24.dp))
+        // --- 笔记(允不允许云端模型写笔记)---
+        NotesSettingsSection(refreshKey = selectedProfile)
+
+        Spacer(Modifier.height(24.dp))
         // --- 存储与清理(音频保留期 / 文字空间上限)---
         StorageSettingsSection()
 

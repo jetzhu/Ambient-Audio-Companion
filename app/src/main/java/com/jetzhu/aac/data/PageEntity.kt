@@ -48,6 +48,8 @@ data class PageEntity(
 
     /** 生成者(模型 / provider 标识);用户手写为 null */
     val generator: String? = null,
+    /** 生成时用的提示词版本(如 "digest-1");见 [NoteEntity.promptVersion] */
+    val promptVersion: String? = null,
 
     /** 临时版本,同步后可被 PC 版替换(同 [NoteEntity.provisional]) */
     val provisional: Boolean = false,

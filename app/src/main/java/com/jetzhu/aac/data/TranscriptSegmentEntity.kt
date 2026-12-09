@@ -74,4 +74,14 @@ data class TranscriptSegmentEntity(
      * null/false = 正常英文段(或旧数据)。Reprocessor 优先处理 needsQwen 段。
      */
     val needsQwen: Boolean? = null,
+    /**
+     * [text] 是哪个引擎转的(REC-10):"sherpa" / "google-ondevice" / "cloud-live"。
+     * 它的时间就是这句话说出来的时间(实时转写,边录边写)。null = 加这一列之前的数据。
+     */
+    val engine: String? = null,
+    /**
+     * [qwenText] 是哪条路重转的(REC-10):"qwen-local"(端侧)/ "cloud-chain"(云端)/ "pc-only"(近端电脑);
+     * 时间在 [qwenAt]。列名里的 qwen 是历史叫法,指"高质量重转的那一版"。null = 没重转过,或加这一列之前的数据。
+     */
+    val qwenEngine: String? = null,
 )

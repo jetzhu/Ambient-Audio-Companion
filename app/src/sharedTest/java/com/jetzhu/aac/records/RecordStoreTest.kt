@@ -174,20 +174,167 @@ class RecordStoreTest {
         assertEquals(emptyList<String>(), ids("模型又生成"))
     }
 
+    // ---- 用户只动了一条条目:保护的是那一条,不是整条笔记(REC-5a)
+
     @Test
-    fun ticking_an_action_item_counts_as_a_user_edit() = runBlocking {
+    fun ticking_an_action_item_survives_regeneration_without_freezing_the_note() = runBlocking {
         val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
         val action = store.note(id)!!.items.single { it.kind == NoteItemKind.ACTION }
         clock += 5_000
         store.setItemDone(action.id, true)
 
-        val loaded = store.note(id)!!
+        var loaded = store.note(id)!!
         assertTrue(loaded.items.single { it.kind == NoteItemKind.ACTION }.done)
-        assertTrue(loaded.note.userEdited)
-        assertEquals(clock, loaded.note.updatedAt)
-        // 重新生成不能把"已完成"冲掉
-        assertTrue(store.saveGeneratedNote(noteInput(id = id)) is SaveResult.Skipped)
-        assertTrue(store.note(id)!!.items.single { it.kind == NoteItemKind.ACTION }.done)
+        assertFalse("勾一条待办不该把整条笔记冻住", loaded.note.userEdited)
+        assertEquals("同步靠 updatedAt 发现变化", clock, loaded.note.updatedAt)
+
+        // 转写变好了,模型重写了一版:标题、摘要换新的,勾过的那条还是完成的
+        clock += 60_000
+        val again = store.saveGeneratedNote(
+            noteInput(
+                title = "预算会(重写)",
+                items = listOf(
+                    NoteItemInput(NoteItemKind.DECISION, "砍掉市场投放和差旅", atMs = t0 + 120_000),
+                    NoteItemInput(NoteItemKind.ACTION, "周五前把新的表格发给财务部", atMs = t0 + 300_000, owner = "jet"),
+                ),
+            )
+        )
+        assertEquals("同一段时间的笔记还是同一条", SaveResult.Saved(id), again)
+        loaded = store.note(id)!!
+        assertEquals("预算会(重写)", loaded.note.title)
+        assertEquals("砍掉市场投放和差旅", loaded.sortedItems[0].text)
+        val kept = loaded.sortedItems[1]
+        assertTrue(kept.done)
+        assertTrue(kept.userEdited)
+        assertEquals("用户动过的那条以用户看到并确认的那一版为准", "周五前把新表格发给财务", kept.text)
+        assertEquals(2, loaded.sortedItems.size)
+    }
+
+    @Test
+    fun an_item_the_user_touched_stays_even_if_the_new_version_drops_it() = runBlocking {
+        val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
+        store.setItemDone(store.note(id)!!.items.single { it.kind == NoteItemKind.ACTION }.id, true)
+
+        store.saveGeneratedNote(noteInput(items = listOf(NoteItemInput(NoteItemKind.FACT, "预算上限 200 万"))))
+
+        val items = store.note(id)!!.sortedItems
+        assertEquals(listOf("预算上限 200 万", "周五前把新表格发给财务"), items.map { it.text })
+        assertTrue(items[1].done)
+    }
+
+    @Test
+    fun an_item_the_user_removed_does_not_come_back() = runBlocking {
+        val id = (store.saveGeneratedNote(
+            noteInput(
+                items = listOf(
+                    NoteItemInput(NoteItemKind.PERSON, "Alice"),
+                    NoteItemInput(NoteItemKind.DECISION, "换掉现在的供应商", atMs = t0 + 120_000),
+                    NoteItemInput(NoteItemKind.ACTION, "周五前把新表格发给财务", atMs = t0 + 300_000),
+                ),
+            )
+        ) as SaveResult.Saved).id
+        val decision = store.note(id)!!.items.single { it.kind == NoteItemKind.DECISION }
+        assertEquals(listOf("note:$id"), ids("供应商"))
+        clock += 1_000
+        store.dismissItem(decision.id)
+
+        var loaded = store.note(id)!!
+        assertEquals(listOf(NoteItemKind.PERSON, NoteItemKind.ACTION), loaded.sortedItems.map { it.kind })
+        assertFalse(loaded.note.userEdited)
+        assertEquals(emptyList<String>(), ids("供应商"))
+        assertEquals("摘要里的词还在", listOf("note:$id"), ids("第三季度"))
+        assertEquals(emptyList<String>(), store.itemsByKind(NoteItemKind.DECISION, 0, Long.MAX_VALUE).map { it.text })
+        val marker = db.noteDao().listItems(id).single { it.dismissed }
+        assertEquals("内容清掉了,只留标识", "", marker.text)
+        assertEquals(decision.itemKey, marker.itemKey)
+
+        // 重新生成:模型又提了同一条(指着同一句话),不能再冒出来;换了说法但指着同一句话也一样
+        store.saveGeneratedNote(
+            noteInput(items = listOf(NoteItemInput(NoteItemKind.DECISION, "决定换掉供应商", atMs = t0 + 120_000)))
+        )
+        loaded = store.note(id)!!
+        assertEquals(emptyList<String>(), loaded.sortedItems.filter { it.kind == NoteItemKind.DECISION }.map { it.text })
+        assertEquals(1, db.noteDao().listItems(id).count { it.dismissed })
+        assertEquals(emptyList<String>(), ids("供应商"))
+    }
+
+    @Test
+    fun an_item_the_user_reworded_keeps_the_users_words() = runBlocking {
+        val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
+        val person = store.note(id)!!.items.single { it.kind == NoteItemKind.PERSON }
+        store.editItemText(person.id, "  Alice Wang(财务总监)  ")
+
+        assertEquals("Alice Wang(财务总监)", store.note(id)!!.sortedItems[0].text)
+        assertEquals(listOf("note:$id"), ids("总监"))
+
+        // 模型重写时还是只写 "Alice":条目的标识没变,认得出是同一条 → 用用户改的字,不会多出一条
+        store.saveGeneratedNote(noteInput())
+        val people = store.note(id)!!.sortedItems.filter { it.kind == NoteItemKind.PERSON }.map { it.text }
+        assertEquals(listOf("Alice Wang(财务总监)"), people)
+        assertEquals(listOf("note:$id"), ids("总监"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun an_item_cannot_be_reworded_to_nothing() {
+        runBlocking {
+            val id = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
+            store.editItemText(store.note(id)!!.items.first().id, "   ")
+        }
+    }
+
+    // ---- 一段时间只有一条生成的笔记(NOTE-2a)
+
+    @Test
+    fun a_generated_note_replaces_the_generated_notes_it_overlaps() = runBlocking {
+        val a = (store.saveGeneratedNote(
+            noteInput(title = "上半场", summary = "关键词 alpha", startMs = 1_000, endMs = 2_000,
+                items = listOf(NoteItemInput(NoteItemKind.ACTION, "给 Bob 回电话", atMs = 1_500)))
+        ) as SaveResult.Saved).id
+        val b = (store.saveGeneratedNote(
+            noteInput(title = "下半场", summary = "关键词 beta", startMs = 2_000, endMs = 3_000, items = emptyList())
+        ) as SaveResult.Saved).id
+        assertTrue("只是首尾相接的两条互不影响", a != b && store.note(a) != null)
+        store.setItemDone(store.note(a)!!.items.single().id, true)
+        val pageId = (store.saveGeneratedPage(PageInput(PageKind.DAY, "2027-01-15", "那天", "…")) as SaveResult.Saved).id
+        store.setLinks(RecordRef(RecordKind.PAGE, pageId), LinkRelation.CONTAINS, listOf(RecordRef(RecordKind.NOTE, a), RecordRef(RecordKind.NOTE, b)))
+
+        // 分法变了:这回是一整段
+        val whole = (store.saveGeneratedNote(
+            noteInput(title = "整场", summary = "关键词 gamma", startMs = 1_000, endMs = 3_000,
+                items = listOf(NoteItemInput(NoteItemKind.FACT, "合同金额 12 万")))
+        ) as SaveResult.Saved).id
+
+        assertEquals(listOf(whole), store.notesBetween(0, 10_000).map { it.note.id })
+        assertNull("被换掉的是真删,不留墓碑(墓碑表示用户不要了)", db.noteDao().getById(a))
+        assertNull(db.noteDao().getById(b))
+        assertEquals(emptyList<String>(), ids("alpha"))
+        assertEquals(emptyList<String>(), ids("beta"))
+        assertEquals(listOf("note:$whole"), ids("gamma"))
+        assertEquals(emptyList<Any>(), store.linksFrom(RecordRef(RecordKind.PAGE, pageId)))
+        // 用户在旧笔记里勾过的那条跟到了新笔记上
+        val items = store.note(whole)!!.sortedItems
+        assertEquals(listOf("合同金额 12 万", "给 Bob 回电话"), items.map { it.text })
+        assertTrue(items[1].done)
+        assertEquals(1, store.stats().notes)
+    }
+
+    @Test
+    fun the_generator_leaves_a_span_alone_when_the_user_edited_or_deleted_a_note_there() = runBlocking {
+        val mine = (store.saveUserNote(noteInput(title = "我写的", startMs = 1_000, endMs = 2_000)) as SaveResult.Saved).id
+        val gone = (store.saveGeneratedNote(noteInput(title = "不要的", startMs = 5_000, endMs = 6_000)) as SaveResult.Saved).id
+        store.deleteNote(gone)
+
+        assertEquals(
+            SaveResult.Skipped(mine, SaveResult.Reason.USER_EDITED),
+            store.saveGeneratedNote(noteInput(title = "模型想写", startMs = 1_500, endMs = 2_500)),
+        )
+        assertEquals(
+            SaveResult.Skipped(gone, SaveResult.Reason.DELETED),
+            store.saveGeneratedNote(noteInput(title = "模型想写", startMs = 5_000, endMs = 6_000)),
+        )
+        assertEquals(listOf("我写的"), store.notesBetween(0, 10_000).map { it.note.title })
+        // 紧挨着、不重叠的地方照常能写
+        assertTrue(store.saveGeneratedNote(noteInput(title = "旁边的", startMs = 2_000, endMs = 3_000)) is SaveResult.Saved)
     }
 
     @Test
@@ -539,7 +686,9 @@ class RecordStoreTest {
         val s2 = addSegment("r1", "听错的文本")
         db.transcriptDao().updateQwenText(s2, "重转后的预算文本", at = clock - 60_000)
         val noteId = (store.saveGeneratedNote(noteInput()) as SaveResult.Saved).id
-        val deletedNote = (store.saveGeneratedNote(noteInput(title = "要删的预算笔记")) as SaveResult.Saved).id
+        val deletedNote = (store.saveGeneratedNote(
+            noteInput(title = "要删的预算笔记", startMs = t0 + 700_000, endMs = t0 + 800_000)
+        ) as SaveResult.Saved).id
         store.deleteNote(deletedNote)
         val pageId = (store.saveGeneratedPage(PageInput(PageKind.PERSON, "alice", "Alice", "管预算的人")) as SaveResult.Saved).id
 

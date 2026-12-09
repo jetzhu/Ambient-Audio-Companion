@@ -31,6 +31,8 @@ class MainActivity : ComponentActivity() {
         // 仅 debug build:接受 adb 通过 intent extra "aac_action" 触发 start/stop。
         // 触发后立即 finish,不显示 UI,锁屏状态下也不会唤屏。
         if (handleDebugAction(intent)) return
+        // 只在第一次创建时看:进程被系统回收后恢复的 Activity 拿到的是当初那个 intent,不该再弹一次
+        if (savedInstanceState == null) handleForgetRequest(intent)
         enableEdgeToEdge()
         setContent {
             AACTheme {
@@ -64,7 +66,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // 若 Activity 已存在(launchMode 配 singleTop 或 adb 传 FLAG_ACTIVITY_SINGLE_TOP)
-        handleDebugAction(intent)
+        if (handleDebugAction(intent)) return
+        handleForgetRequest(intent)
+    }
+
+    /**
+     * 录音通知上的「忘掉…」:打开选择 / 确认的对话框(FGT-1)。通知上不直接删 —— 删了不能撤销,要先看清楚会删什么。
+     * 用过就把这个 extra 拿掉:屏幕旋转、改语言重建 Activity 时不会再弹一次。
+     */
+    private fun handleForgetRequest(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_FORGET, false) != true) return
+        intent.removeExtra(EXTRA_OPEN_FORGET)
+        com.jetzhu.aac.ui.screen.ForgetUi.open()
     }
 
     /**
@@ -341,6 +354,81 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "notes_seed", "notes_plan", "notes_run", "notes_remote" -> {
+                // 笔记(构建顺序第 2 步)的自测。日志里只有数量和状态,没有转写和笔记的内容。
+                //   --es aac_action notes_seed                      在模拟器上造一天的转写(真手机上不做任何事)
+                //   --es aac_action notes_plan [--es day 2026-12-09]  看这一天:几段、什么状态、几条笔记
+                //   --es aac_action notes_run  [--es day …]           等同于在笔记页点「现在写」
+                //   --es aac_action notes_remote --es allow on|off    「允许云端模型写笔记」开关(NOTE-13)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val app = applicationContext
+                        val day = intent.getStringExtra("day")?.takeIf { com.jetzhu.aac.records.DayClock.isValid(it) }
+                            ?: com.jetzhu.aac.records.DayClock.dayKey(System.currentTimeMillis(), java.time.ZoneId.systemDefault())
+                        when (action) {
+                            "notes_seed" -> Logger.i(TAG, "notes_seed: ${com.jetzhu.aac.notes.NotesDebug.seed(app)}")
+                            "notes_remote" -> {
+                                intent.getStringExtra("allow")?.let { ApiKeyStore.setNotesRemoteAllowed(app, it == "on") }
+                                Logger.i(TAG, "notes_remote: 允许云端模型写笔记 = ${ApiKeyStore.isNotesRemoteAllowed(app)}")
+                            }
+                            "notes_run" -> {
+                                val t = android.os.SystemClock.elapsedRealtime()
+                                val report = com.jetzhu.aac.notes.NotesRunner.runDay(app, day)
+                                Logger.i(TAG, "notes_run $day (${android.os.SystemClock.elapsedRealtime() - t} ms): ${report ?: "正在跑别的一轮"}")
+                            }
+                        }
+                        Logger.i(TAG, "notes_plan: ${com.jetzhu.aac.notes.NotesDebug.describe(app, day)}")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "$action 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
+            "forget_status", "forget_preview", "forget_span", "forget_ui", "erase_phone" -> {
+                // 忘掉一段(FGT-1)和抹掉手机上的记录(HH-12)的自测。日志里只有数量,没有内容。
+                //   --es aac_action forget_status                           现状:各有多少、忘掉过几段、磁盘上的文件
+                //   --es aac_action forget_preview --ei from_min 60 --ei to_min 30   看 60 分钟前到 30 分钟前会删多少(不删)
+                //   --es aac_action forget_span    --ei from_min 60 [--ei to_min 30] 真的忘掉;不给 to_min = 到现在为止。只在模拟器上做
+                //                                  (也可以直接给时间:--el start_ms … --el end_ms …;
+                //                                   --ez no_cut true = 不给正在录的那一片收尾,验证它落盘时不留音频)
+                //   --es aac_action forget_ui                               打开「忘掉一段」的对话框(和点通知上的按钮一样)
+                //   --es aac_action erase_phone                             真的抹掉手机上的全部记录。只在模拟器上做
+                if (action == "forget_ui") {
+                    intent.removeExtra(EXTRA_DEBUG_ACTION)
+                    com.jetzhu.aac.ui.screen.ForgetUi.open()
+                    return false   // 不算"消费":界面要照常显示出来
+                }
+                val now = System.currentTimeMillis()
+                val fromMin = intent.getIntExtra("from_min", -1)
+                val toMin = intent.getIntExtra("to_min", -1)
+                val startMs = if (fromMin >= 0) now - fromMin * 60_000L else intent.getLongExtra("start_ms", -1L)
+                val endMs = when {
+                    toMin >= 0 -> now - toMin * 60_000L
+                    intent.hasExtra("end_ms") -> intent.getLongExtra("end_ms", -1L)
+                    else -> Long.MAX_VALUE
+                }
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val app = applicationContext
+                        val debug = com.jetzhu.aac.records.ForgetDebug
+                        when (action) {
+                            "forget_preview" ->
+                                if (startMs < 0) Logger.w(TAG, "forget_preview: 要给 from_min 或 start_ms")
+                                else Logger.i(TAG, "forget_preview: ${debug.preview(app, startMs, endMs)}")
+                            "forget_span" ->
+                                if (startMs < 0) Logger.w(TAG, "forget_span: 要给 from_min 或 start_ms")
+                                else Logger.i(TAG, "forget_span: ${debug.forget(app, startMs, endMs, settle = !intent.getBooleanExtra("no_cut", false))}")
+                            "erase_phone" -> Logger.i(TAG, "erase_phone: ${debug.erase(app)}")
+                        }
+                        Logger.i(TAG, "forget_status: ${debug.status(app)}")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "$action 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
             "records_rebuild" -> {
                 // 从转写 / 笔记 / 页面整个重建检索索引(索引是派生数据,重建不丢任何记录)
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
@@ -433,6 +521,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "MainActivity"
         private const val EXTRA_DEBUG_ACTION = "aac_action"
+        /** 录音通知上的「忘掉…」带着它打开 App */
+        const val EXTRA_OPEN_FORGET = "aac_open_forget"
         // 进程级:只在 App 首次 Activity 创建时自动启动,之后切后台再回来不重启
         @Volatile private var autoStartTried = false
     }

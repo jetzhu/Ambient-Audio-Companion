@@ -531,9 +531,9 @@ class RetentionManagerTest {
             startMs = startMs, endMs = startMs + 60_000, title = title, summary = "$title 的摘要,关键词 keyword$title",
         )
         val synced = (store.saveGeneratedNote(note("A", oldStart)) as SaveResult.Saved).id
-        val unsynced = (store.saveGeneratedNote(note("B", oldStart + 1_000)) as SaveResult.Saved).id
+        val unsynced = (store.saveGeneratedNote(note("B", oldStart + 100_000)) as SaveResult.Saved).id
         val recent = (store.saveGeneratedNote(note("C", clock - day)) as SaveResult.Saved).id
-        val editedAfterSync = (store.saveGeneratedNote(note("D", oldStart + 2_000)) as SaveResult.Saved).id
+        val editedAfterSync = (store.saveGeneratedNote(note("D", oldStart + 200_000)) as SaveResult.Saved).id
         val dayPage = (store.saveGeneratedPage(
             PageInput(PageKind.DAY, "2025-12-11", "那一天", "那天的摘要", startMs = oldStart, endMs = oldStart + day - 1)
         ) as SaveResult.Saved).id
@@ -546,7 +546,7 @@ class RetentionManagerTest {
         for (id in listOf(synced, recent, editedAfterSync)) markSynced("notes", id)
         for (id in listOf(dayPage, person)) markSynced("pages", id)
         clock += 1_000
-        store.saveUserNote(note("D", oldStart + 2_000).copy(id = editedAfterSync, title = "D 用户改过")) // 同步之后又改了
+        store.saveUserNote(note("D", oldStart + 200_000).copy(id = editedAfterSync, title = "D 用户改过")) // 同步之后又改了
 
         // 预算压到只剩很少:旧采集全部清掉
         val r = retention.pruneText(withPc.copy(textBudgetBytes = 1_024))

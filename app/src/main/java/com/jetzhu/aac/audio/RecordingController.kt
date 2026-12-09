@@ -35,6 +35,42 @@ object RecordingController {
     private val _voice = MutableStateFlow<VoiceState>(VoiceState.Idle)
     val voice: StateFlow<VoiceState> = _voice.asStateFlow()
 
+    /**
+     * 录音服务活着时由它填上。忘掉一段(FGT-1)要动到正在录的这一片时,靠它把这一片收尾落盘、另起一片接着录。
+     * 不直接暴露服务本身:这边只需要这两件事。
+     */
+    internal interface LiveCapture {
+        /**
+         * 等还在落盘的切片都写完。
+         * @param cut 先把正在录的这一片收尾(之后的音频录在新的一片上)
+         * @param discardLive 收尾时把实时转写里还没出来的丢掉(不出段,也不再发给云端)
+         * @return 做成了没有(没切成,或者等落盘超时 = false)
+         */
+        suspend fun settle(cut: Boolean, discardLive: Boolean): Boolean
+
+        /** 正在录的那一片的采集 id;没在录为 null */
+        fun currentCaptureId(): String?
+
+        /** 正在录的那一片的明文临时文件名;没在录(或只留文字)为 null */
+        fun currentTmpName(): String?
+    }
+
+    @Volatile
+    internal var liveCapture: LiveCapture? = null
+
+    /**
+     * 忘掉一段之前调:等还在落盘的切片写完;[cut] 时先把正在录的这一片收尾,此刻之前的音频落成库里的切片,之后的录在新的一片上。
+     * 做不成也不要紧 —— 落盘时还会再查一次忘掉的时间段,碰到的音频不留;这一步只是让多删的音频尽量少。
+     */
+    suspend fun settleCapture(cut: Boolean, discardLive: Boolean): Boolean =
+        liveCapture?.settle(cut, discardLive) ?: true
+
+    /** 正在录的那一片的采集 id(它的行不能删:后面的话还要挂上去)。 */
+    fun currentCaptureId(): String? = liveCapture?.currentCaptureId()
+
+    /** 正在录的那一片的明文临时文件名。 */
+    fun currentTmpName(): String? = liveCapture?.currentTmpName()
+
     /** 仅 Service 内部调用 */
     internal fun updateState(s: RecordingState) {
         _state.value = s

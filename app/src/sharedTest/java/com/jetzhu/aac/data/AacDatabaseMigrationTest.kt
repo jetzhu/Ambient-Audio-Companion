@@ -36,6 +36,81 @@ class AacDatabaseMigrationTest {
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun upgrade_from_v6_keeps_recordings_and_transcripts() = upgradeFrom(6)
+
+    /** v7 新建的 forgotten_spans(忘掉的时间段)在升级上来的库里能用,老的转写不受影响。 */
+    @Test
+    fun upgrade_from_v6_adds_the_forgotten_spans_table_and_touches_nothing_else() {
+        val name = "upgrade-forget-from-6.db"
+        createOldDatabase(name, 6)
+        val db = Room.databaseBuilder(ctx, AacDatabase::class.java, name)
+            .addMigrations(*AacDatabase.ALL_MIGRATIONS)
+            .build()
+        try {
+            runBlocking {
+                assertEquals(0, db.forgetDao().count())
+                assertEquals("迁移前的预算讨论", db.transcriptDao().listByRecording("rec-1").single().text)
+                // 忘掉别的时间:老的转写还在;忘掉它所在的时间:没了
+                val forgetter = com.jetzhu.aac.records.Forgetter(db, RecordStore(db), deleteFile = { true }, now = { START_TIME + 120_000 })
+                forgetter.forget(START_TIME - 60_000, START_TIME)
+                assertEquals(1, db.transcriptDao().count())
+                forgetter.forget(START_TIME, START_TIME + 60_000)
+                assertEquals(0, db.transcriptDao().count())
+                assertEquals(2, db.forgetDao().count())
+            }
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun upgrade_from_v5_keeps_recordings_and_transcripts() = upgradeFrom(5)
+
+    /** v5 的库里已经可能有笔记(开发机上、测试里):升级后内容原样,新加的列是默认值。 */
+    @Test
+    fun upgrade_from_v5_keeps_notes_and_gives_the_new_columns_their_defaults() {
+        val name = "upgrade-notes-from-5.db"
+        val file = createOldDatabase(name, 5)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            raw.execSQL(
+                "INSERT INTO notes (id, startMs, endMs, title, summary, sourceStamp, provisional, userEdited, createdAt, updatedAt) " +
+                    "VALUES ('n1', $START_TIME, ${START_TIME + 60_000}, '旧笔记', '升级前写的', 0, 0, 0, 1, 1)"
+            )
+            raw.execSQL(
+                "INSERT INTO note_items (id, noteId, kind, position, text, done) VALUES ('i1', 'n1', 'action', 0, '升级前的待办', 1)"
+            )
+        }
+        val db = Room.databaseBuilder(ctx, AacDatabase::class.java, name)
+            .addMigrations(*AacDatabase.ALL_MIGRATIONS)
+            .build()
+        try {
+            runBlocking {
+                val note = RecordStore(db).note("n1")!!
+                assertEquals("旧笔记", note.note.title)
+                assertEquals(null, note.note.promptVersion)
+                val item = note.sortedItems.single()
+                assertEquals("升级前的待办", item.text)
+                assertTrue(item.done)
+                assertEquals("", item.itemKey)
+                assertEquals(false, item.userEdited)
+                assertEquals(false, item.dismissed)
+                // 老录音没有时区,老转写没有引擎;新表能用
+                assertEquals(null, db.recordingDao().getById("rec-1")!!.timeZone)
+                val seg = db.transcriptDao().listByRecording("rec-1").single()
+                assertEquals(null, seg.engine)
+                assertEquals(null, seg.qwenEngine)
+                db.transcriptDao().updateQwenText(seg.id, "重转", at = 5, engine = "pc-only")
+                assertEquals("pc-only", db.transcriptDao().listByRecording("rec-1").single().qwenEngine)
+                assertEquals(0, db.noteSectionDao().listBetween(0, Long.MAX_VALUE).size)
+            }
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun upgrade_from_v4_keeps_recordings_and_transcripts() = upgradeFrom(4)
 
     @Test

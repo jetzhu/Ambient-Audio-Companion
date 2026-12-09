@@ -22,3 +22,17 @@ data class TranscriptWithTime(
     /** 非英文待 Qwen 标记。true 且 qwenText 为空 → UI 显示占位 marker。 */
     val needsQwen: Boolean? = null,
 )
+
+/** 写笔记用的转写段:绝对起止时间 + 所属录音的时区。字段名和 [TranscriptSegmentDao.listForNotes] 的列别名一致。 */
+data class SegmentForNotes(
+    val id: Long,
+    val text: String,
+    val qwenText: String?,
+    val qwenAt: Long?,
+    val needsQwen: Boolean?,
+    val audioRms: Float?,
+    val absoluteStartMs: Long,
+    val absoluteEndMs: Long,
+    /** 所属录音的时区(IANA 名字);null = 老数据 */
+    val timeZone: String?,
+)

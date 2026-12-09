@@ -18,6 +18,7 @@ interface RecordingDao {
     /**
      * 切片持久化时补全占位行(openNewSlice 先插的)。**必须 UPDATE 不能 INSERT-REPLACE** —
      * REPLACE 会 DELETE 旧行触发 transcript_segments 的 CASCADE,把实时转写段删光。
+     * @return 改了几行。0 = 这一行已经不在了(整段被用户忘掉 / 抹掉了):调用方不能留下没有行指着的音频文件。
      */
     @Query(
         """UPDATE recordings
@@ -31,7 +32,7 @@ interface RecordingDao {
         durationMs: Long,
         filePath: String,
         fileSizeBytes: Long,
-    )
+    ): Int
 
     @Query("SELECT * FROM recordings WHERE id = :id")
     suspend fun getById(id: String): RecordingEntity?
@@ -66,4 +67,29 @@ interface RecordingDao {
 
     @Query("DELETE FROM recordings WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    /** 早于 [beforeMs] 的、有转写段的录音里最晚的一条(笔记页"上一天"用)。 */
+    @Query(
+        """
+        SELECT r.startTime AS startTime, r.timeZone AS timeZone FROM recordings r
+        WHERE r.startTime < :beforeMs
+          AND EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.recordingId = r.id)
+        ORDER BY r.startTime DESC LIMIT 1
+        """
+    )
+    suspend fun latestWithTextBefore(beforeMs: Long): CaptureTime?
+
+    /** 不早于 [fromMs] 的、有转写段的录音里最早的一条(笔记页"下一天"用)。 */
+    @Query(
+        """
+        SELECT r.startTime AS startTime, r.timeZone AS timeZone FROM recordings r
+        WHERE r.startTime >= :fromMs
+          AND EXISTS (SELECT 1 FROM transcript_segments ts WHERE ts.recordingId = r.id)
+        ORDER BY r.startTime ASC LIMIT 1
+        """
+    )
+    suspend fun earliestWithTextFrom(fromMs: Long): CaptureTime?
 }
+
+/** 一条录音的开始时间和当时的时区。 */
+data class CaptureTime(val startTime: Long, val timeZone: String?)

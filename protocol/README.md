@@ -20,4 +20,5 @@
   companion 侧已实现并冒烟通过(`companion/` slice 1)。手机侧 `PcCompanionSttProvider` 也已实现(app v0.4.x)。
 - **记录模型**(`records.md`,2026-12-07)已定:笔记、页面、链接的字段和规则。手机端已实现(数据库 v5),PC 端待做。
 - 待补:记录的同步协议(`records.md` §6 列了留给它的问题)。
+- 待补(2026-12-09 定了方向,没做):**几个人共用一台电脑**——成员、设备、每台设备一把钥匙、每人一份归档、各人直接问电脑(`POST /v1/ask`)。设计在 [`../docs/household-design.md`](../docs/household-design.md),它的第 15 节列了到时候要写进这个目录的契约。
 - 待补:回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本文件 JSONL + 增量同步。

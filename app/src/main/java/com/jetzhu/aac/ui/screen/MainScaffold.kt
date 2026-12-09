@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QuestionAnswer
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ private enum class Tab(
     val icon: ImageVector,
 ) {
     TIMELINE("timeline", R.string.nav_timeline, Icons.Default.Mic),
+    NOTES("notes", R.string.nav_notes, Icons.Default.EditNote),
     QUERY("query", R.string.nav_query, Icons.Default.QuestionAnswer),
     SETTINGS("settings", R.string.nav_settings, Icons.Default.Settings),
 }
@@ -128,6 +131,7 @@ fun MainScaffold() {
                     Text(
                         text = when (currentRoute) {
                             Tab.TIMELINE.route -> stringResource(R.string.app_title)
+                            Tab.NOTES.route -> stringResource(R.string.nav_notes)
                             Tab.QUERY.route -> stringResource(R.string.nav_query)
                             else -> stringResource(R.string.nav_settings)
                         },
@@ -136,6 +140,9 @@ fun MainScaffold() {
                 },
                 actions = {
                     if (currentRoute == Tab.TIMELINE.route) TimelineTopBarActions(context)
+                    if (currentRoute == Tab.TIMELINE.route || currentRoute == Tab.NOTES.route) {
+                        MoreMenu(context, withInputLanguage = currentRoute == Tab.TIMELINE.route)
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -196,16 +203,18 @@ fun MainScaffold() {
                 .padding(padding),
         ) {
             composable(Tab.TIMELINE.route) { HomeScreen() }
+            composable(Tab.NOTES.route) { NotesScreen() }
             composable(Tab.QUERY.route) { QueryScreen() }
             composable(Tab.SETTINGS.route) { SettingsScreen() }
         }
     }
+
+    // 「忘掉一段」的对话框:从通知、顶栏菜单、笔记卡片、设置页都能打开(见 ForgetUi)
+    ForgetDialogHost()
 }
 
 /**
- * 时间线顶栏右侧:
- * - `[原文▾]` 输出翻译显示切换 —— 仅"翻译已启用"时出现(默认关 → 不显示,占位待 ML Kit)。
- * - `⋮` —— 仅当前引擎为 Google SODA(sherpa 未就位且 Google 可用)时出现,选输入识别语言。
+ * 时间线顶栏右侧:`[原文▾]` 输出翻译显示切换 —— 仅"翻译已启用"时出现(默认关 → 不显示,占位待 ML Kit)。
  */
 @Composable
 private fun TimelineTopBarActions(context: android.content.Context) {
@@ -232,17 +241,33 @@ private fun TimelineTopBarActions(context: android.content.Context) {
         }
     }
 
-    // Google 输入识别语言(仅 Google 引擎在跑时)
+}
+
+/**
+ * 顶栏的 `⋮`(时间线和笔记页):
+ * - 「忘掉一段…」(FGT-1)。
+ * - [withInputLanguage] 且当前引擎为 Google SODA(sherpa 未就位且 Google 可用)时:选输入识别语言。
+ */
+@Composable
+private fun MoreMenu(context: android.content.Context, withInputLanguage: Boolean) {
     val googleActive = remember(context) {
         !ModelDownloader.isSherpaReady(context) && GoogleLiveTranscriber.isAvailable(context)
     }
-    if (googleActive) {
-        var open by remember { mutableStateOf(false) }
-        var locale by remember { mutableStateOf(ApiKeyStore.getSttInputLocale(context)) }
-        IconButton(onClick = { open = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu_more))
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+    var open by remember { mutableStateOf(false) }
+    var locale by remember { mutableStateOf(ApiKeyStore.getSttInputLocale(context)) }
+    IconButton(onClick = { open = true }, modifier = Modifier.testTag("more_menu")) {
+        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu_more))
+    }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.forget_menu)) },
+            modifier = Modifier.testTag("menu_forget"),
+            onClick = {
+                open = false
+                ForgetUi.open()
+            },
+        )
+        if (withInputLanguage && googleActive) {
             Text(
                 stringResource(R.string.google_input_lang),
                 style = MaterialTheme.typography.labelMedium,

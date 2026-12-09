@@ -136,6 +136,34 @@ abstract class SearchDao {
     )
     protected abstract suspend fun listSegmentDocIdsOfRecording(segmentKind: String, recordingId: String): List<Long>
 
+    /**
+     * 删掉一段时间里的全部转写段的索引条目(忘掉一段时,在删转写段之前调用)。返回删掉的条数。
+     * "落在这段时间里"的条件和 [ForgetDao] 的一致。
+     */
+    @Transaction
+    open suspend fun deleteSegmentDocsBetween(segmentKind: String, startMs: Long, endMs: Long): Int {
+        val docIds = listSegmentDocIdsBetween(segmentKind, startMs, endMs)
+        for (docId in docIds) {
+            deleteFts(docId)
+            deleteDocRow(docId)
+        }
+        return docIds.size
+    }
+
+    @Query(
+        """
+        SELECT docId FROM search_docs
+        WHERE kind = :segmentKind
+          AND refId IN (
+            SELECT CAST(ts.id AS TEXT) FROM transcript_segments ts
+            JOIN recordings r ON r.id = ts.recordingId
+            WHERE (r.startTime + ts.startMs) < :endMs
+              AND MAX(r.startTime + ts.endMs, r.startTime + ts.startMs + 1) > :startMs
+          )
+        """
+    )
+    protected abstract suspend fun listSegmentDocIdsBetween(segmentKind: String, startMs: Long, endMs: Long): List<Long>
+
     /** 整个索引清空(重建前)。 */
     @Transaction
     open suspend fun clearIndex() {
@@ -243,4 +271,11 @@ abstract class SearchDao {
 
     @Query("DELETE FROM store_meta WHERE name LIKE :prefix || '%'")
     abstract suspend fun deleteMetaWithPrefix(prefix: String)
+
+    @Query("DELETE FROM store_meta WHERE name = :name")
+    abstract suspend fun deleteMeta(name: String)
+
+    /** 名字以 [prefix] 开头的键,按名字正序。 */
+    @Query("SELECT name FROM store_meta WHERE name LIKE :prefix || '%' ORDER BY name ASC LIMIT :limit")
+    abstract suspend fun listMetaNames(prefix: String, limit: Int): List<String>
 }

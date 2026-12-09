@@ -40,6 +40,40 @@ object LlmRouter {
         )
     }
 
+    /** 一次答复,和答的是链上的哪一档。 */
+    data class Answered(val text: String, val provider: ApiKeyStore.LlmProviderId)
+
+    /**
+     * 同 [ask],但只用 [only] 允许的那几档,并且告诉调用方是哪一档答的。
+     * 写笔记用:「允许云端模型写笔记」关着时只用自己的模型(NOTE-13);笔记上要记下是谁写的。
+     */
+    suspend fun askDetailed(
+        context: Context,
+        systemPrompt: String,
+        userMessage: String,
+        bulk: Boolean = false,
+        only: (ApiKeyStore.LlmProviderId) -> Boolean = { true },
+    ): AacResult<Answered> {
+        val chain = ApiKeyStore.getLlmChain(context).filter(only)
+        if (chain.isEmpty()) {
+            return AacResult.Failure(AacError.Unknown("没有可以用的模型(请在设置里配置,并启用至少一档)"))
+        }
+        return runChainDetailed(
+            chain, systemPrompt, userMessage, bulk,
+            rpmOf = { ApiKeyStore.getRpm(context, it).toDouble() },
+            build = { build(context, it, bulk) },
+        )
+    }
+
+    /** 给人看 / 记到记录上的"这一档是谁":服务商 + 模型名。不含地址和 key。 */
+    fun describe(context: Context, id: ApiKeyStore.LlmProviderId): String = when (id) {
+        ApiKeyStore.LlmProviderId.CLAUDE -> "anthropic.claude/" + ApiKeyStore.getModel(context)
+        ApiKeyStore.LlmProviderId.GEMINI -> "google.gemini/" + GeminiProvider.DEFAULT_MODEL
+        ApiKeyStore.LlmProviderId.OPENROUTER -> "openrouter/" + ApiKeyStore.getOpenRouterModel(context)
+        ApiKeyStore.LlmProviderId.LOCAL -> "local/" + (ApiKeyStore.getLocalLlm(context, id)?.model ?: "?")
+        ApiKeyStore.LlmProviderId.LOCAL_2 -> "local2/" + (ApiKeyStore.getLocalLlm(context, id)?.model ?: "?")
+    }
+
     /**
      * 兜底链本身:按顺序一档一档试,成功即返回;失败(连不上、超时、报错、限速)就试下一档。
      * 每一档自己都有时限(见各 provider 和 [com.jetzhu.aac.tailscale.TailscaleWake]),所以整条链不会卡在某一档上。
@@ -52,7 +86,20 @@ object LlmRouter {
         bulk: Boolean,
         rpmOf: (rlKey: String) -> Double,
         build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
-    ): AacResult<String> {
+    ): AacResult<String> = when (val r = runChainDetailed(chain, systemPrompt, userMessage, bulk, rpmOf, build)) {
+        is AacResult.Success -> AacResult.Success(r.value.text)
+        is AacResult.Failure -> r
+    }
+
+    /** [runChain] 的本体:多返回一个"是哪一档答的"。 */
+    internal suspend fun runChainDetailed(
+        chain: List<ApiKeyStore.LlmProviderId>,
+        systemPrompt: String,
+        userMessage: String,
+        bulk: Boolean,
+        rpmOf: (rlKey: String) -> Double,
+        build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
+    ): AacResult<Answered> {
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
             val rlKey = rlKey(id)
@@ -69,7 +116,7 @@ object LlmRouter {
                 is AacResult.Success -> {
                     com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
                     if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")
-                    return r
+                    return AacResult.Success(Answered(r.value, id))
                 }
                 is AacResult.Failure -> {
                     val is429 = r.error.message?.contains("429") == true

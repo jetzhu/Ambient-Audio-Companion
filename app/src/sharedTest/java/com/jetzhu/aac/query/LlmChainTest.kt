@@ -139,4 +139,19 @@ class LlmChainTest {
         assertEquals(mine, ApiKeyStore.normalizeLlmOrder(mine))
         assertEquals("每一档都在,且只出现一次", LlmProviderId.entries.toSet(), ApiKeyStore.normalizeLlmOrder(emptyList()).toSet())
     }
+
+    @Test
+    fun the_caller_can_learn_which_provider_answered() = runBlocking {
+        // 写笔记要记下是谁写的:第一档连不上时,记的应该是真正作答的那一档
+        val r = LlmRouter.runChainDetailed(
+            listOf(LlmProviderId.LOCAL, LlmProviderId.GEMINI), "s", "u", bulk = true, rpmOf = { 0.0 },
+            build = {
+                mapOf(
+                    LlmProviderId.LOCAL to fake("own-1", down("没有应答")),
+                    LlmProviderId.GEMINI to fake("cloud", AacResult.Success("云端写的")),
+                )[it]
+            },
+        )
+        assertEquals(LlmRouter.Answered("云端写的", LlmProviderId.GEMINI), (r as AacResult.Success).value)
+    }
 }

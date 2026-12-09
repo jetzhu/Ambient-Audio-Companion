@@ -161,7 +161,7 @@ class QwenReprocessor(
                                 val text = r.value.trim()
                                 if (text.isNotBlank()) {
                                     db.transcriptDao().updateQwenText(
-                                        seg.id, text, System.currentTimeMillis()
+                                        seg.id, text, System.currentTimeMillis(), transcriber.name
                                     )
                                     processed++
                                     Logger.i(
@@ -173,7 +173,7 @@ class QwenReprocessor(
                                     // 转成功了但没听出内容(静音、噪声):记成"转过了,结果为空"。
                                     // 不记的话这段永远算待重转 —— 每轮都白转一次,它所在录音的音频也永远清不掉。
                                     // 空串在显示 / 检索 / 问答里都当作"没有重转结果",仍用实时转写的文字。
-                                    db.transcriptDao().updateQwenText(seg.id, "", System.currentTimeMillis())
+                                    db.transcriptDao().updateQwenText(seg.id, "", System.currentTimeMillis(), transcriber.name)
                                     Logger.i(TAG, "段 ${seg.id} 重转输出为空,记为已处理")
                                 }
                             }

@@ -94,7 +94,7 @@ class CloudLiveTranscriber(
             if (pcm.size >= SR / 4) channel.trySend(Job0(WavEncoder.pcm16Wav(pcm, SR), s, e, scoutText))
         } else {
             // 延后:占位段(needsQwen)带着手机自己的转写,批量云端事后补
-            onSegment(LiveTranscriber.Seg(scoutText, s, e, pending = true))
+            onSegment(LiveTranscriber.Seg(scoutText, s, e, pending = true, engine = LiveTranscriber.ENGINE_SHERPA))
         }
     }
 
@@ -122,6 +122,7 @@ class CloudLiveTranscriber(
                             endMs = job.endMs,
                             translated = res.translated,
                             target = if (res.translated != null) target else null,
+                            engine = LiveTranscriber.ENGINE_CLOUD_LIVE,
                         )
                     )
                 }
@@ -131,7 +132,7 @@ class CloudLiveTranscriber(
                 // 留一个占位段让批量重转有东西可补;带上手机自己的转写,这段话不至于什么都没留下。
                 // 没有 scout 文字(纯 VAD 模式)时不留:那种情况原来就不留,保持不变。
                 if (job.scoutText.isNotBlank()) {
-                    onSegment(LiveTranscriber.Seg(job.scoutText, job.startMs, job.endMs, pending = true))
+                    onSegment(LiveTranscriber.Seg(job.scoutText, job.startMs, job.endMs, pending = true, engine = LiveTranscriber.ENGINE_SHERPA))
                 }
             }
         }
@@ -146,6 +147,15 @@ class CloudLiveTranscriber(
         }
         channel.close()
         worker.join()
+        onInterim("")
+    }
+
+    /** 攒着的这一批不发云端;排着队、正在发的由 [release] 取消。 */
+    override fun discard() {
+        batchStartMs = -1
+        batchText.setLength(0)
+        try { session?.discard() } catch (_: Throwable) {}
+        channel.close()
         onInterim("")
     }
 

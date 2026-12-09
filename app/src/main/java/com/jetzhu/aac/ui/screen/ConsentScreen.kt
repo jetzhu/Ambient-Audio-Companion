@@ -87,6 +87,7 @@ fun ConsentScreen(
                     lines = listOf(
                         stringResource(R.string.consent_data_1) to false,
                         stringResource(R.string.consent_data_2) to false,
+                        stringResource(R.string.consent_data_notes) to true,
                         stringResource(R.string.consent_data_3) to false,
                         stringResource(R.string.consent_data_4) to false,
                         stringResource(R.string.consent_data_5) to false,

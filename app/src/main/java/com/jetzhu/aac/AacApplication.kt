@@ -37,6 +37,14 @@ class AacApplication : Application() {
             val segCount = db.transcriptDao().count()
             Logger.i(TAG, "数据库预热完成 — recordings=$recCount, transcript_segments=$segCount")
         }
+        // 上次「忘掉一段」没清干净的(音频文件当时没删掉 / 删到一半进程没了)补上。没有要补的时只是一次小查询
+        appScope.launch {
+            try {
+                com.jetzhu.aac.records.ForgetRunner.finishPending(this@AacApplication)
+            } catch (e: Throwable) {
+                Logger.w(TAG, "补清忘掉的时间段失败", e)
+            }
+        }
         // 首启自动下 sherpa 模型(仅 Wi-Fi;计费网络等手动)。装完即用,无需 adb push。
         appScope.launch {
             com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(this@AacApplication, userInitiated = false)

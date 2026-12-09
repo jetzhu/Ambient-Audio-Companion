@@ -89,7 +89,7 @@ class SearchIndexer(
     suspend fun indexNote(n: NoteWithItems) {
         val text = buildString {
             append(n.note.title).append('\n').append(n.note.summary)
-            for (item in n.items) {
+            for (item in n.sortedItems) {      // 用户删掉的条目不进索引
                 append('\n').append(item.text)
                 item.owner?.let { append(' ').append(it) }
             }
@@ -106,6 +106,13 @@ class SearchIndexer(
     }
 
     suspend fun removePage(pageId: String) = dao.deleteDoc(RecordKind.PAGE, pageId)
+
+    /**
+     * 和 [catchUp] 互斥地做一件事。删转写段的一方(忘掉一段)用它:
+     * 否则追赶可能刚读到一句话、还没写进索引,那句话就被删了,索引里反而留下一条没有主的条目。
+     * [block] 里不要再调 [catchUp] / [pruneOrphans] / [rebuild](同一把锁,会卡死)。
+     */
+    suspend fun <T> exclusively(block: suspend () -> T): T = mutex.withLock { block() }
 
     /** 清掉源转写段已不存在的索引条目(录音被删之后)。 */
     suspend fun pruneOrphans(): Int = mutex.withLock { dao.pruneOrphanSegments(RecordKind.SEGMENT) }

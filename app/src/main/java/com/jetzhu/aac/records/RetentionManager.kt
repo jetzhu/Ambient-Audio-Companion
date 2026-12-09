@@ -317,6 +317,8 @@ class RetentionManager(
             }
             pages += ids.size
         }
+        // 写笔记的记账(哪些段问过模型但没有笔记):转写都清掉了,这些行也没用了
+        db.noteSectionDao().deleteThrough(through)
         return notes to pages
     }
 

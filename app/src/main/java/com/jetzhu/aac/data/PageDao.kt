@@ -48,6 +48,10 @@ interface PageDao {
     )
     fun observeByKind(kind: String, limit: Int = 200): Flow<List<PageEntity>>
 
+    /** 真删一个页面。只用于"它引用的内容被忘掉了,要重写";用户删除走墓碑([tombstone])。 */
+    @Query("DELETE FROM pages WHERE id = :id")
+    suspend fun deleteRow(id: String)
+
     /** 墓碑化:清空内容,保留 id 和自然键。 */
     @Query("UPDATE pages SET title = '', body = '', deletedAt = :at, updatedAt = :at WHERE id = :id")
     suspend fun tombstone(id: String, at: Long)

@@ -301,7 +301,8 @@ cmd_action() {
   [ $# -ge 1 ] || die "用法: dev.sh action <名字> [am 参数…],如: dev.sh action records_search --es q 预算"
   local name="$1"; shift
   local serial; serial="$(pick_device 1)"
-  adb -s "$serial" shell am start -n "$MAIN_ACTIVITY" --es aac_action "$name" "$@"
+  # --activity-single-top:App 已经开着时也把动作送到(否则 Android 14 只把窗口提到前面,不送新的 intent)
+  adb -s "$serial" shell am start --activity-single-top -n "$MAIN_ACTIVITY" --es aac_action "$name" "$@"
   say "结果在日志里: bash scripts/dev.sh logcat"
 }
 

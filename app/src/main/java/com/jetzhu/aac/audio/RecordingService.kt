@@ -10,12 +10,14 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.room.withTransaction
 import com.jetzhu.aac.MainActivity
 import com.jetzhu.aac.R
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.crypto.EncryptedFileStore
 import com.jetzhu.aac.data.AacDatabase
+import com.jetzhu.aac.data.ForgetDao
 import com.jetzhu.aac.data.RecordingDao
 import com.jetzhu.aac.data.RecordingEntity
 import com.jetzhu.aac.data.TranscriptSegmentDao
@@ -26,6 +28,7 @@ import com.jetzhu.aac.stt.LiveTranscriber
 import com.jetzhu.aac.stt.SherpaLiveTranscriber
 import com.jetzhu.aac.stt.SherpaOnnxProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,9 +38,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,6 +51,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -69,6 +75,8 @@ class RecordingService : Service() {
     private lateinit var store: EncryptedFileStore
     private lateinit var dao: RecordingDao
     private lateinit var transcriptDao: TranscriptSegmentDao
+    private lateinit var db: AacDatabase
+    private lateinit var forgetDao: ForgetDao
     private lateinit var notificationManager: NotificationManager
 
     // ---- 实时转写(Stage D):sherpa-onnx 流式,直连 live PCM ----
@@ -77,8 +85,8 @@ class RecordingService : Service() {
     private var sherpaProvider: SherpaOnnxProvider? = null
     private var transcriptChannel: Channel<FloatArray>? = null
     private var transcriptJob: Job? = null
-    /** 流式会话开始的绝对时间(epoch ms);段绝对时间 = 此值 + seg 相对 ms */
-    @Volatile private var streamSessionStartMs: Long = 0L
+    /** 当前这一路转写会话的"作废"开关:置位后它不再出段、不再喂音频(忘掉一段时用,见 [discardTranscription]) */
+    private var transcriptDiscard: AtomicBoolean? = null
     /** 当前切片的 recordingId(段写库要 FK);openNewSlice 时生成 + 落占位行 */
     @Volatile private var currentRecordingId: String? = null
 
@@ -97,6 +105,16 @@ class RecordingService : Service() {
 
     // 切片旋转锁 — rotate 时与 stop 互斥
     private val rotateMutex = Mutex()
+
+    // ---- 忘掉一段(FGT-1)要动到正在录的这一片时 ----
+    /** 有人要求"在这里切一刀":collect 协程在下一帧执行(切片状态归它独占),完成后回报切成了没有 */
+    @Volatile private var cutRequest: CutRequest? = null
+
+    private class CutRequest(val discardLive: Boolean) {
+        val done = CompletableDeferred<Boolean>()
+    }
+    /** 正在落盘(收尾编码 + 加密 + 改库)的切片数 */
+    private val persisting = MutableStateFlow(0)
 
     private var sessionStartMs: Long = 0L
     // persistOldSlice 在多个并发协程里 ++,必须原子;collector / 通知线程也读它
@@ -122,6 +140,7 @@ class RecordingService : Service() {
                 Intent.ACTION_POWER_CONNECTED -> {
                     maybeRunRepass("power-connected")
                     maybeRunRetention("power-connected")
+                    maybeRunNotes("power-connected")
                 }
                 Intent.ACTION_SCREEN_OFF -> com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOff()
             }
@@ -132,8 +151,15 @@ class RecordingService : Service() {
         super.onCreate()
         store = EncryptedFileStore(applicationContext)
         AacDatabase.get(applicationContext).let {
+            db = it
             dao = it.recordingDao()
             transcriptDao = it.transcriptDao()
+            forgetDao = it.forgetDao()
+        }
+        RecordingController.liveCapture = object : RecordingController.LiveCapture {
+            override suspend fun settle(cut: Boolean, discardLive: Boolean): Boolean = settleSlices(cut, discardLive)
+            override fun currentCaptureId(): String? = currentRecordingId.takeIf { collectJob?.isActive == true }
+            override fun currentTmpName(): String? = currentTmpFile?.name
         }
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         createNotificationChannel()
@@ -159,6 +185,7 @@ class RecordingService : Service() {
                 kotlinx.coroutines.delay(30_000)
                 maybeRunRepass("tick")
                 maybeRunRetention("tick")
+                maybeRunNotes("tick")
             }
         }
         Logger.i(TAG, "RecordingService onCreate")
@@ -223,6 +250,16 @@ class RecordingService : Service() {
     private fun maybeRunRetention(reason: String) {
         serviceScope.launch {
             com.jetzhu.aac.records.RetentionRunner.maybeRun(applicationContext, isCharging(), reason)
+        }
+    }
+
+    /**
+     * 写笔记(NOTE-1、NOTE-10):结束了的段交给模型写成笔记,一天的笔记再汇总成日摘要。
+     * 什么时候可以跑(触发时机设置)、多久跑一次,NotesRunner 自己把关,这里只管触发。
+     */
+    private fun maybeRunNotes(reason: String) {
+        serviceScope.launch {
+            com.jetzhu.aac.notes.NotesRunner.maybeRun(applicationContext, isCharging(), isUnmeteredWifi(), reason)
         }
     }
 
@@ -566,6 +603,12 @@ class RecordingService : Service() {
      * 3) 根据 VAD silence + 用户设的切片时长决定是否 rotate
      */
     private suspend fun processFrame(pcm: FloatArray) {
+        // 0. 有人要求在这里切一刀(用户忘掉的一段碰到了正在录的这一片):先切,这一帧算新的一片
+        cutRequest?.let { req ->
+            cutRequest = null
+            req.done.complete(cutHere(req.discardLive))
+        }
+
         // 1. 喂 encoder
         currentEncoder?.encode(pcm)
 
@@ -631,8 +674,11 @@ class RecordingService : Service() {
         }
     }
 
-    /** 旋转切片:close 旧的(异步加密入库),立刻开新的(无 gap)。 */
-    private suspend fun rotateSlice() = rotateMutex.withLock {
+    /**
+     * 旋转切片:close 旧的(异步加密入库),立刻开新的(无 gap)。
+     * @return 换成了没有(新片的编码器起不来时旧片继续用,返回 false)
+     */
+    private suspend fun rotateSlice(): Boolean = rotateMutex.withLock {
         val oldEncoder = currentEncoder
         val oldFile = currentTmpFile
         val oldStartMs = currentSliceStartMs
@@ -643,13 +689,66 @@ class RecordingService : Service() {
         } catch (e: Exception) {
             Logger.e(TAG, "rotate: 新片 OpusEncoder 启动失败", e)
             // 旧切片继续用
-            return@withLock
+            return@withLock false
         }
-        // 异步收尾老切片
-        if (oldEncoder != null && oldFile != null && oldRecordingId != null) {
+        // 异步收尾老切片。先记上"有一片在落盘"再放出去:等落盘的一方不会在这个空当里以为已经没有了
+        if (oldRecordingId != null) {
+            persisting.update { it + 1 }
             serviceScope.launch {
-                persistOldSlice(oldRecordingId, oldEncoder, oldFile, oldStartMs, newStartMs)
+                try {
+                    if (oldEncoder != null && oldFile != null) {
+                        persistOldSlice(oldRecordingId, oldEncoder, oldFile, oldStartMs, newStartMs)
+                    } else {
+                        closeTextOnlySlice(oldRecordingId, oldStartMs, newStartMs)
+                    }
+                } finally {
+                    persisting.update { it - 1 }
+                }
             }
+        }
+        true
+    }
+
+    /**
+     * 忘掉一段要动到正在录的这一片时,在 collect 协程里执行:收尾当前切片、另起一片。
+     * @param discardLive 忘掉的那一段一直到刚才:实时转写里还没出来的丢掉(不出段,也不再发给云端),换一路新的会话接着转。
+     *   那一段早就结束了时不丢 —— 还没出来的话是这会儿说的,不在要忘掉的里面。
+     */
+    private suspend fun cutHere(discardLive: Boolean): Boolean {
+        if (!rotateSlice()) return false
+        if (discardLive) {
+            discardTranscription()
+            startTranscription(currentSliceStartMs)
+        }
+        publishRecordingState()
+        Logger.i(TAG, "按要求切了一刀(忘掉一段), 丢掉在途转写=$discardLive")
+        return true
+    }
+
+    /**
+     * 等正在落盘的切片写完;[cut] 时先把正在录的这一片收尾(见 [RecordingController.settleCapture])。可以从任何协程调。
+     * 返回 true 后:此刻之前的音频要么已经是库里的切片,要么(管线正好被暂停 / 停止)由那边收尾完了。
+     */
+    private suspend fun settleSlices(cut: Boolean, discardLive: Boolean): Boolean {
+        var cutDone = true
+        if (cut && collectJob?.isActive == true) {
+            val req = CutRequest(discardLive)
+            cutRequest = req
+            // collect 协程下一帧(约 100 毫秒)动手。这期间录音要是正好被暂停 / 停止,那边会自己收尾当前切片
+            cutDone = withTimeoutOrNull(CUT_TIMEOUT_MS) { req.done.await() } ?: false
+            if (cutRequest === req) cutRequest = null
+        }
+        // 等正在落盘的切片写完(加密一片要一两秒)
+        val settled = withTimeoutOrNull(PERSIST_TIMEOUT_MS) { persisting.first { it == 0 } } != null
+        return (cutDone || collectJob?.isActive != true) && settled
+    }
+
+    /** 只留文字的切片没有音频要落盘,但结束时间要记上(否则这一行永远停在"开始 = 结束")。 */
+    private suspend fun closeTextOnlySlice(recordingId: String, sliceStartMs: Long, endMs: Long) {
+        try {
+            dao.finalizeSlice(recordingId, endTime = endMs, durationMs = endMs - sliceStartMs, filePath = "", fileSizeBytes = 0L)
+        } catch (e: Throwable) {
+            Logger.w(TAG, "记切片结束时间失败", e)
         }
     }
 
@@ -687,6 +786,8 @@ class RecordingService : Service() {
                         fileSizeBytes = 0L,
                         sampleRate = RecorderConfig.SAMPLE_RATE,
                         bitrateBps = RecorderConfig.BITRATE_BPS,
+                        // 录的时候手机在哪个时区:"这段话算哪一天"按它算(REC-11)
+                        timeZone = java.util.TimeZone.getDefault().id,
                     )
                 )
             } catch (e: Throwable) {
@@ -718,6 +819,14 @@ class RecordingService : Service() {
             return
         }
 
+        // 用户忘掉的时间段碰到了这一片(FGT-1):音频不留,连加密都不做。行照样记上结束时间。
+        if (forgetDao.overlaps(sliceStartMs, maxOf(endMs, sliceStartMs + 1))) {
+            tmp.delete()
+            closeTextOnlySlice(recordingId, sliceStartMs, endMs)
+            Logger.i(TAG, "切片碰到已忘掉的时间段,音频不留: rec=$recordingId")
+            return
+        }
+
         val relPath = "recordings/$recordingId.opus.enc"
         when (val result = store.encryptInto(tmp, relPath)) {
             is AacResult.Success -> {
@@ -725,13 +834,30 @@ class RecordingService : Service() {
                 // ⚠️ 必须 UPDATE 不能 INSERT-REPLACE:REPLACE 会先 DELETE 占位行,
                 // 触发 transcript_segments 的 ON DELETE CASCADE,把这切片的实时转写段全删掉。
                 // UPDATE 原地改占位行(filePath/endTime/size),转写段安全保留。
-                dao.finalizeSlice(
-                    id = recordingId,
-                    endTime = endMs,
-                    durationMs = endMs - sliceStartMs,
-                    filePath = relPath,
-                    fileSizeBytes = enc.length(),
-                )
+                //
+                // "再查一次忘掉的时间段"和"把音频路径记进库"在同一个事务里:加密要一两秒,这期间用户可能正好忘掉了
+                // 这一段。事务保证两边谁先谁后都对 —— 这边先:那边扫库时看得到这个文件,会删;那边先:这边看得到记号,不留。
+                val kept = db.withTransaction {
+                    if (forgetDao.overlaps(sliceStartMs, maxOf(endMs, sliceStartMs + 1))) {
+                        dao.finalizeSlice(recordingId, endTime = endMs, durationMs = endMs - sliceStartMs, filePath = "", fileSizeBytes = 0L)
+                        false
+                    } else {
+                        dao.finalizeSlice(
+                            id = recordingId,
+                            endTime = endMs,
+                            durationMs = endMs - sliceStartMs,
+                            filePath = relPath,
+                            fileSizeBytes = enc.length(),
+                        ) > 0
+                    }
+                }
+                if (!kept) {
+                    // 忘掉了,或者这一行已经不在了(整段被忘掉 / 抹掉):不能留下没有行指着的音频文件
+                    store.delete(relPath)
+                    Logger.i(TAG, "切片音频不留(已忘掉,或它的记录已删): rec=$recordingId")
+                    tmp.delete()
+                    return
+                }
                 completedSlices.incrementAndGet()
                 Logger.i(
                     TAG,
@@ -756,9 +882,17 @@ class RecordingService : Service() {
         val recId = currentRecordingId
         currentEncoder = null
         currentTmpFile = null
-        if (encoder != null && tmp != null && recId != null) {
-            Logger.i(TAG, "closeCurrentSlice($reason): persisting ${tmp.name}")
-            persistOldSlice(recId, encoder, tmp, startMs, System.currentTimeMillis())
+        if (recId == null) return
+        persisting.update { it + 1 }
+        try {
+            if (encoder != null && tmp != null) {
+                Logger.i(TAG, "closeCurrentSlice($reason): persisting ${tmp.name}")
+                persistOldSlice(recId, encoder, tmp, startMs, System.currentTimeMillis())
+            } else {
+                closeTextOnlySlice(recId, startMs, System.currentTimeMillis())
+            }
+        } finally {
+            persisting.update { it - 1 }
         }
     }
 
@@ -766,17 +900,24 @@ class RecordingService : Service() {
 
     /** 开一路实时转写:独立 Channel + 协程,绝不阻塞录音主路。引擎按可用性选(见 selectTranscriber)。 */
     private fun startTranscription(sessionStartMs: Long) {
-        streamSessionStartMs = sessionStartMs
         val ch = Channel<FloatArray>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         transcriptChannel = ch
+        val discard = AtomicBoolean(false)
+        transcriptDiscard = discard
+        // 上一路会话还没收尾(刚被作废,见 discardTranscription)时先等它:同一个识别器不同时跑两路。
+        // 等的这会儿新的音频帧在 ch 里排着,不丢
+        val previous = transcriptJob
         transcriptJob = serviceScope.launch(Dispatchers.Default) {
+            previous?.join()
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
-            // 段回调:从任意线程(sherpa 同步 / Google 主线程回调)都安全地异步写库
+            // 段回调:从任意线程(sherpa 同步 / Google 主线程回调)都安全地异步写库。
+            // 时间基准用这一路会话自己的开始时间(闭包里的 sessionStartMs),不读会变的成员变量:
+            // 会话换了之后才回来的迟到段,时间不会被算到新会话头上
             val onSeg: (LiveTranscriber.Seg) -> Unit = { seg ->
-                serviceScope.launch { writeLiveSegment(seg) }
+                if (!discard.get()) serviceScope.launch { writeLiveSegment(seg, sessionStartMs) }
             }
             // 实时行:在途假设推给 UI(不入库)
-            val onInterim: (String) -> Unit = { RecordingController.updateInterim(it) }
+            val onInterim: (String) -> Unit = { if (!discard.get()) RecordingController.updateInterim(it) }
             val transcriber = selectTranscriber(onSeg, onInterim) ?: run {
                 Logger.w(TAG, "实时转写跳过 — 无可用引擎(sherpa 下载中 / 无 Google SODA)")
                 return@launch
@@ -784,9 +925,11 @@ class RecordingService : Service() {
             Logger.i(TAG, "实时转写会话启动: ${transcriber.javaClass.simpleName}")
             try {
                 for (pcm in ch) {
+                    if (discard.get()) continue   // 作废了:排着队的帧不再喂
                     try { transcriber.feed(pcm) } catch (e: Throwable) { Logger.w(TAG, "feed 异常", e) }
                 }
-                transcriber.finish()  // channel 关闭 → 收尾残段
+                // channel 关闭 → 收尾残段;作废的会话不收尾(缓冲里的不转、不发)
+                if (discard.get()) transcriber.discard() else transcriber.finish()
             } catch (e: Throwable) {
                 Logger.e(TAG, "实时转写协程异常", e)
             } finally {
@@ -857,29 +1000,57 @@ class RecordingService : Service() {
         RecordingController.updateInterim("")  // 停了清实时行
     }
 
-    /** 把一段实时转写写库:绝对时间 → 当前切片的相对时间,挂当前切片 recordingId。 */
-    private suspend fun writeLiveSegment(seg: LiveTranscriber.Seg) {
+    /**
+     * 作废当前这一路实时转写(忘掉一段时用):它缓冲里的音频不再转、不再发给云端,之后回来的段也不写。
+     * 不等它收尾(这里在 collect 协程里,不能卡住录音):下一路会话启动时会先等它,见 [startTranscription]。
+     */
+    private fun discardTranscription() {
+        transcriptDiscard?.set(true)
+        transcriptChannel?.close()
+        transcriptChannel = null
+        RecordingController.updateInterim("")
+    }
+
+    /**
+     * 把一段实时转写写库:绝对时间 → 当前切片的相对时间,挂当前切片 recordingId。
+     * @param sessionStartMs 出这一段的那路转写会话的开始时间(段的时间是相对它的)
+     */
+    private suspend fun writeLiveSegment(seg: LiveTranscriber.Seg, sessionStartMs: Long) {
         val recId = currentRecordingId ?: return
         val sliceStart = currentSliceStartMs
-        val relStart = (streamSessionStartMs + seg.startMs - sliceStart).coerceAtLeast(0L)
-        val relEnd = (streamSessionStartMs + seg.endMs - sliceStart).coerceAtLeast(relStart)
+        val absStart = sessionStartMs + seg.startMs
+        val absEnd = sessionStartMs + seg.endMs
+        val relStart = (absStart - sliceStart).coerceAtLeast(0L)
+        val relEnd = (absEnd - sliceStart).coerceAtLeast(relStart)
         val lang = if (LangText.chineseCharRatio(seg.text) >= LangText.HAN_RATIO_PRIMARY_KEEP) "zh" else "en"
         // 一次调用云端转写+翻译带回的译文 → 注入翻译缓存,显示层直接命中不再二次调用(R2)
         if (!seg.translated.isNullOrBlank() && seg.target != null) {
             com.jetzhu.aac.stt.TranslationManager.seedTranslation(seg.target, seg.text, seg.translated)
         }
         try {
-            transcriptDao.insert(
-                TranscriptSegmentEntity(
-                    recordingId = recId,
-                    text = seg.text,
-                    startMs = relStart,
-                    endMs = relEnd,
-                    language = lang,
-                    // 熄屏延后产生的空占位段:标 needsQwen,留云端批量重转补全(R3)
-                    needsQwen = if (seg.pending) true else null,
+            // 这句话说的时候落在用户已经忘掉的时间段里(FGT-1):不写。用它真正的时间判断,不用换算到当前切片之后的。
+            // 检查和写入在同一个事务里,和"忘掉"的事务谁先谁后都不会漏。
+            val written = db.withTransaction {
+                if (forgetDao.overlaps(absStart, maxOf(absEnd, absStart + 1))) return@withTransaction false
+                transcriptDao.insert(
+                    TranscriptSegmentEntity(
+                        recordingId = recId,
+                        text = seg.text,
+                        startMs = relStart,
+                        endMs = relEnd,
+                        language = lang,
+                        // 熄屏延后产生的空占位段:标 needsQwen,留云端批量重转补全(R3)
+                        needsQwen = if (seg.pending) true else null,
+                        // 这段文字是谁转的(REC-10);没有字的占位段不记
+                        engine = seg.engine.takeIf { seg.text.isNotBlank() },
+                    )
                 )
-            )
+                true
+            }
+            if (!written) {
+                Logger.i(TAG, "实时段落在已忘掉的时间段里,不写")
+                return
+            }
             Logger.i(TAG, "实时段[+${relStart}ms]: ${if (seg.pending) "⏳占位(手机转写 ${seg.text.length} 字)" else seg.text.take(60)}")
         } catch (e: Throwable) {
             Logger.w(TAG, "写实时转写段失败(FK?): ${e.message}")
@@ -933,6 +1104,16 @@ class RecordingService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        // 「忘掉…」:打开 App 里的确认框(不在通知上直接删 —— 删了不能撤销,要先看清楚会删什么)
+        val forgetPi = PendingIntent.getActivity(
+            this, 3,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_OPEN_FORGET, true)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
         val ctx = L()
         val state = RecordingController.state.value
         val (title, text, primaryAction, primaryLabel) = when (state) {
@@ -971,6 +1152,7 @@ class RecordingService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPi)
             .addAction(0, primaryLabel, primaryAction)
+            .addAction(0, ctx.getString(R.string.notif_forget), forgetPi)
             .build()
     }
 
@@ -1012,6 +1194,7 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         Logger.i(TAG, "RecordingService onDestroy")
+        RecordingController.liveCapture = null
         try { callListener.stop() } catch (_: Throwable) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         try { audioEngine.stop() } catch (_: Throwable) {}
@@ -1053,5 +1236,11 @@ class RecordingService : Service() {
 
         /** 切片超 target 后,最多多录多少毫秒强切(防长时间无停顿) */
         private const val MAX_OVERSHOOT_MS = 30_000L
+
+        /** 忘掉一段时等 collect 协程切一刀,最多等多久(它每 100 毫秒来一帧) */
+        private const val CUT_TIMEOUT_MS = 3_000L
+
+        /** 忘掉一段时等正在落盘的切片写完,最多等多久 */
+        private const val PERSIST_TIMEOUT_MS = 30_000L
     }
 }

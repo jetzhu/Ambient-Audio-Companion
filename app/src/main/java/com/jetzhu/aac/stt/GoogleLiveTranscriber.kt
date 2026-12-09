@@ -75,7 +75,7 @@ class GoogleLiveTranscriber(
     private fun commit() {
         val seg = currentSeg.toString().trim()
         if (seg.isNotEmpty()) {
-            onSegment(LiveTranscriber.Seg(seg, segStartMs, curMs()))
+            onSegment(LiveTranscriber.Seg(seg, segStartMs, curMs(), engine = LiveTranscriber.ENGINE_GOOGLE))
         }
         segStartMs = curMs()
         currentSeg = StringBuilder()

@@ -15,6 +15,12 @@ interface LiveTranscriber {
     fun feed(pcm: FloatArray)
     /** 收尾,flush 残段(同步等回调完成)。 */
     suspend fun finish()
+    /**
+     * 丢掉还没出来的东西:缓冲里的音频不再转、不再发出去,不再回调出段。之后仍要调 [release]。
+     * 用户忘掉刚才这一段时用(FGT-1),代替 [finish]。
+     */
+    fun discard() {}
+
     /** 释放底层资源。 */
     fun release()
 
@@ -31,5 +37,14 @@ interface LiveTranscriber {
         val target: String? = null,
         /** true = 占位段(熄屏延后,或云端实时调用失败):写库标 needsQwen,留云端批量重转补全。[text] 是手机自己的转写,可能为空 */
         val pending: Boolean = false,
+        /** [text] 是哪个引擎转的(REC-10),写库时记到 transcript_segments.engine。见 [ENGINE_SHERPA] 等 */
+        val engine: String? = null,
     )
+
+    companion object {
+        const val ENGINE_SHERPA = "sherpa"
+        const val ENGINE_GOOGLE = "google-ondevice"
+        /** 云端实时(「最高质量」预设):具体是哪家由云端转写的兜底链决定 */
+        const val ENGINE_CLOUD_LIVE = "cloud-live"
+    }
 }

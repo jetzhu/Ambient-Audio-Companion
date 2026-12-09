@@ -70,6 +70,8 @@ object ApiKeyStore {
     private const val KEY_REALTIME_STT_CLOUD = "realtime_stt_cloud"     // 实时转写用云端(关本地,最高质量)
     private const val KEY_SELECTED_PROFILE = "selected_profile"         // 用途预设(Profile);手动改工作流→CUSTOM
     private const val KEY_KEEP_AUDIO = "keep_audio"                     // 是否保留音频落盘(仅文字模式=false)
+    private const val KEY_NOTES_REMOTE = "notes_remote_llm"             // 允许云端模型写笔记(NOTE-13)
+    private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
     private const val KEY_COMPANION_HOST = "companion_host"
@@ -334,6 +336,30 @@ object ApiKeyStore {
         getPrefs(context).edit().putLong(KEY_RETENTION_LAST_RUN, at).apply()
     }
 
+    /**
+     * 允许云端模型写笔记(NOTE-13)。写笔记要把说过的话**全部**交给模型,所以单独一个开关,用户自己定:
+     * - 开:按「AI 兜底顺序」用配好的任何一档,包括云端服务商。
+     * - 关:只用自己的模型(自己的模型 / 自己的模型 2);没配就不写笔记。
+     * 没设过时的默认值跟着预设走:「隐私」是关,其它是开。套用预设会把它设回那个预设的默认值。
+     */
+    fun isNotesRemoteAllowed(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_NOTES_REMOTE, getSelectedProfile(context) != Profile.PRIVACY)
+
+    fun setNotesRemoteAllowed(context: Context, allowed: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_NOTES_REMOTE, allowed).apply()
+    }
+
+    /** [day](yyyy-MM-dd)这一天为写笔记已经问了几次模型。防失控用的计数,换了一天自动归零。 */
+    fun getNotesCalls(context: Context, day: String): Int {
+        val saved = getPrefs(context).getString(KEY_NOTES_CALLS, null) ?: return 0
+        return if (saved.substringBefore(':') == day) saved.substringAfter(':').toIntOrNull() ?: 0 else 0
+    }
+
+    fun addNotesCalls(context: Context, day: String, calls: Int) {
+        if (calls <= 0) return
+        getPrefs(context).edit().putString(KEY_NOTES_CALLS, "$day:${getNotesCalls(context, day) + calls}").apply()
+    }
+
     fun getSelectedProfile(context: Context): Profile =
         Profile.fromName(getPrefs(context).getString(KEY_SELECTED_PROFILE, null))
 
@@ -376,6 +402,8 @@ object ApiKeyStore {
         }
         // 仅文字:丢音频(只留文本);其余保留音频
         setKeepAudio(context, p != Profile.TEXT_ONLY)
+        // 写笔记能不能用云端模型(NOTE-13):隐私预设关,其余开。之后用户可以自己改
+        setNotesRemoteAllowed(context, p != Profile.PRIVACY)
         setSelectedProfile(context, p)
     }
 
@@ -900,8 +928,9 @@ object ApiKeyStore {
      * - 1:v0.1–v0.4.5 的原始文本(只说"问答经 Anthropic",未提云端转写/翻译/近端 PC)。
      * - 2:2026-12 重写 —— 按设置逐项说明音频/文本可能发往的云端服务商与近端 PC。
      * - 3:2026-12-08 —— 自己的模型可以经直连到达;打洞不通时加密流量经碰头点中继(多了一台经手的机器,虽然它看不到内容)。
+     * - 4:2026-12-09 —— 自动写笔记:全部转写文本会自动发给配置的 AI(以前只有提问时才发所选时段的)。
      */
-    const val CONSENT_VERSION = 3
+    const val CONSENT_VERSION = 4
 
     /**
      * 同意屏 — true 表示用户已确认**当前版本**的告知内容并可进入主界面。

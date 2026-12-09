@@ -1,5 +1,6 @@
 package com.jetzhu.aac.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -53,6 +54,8 @@ data class NoteEntity(
 
     /** 生成者(模型 / provider 标识,如 "claude-sonnet-4-6");用户手写为 null */
     val generator: String? = null,
+    /** 生成时用的提示词版本(如 "note-1");用户手写为 null。提示词改了以后,靠它认出哪些笔记是旧版写的 */
+    val promptVersion: String? = null,
 
     /** 临时笔记:PC 不可达时手机经远程 LLM 先写的版本,同步后可被 PC 版替换(NOTE-12) */
     val provisional: Boolean = false,
@@ -115,9 +118,24 @@ data class NoteItemEntity(
 
     /** 待办是否已完成(用户状态) */
     val done: Boolean = false,
+    /**
+     * 条目在这条笔记里的**稳定标识**(REC-5a):重新生成时条目的 [id] 会变,靠它认出"还是那一条",
+     * 把用户动过的地方接回去。生成方给的不透明字符串,笔记内唯一;空串 = 加这一列之前的数据。
+     */
+    @ColumnInfo(defaultValue = "")
+    val itemKey: String = "",
+    /** 用户动过这一条(勾了完成 / 改了字 / 删掉)。重新生成笔记时,这一条以用户的为准(REC-5a) */
+    @ColumnInfo(defaultValue = "0")
+    val userEdited: Boolean = false,
+    /**
+     * 用户把这一条删了。内容已清空,只留 [itemKey]:重新生成时同一条不会再冒出来。
+     * 这种行不显示、不进检索、不算条目。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val dismissed: Boolean = false,
 )
 
-/** 笔记 + 条目。[sortedItems] 按 position 排好序。 */
+/** 笔记 + 条目。[sortedItems] 是要显示的条目(不含用户删掉的),按 position 排好序;[items] 是库里的全部行。 */
 data class NoteWithItems(
     @Embedded
     val note: NoteEntity,
@@ -125,5 +143,5 @@ data class NoteWithItems(
     @Relation(parentColumn = "id", entityColumn = "noteId")
     val items: List<NoteItemEntity>,
 ) {
-    val sortedItems: List<NoteItemEntity> get() = items.sortedBy { it.position }
+    val sortedItems: List<NoteItemEntity> get() = items.filter { !it.dismissed }.sortedBy { it.position }
 }

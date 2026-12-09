@@ -102,4 +102,12 @@ companion 启动时生成/打印一个 6 位 PIN;手机配对时必须出示。
 - **已落地的还有**:3c PC_ONLY 档、3d-i 配对窗口/锁定、3d-ii 重转触发时机。
 - **引擎/RAG 质量增量(ADR-019,未做)**:`/v1/transcribe` 加可选 `?quality=fast|accurate`(由手机 `RepassTrigger` 派生;PC 据此 × 语言 × 自身算力选引擎/模型档);
   配对或推送时手机下发 **hotword/context 列表**(用户人名/项目/术语,提实体准确度);回写携 **N-best**(供 GER)+ **说话人标签**(diarization 元数据,供 RAG)。引擎选择恒在 **PC 侧**(`lang` 仅作偏置,不硬切)。
+- **几个人共用一台电脑(2026-12-09 定了方向,未做)**:现在的 token 只带一个设备名,不知道是谁的;直连那边全机共用一把配对密钥。
+  要改成:电脑上登记**成员**和**设备**,**每台设备一把钥匙**(局域网 / Tailscale / 公网 HTTPS 的 token 和直连的密钥都从它推出来),
+  companion 是唯一的前门,从钥匙认出成员,只打开他的归档;开配对窗口时指定成员;加 `GET /v1/whoami`;
+  电脑正忙时答 `429` + `Retry-After`(手机当作"过会儿再来",不算失败);各人直接问电脑 `POST /v1/ask`。
+  到时候协议版本升到 2。设计和理由见 [`../docs/household-design.md`](../docs/household-design.md);需求是 `requirements.md` 的 HH-1 到 HH-11、QA-9。
+- **忘掉的时间段要传到电脑(FGT-2,未做;等电脑有了归档)**:手机上已经有记号表 `forgotten_spans`(只有起止时间,见 [`records.md`](records.md) §5a)。
+  同步时手机把还没确认的记号发给电脑,电脑照同一张判定表删自己那份(音频、转写、笔记、索引,含备份里的,也含手机上已经没有的音频),
+  之后不再接受落在这些时间段里的记录,删完回执,手机记 `syncedAt`。端点和回执的格式到做归档同步时一起定。
 - **后续(未做)**:Opus 上传(省带宽)、增量/断点续传、批量结果拉取;回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本 JSONL;撤销/重配对端点;`REMOTE_CA`/`TUNNEL` 异地端点(internet HTTPS / 隧道,见 §5.2)。

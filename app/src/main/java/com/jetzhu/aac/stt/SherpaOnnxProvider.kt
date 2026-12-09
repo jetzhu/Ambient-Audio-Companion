@@ -263,6 +263,12 @@ class SherpaOnnxProvider(
             return out
         }
 
+        /** 不要结果了:只释放流,不解码残留的音频,攒着的未完句也扔掉。和 [finish] 二选一。 */
+        fun discard() {
+            pending.setLength(0)
+            stream.release()
+        }
+
         /** 收尾:把残留累积文本(加标点)作为最后的段返回(0 或 1 个)。 */
         fun finish(): List<Seg> {
             stream.inputFinished()

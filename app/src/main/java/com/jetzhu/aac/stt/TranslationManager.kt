@@ -114,6 +114,9 @@ object TranslationManager {
         cache["${_backend.value.name}:$target:$source"] = translated
     }
 
+    /** 清空译文缓存(键里带着原文)。用户忘掉一段 / 抹掉记录时调:被删掉的话不该还留在内存里。 */
+    fun clearCache() = cache.clear()
+
     private fun mlLang(code: String) =
         if (code == "zh") TranslateLanguage.CHINESE else TranslateLanguage.ENGLISH
 
