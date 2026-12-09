@@ -27,9 +27,10 @@ from . import dcproto as P
 from . import linkcode
 from .netutil import (MailboxClient, MailboxRefused, advertise_public_address, candidate_summary, dtls_library,
                       key_exchange, lan_address, pin_link_port, public_ip_from_stun, resolve_ipv4,
-                      selected_pair_label, stun_host, stun_reported_private, tune_gathering)
+                      selected_pair_label, stun_reported_private, tune_gathering)
 from .relay import MAX_WS_MESSAGE, accept, invite_headers, relay_url
 from .sealing import Pairing, SealError, new_secret
+from .stun import DEFAULT_PUBLIC, MAX_OWN, MAX_PUBLIC, Choice, StunChooser, host_of, parse_url
 
 log = logging.getLogger("aac.link")
 
@@ -55,7 +56,8 @@ class LinkSettings:
     mailbox: str                    # 碰头点地址
     secret: str                     # 配对密钥
     upstream: str                   # 请求转给谁(本机的模型服务)
-    stun: list[str] = field(default_factory=list)
+    stun_public: list[str] = field(default_factory=list)   # 先用的 STUN 服务器(公共的)
+    stun_own: list[str] = field(default_factory=list)      # 公共的一个都问不到时才用的(自己的)
     allow: list[str] = field(default_factory=lambda: ["/v1/"])
     link_port: int | None = None    # 路由器转发到这台电脑的 UDP 端口(没有就不填)
     public_name: str | None = None  # 这台电脑的公网域名(没有就不填)
@@ -64,7 +66,7 @@ class LinkSettings:
     invite: str | None = None       # 碰头点的邀请码(碰头点的主人发的);有它才能用中继
 
     def link_code(self) -> str:
-        return linkcode.make(self.mailbox, self.secret, self.stun, self.invite)
+        return linkcode.make(self.mailbox, self.secret, self.stun_public, self.invite, self.stun_own)
 
 
 def load_or_create_secret(data_dir: Path) -> str:
@@ -88,17 +90,50 @@ def load_settings(data_dir: Path, env=os.environ) -> LinkSettings:
     if not mailbox.startswith(("https://", "http://")):
         raise ValueError("AAC_LINK_MAILBOX 要以 https:// 开头")
     port = (env.get("AAC_LINK_PORT") or "").strip()
+    stun_public, stun_own = load_stun(env)
     return LinkSettings(
         mailbox=mailbox,
         secret=load_or_create_secret(data_dir),
         upstream=(env.get("AAC_LINK_UPSTREAM") or "http://127.0.0.1:11434").strip().rstrip("/"),
-        stun=[s.strip() for s in (env.get("AAC_LINK_STUN") or "").split(",") if s.strip()],
+        stun_public=stun_public,
+        stun_own=stun_own,
         link_port=int(port) if port else None,
         public_name=(env.get("AAC_LINK_PUBLIC_NAME") or "").strip() or None,
         ice_skip=[s.strip() for s in env.get("AAC_LINK_ICE_SKIP", DEFAULT_ICE_SKIP).split(",") if s.strip()],
         gather_timeout=float(env.get("AAC_LINK_GATHER_TIMEOUT") or 2.0),
         invite=load_invite(data_dir, env),
     )
+
+
+def load_stun(env=os.environ) -> tuple[list[str], list[str]]:
+    """两档 STUN 服务器:(公共的, 自己的)。怎么用见 stun.py。
+
+    - AAC_LINK_STUN_PUBLIC:不设 = 内置的那几个公共服务器;设成 none = 不用公共的;否则是逗号分隔的列表。
+    - AAC_LINK_STUN_OWN:自己的,公共的一个都问不到时才用。不设 = 没有。
+    - AAC_LINK_STUN 是改名之前的写法,那时填的是自己的服务器:现在当作 AAC_LINK_STUN_OWN。
+    """
+    def urls(name: str, text: str, limit: int) -> list[str]:
+        found = list(dict.fromkeys(s.strip() for s in text.split(",") if s.strip()))
+        for url in found:
+            if parse_url(url) is None:
+                raise ValueError(f"{name} 里的 {url!r} 不是 stun:主机:端口")
+        if len(found) > limit:
+            raise ValueError(f"{name} 最多 {limit} 个(手机端只认这么多)")
+        return found
+
+    raw = env.get("AAC_LINK_STUN_PUBLIC")
+    if raw is None:
+        public = list(DEFAULT_PUBLIC)
+    elif raw.strip().lower() in ("", "none", "off"):
+        public = []
+    else:
+        public = urls("AAC_LINK_STUN_PUBLIC", raw, MAX_PUBLIC)
+    own_name = "AAC_LINK_STUN_OWN" if (env.get("AAC_LINK_STUN_OWN") or "").strip() else "AAC_LINK_STUN"
+    own = [u for u in urls(own_name, env.get(own_name) or "", MAX_OWN) if u not in public]
+    if own and own_name == "AAC_LINK_STUN":
+        log.warning("AAC_LINK_STUN 是旧名字:里面的服务器现在当作\"自己的\"(AAC_LINK_STUN_OWN),"
+                    "公共的都问不到时才用。把这个变量改名就不再提示")
+    return public, own
 
 
 def load_invite(data_dir: Path, env=os.environ) -> str | None:
@@ -221,9 +256,13 @@ class Forwarder:
 class Session(Forwarder):
     """一条手机打洞连上来的连接,和在它的数据通道上跑着的请求。"""
 
-    def __init__(self, service: "LinkService", sid: str):
+    def __init__(self, service: "LinkService", sid: str, stun: Choice):
         super().__init__(service, sid)
-        self.pc = RTCPeerConnection(service.rtc_config)
+        self.stun = stun        # 这条连接问的是哪个 STUN、是哪一档
+        # aioice 只用一个 STUN 服务器,所以给它的是挑好的那一个(stun.py)。
+        # 不用 STUN 时也要给一个空列表:给 None 的话 aiortc 会自己去用它内置的默认服务器
+        servers = [RTCIceServer(urls=stun.url)] if stun.url else []
+        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=servers))
         self.pc.on("datachannel", self.on_datachannel)
         self.pc.on("connectionstatechange", self.on_state)
 
@@ -310,13 +349,12 @@ class LinkService:
     def __init__(self, settings: LinkSettings):
         self.settings = settings
         self.pairing = Pairing(settings.secret)
-        self.rtc_config = RTCConfiguration(iceServers=[RTCIceServer(urls=u) for u in settings.stun])
+        self.stun_chooser = StunChooser(settings.stun_public, settings.stun_own)
         self.sessions: dict[str, Session] = {}
         self.relay_sessions: set[RelaySession] = set()
         self.relay_count = 0
         self.relay_ready = asyncio.Event()   # 至少有一条连接在中继上等着了(测试用)
         self.http: aiohttp.ClientSession
-        self.stun_host = stun_host(settings.stun)
         self.lan_ip = lan_address()
         self.ready = asyncio.Event()   # 已经在碰头点上等着了(测试用)
         self.warned_classical = False
@@ -332,18 +370,19 @@ class LinkService:
         log.warning("这条直连的密钥交换是经典的(%s):%s。连接照常能用、内容照常加密,"
                     "只是挡不住\"先把流量录下来,以后有了量子计算机再解开\"", kex, why)
 
-    async def public_candidates(self, sdp: str) -> tuple[str, str]:
-        """STUN 给不出这台电脑的公网地址时,从别处得到它,加进 answer(原因见 netutil.py)。"""
+    async def public_candidates(self, sdp: str, stun_url: str | None = None) -> tuple[str, str]:
+        """STUN 给不出这台电脑的公网地址时,从别处得到它,加进 answer(原因见 netutil.py)。stun_url:这条连接问的是哪个 STUN。"""
         s = self.settings
+        stun_host = host_of(stun_url)
         if not self.lan_ip:
             return sdp, "找不到本机地址"
         why = None
         public_ip = None
         if s.public_name:
             public_ip, why = await resolve_ipv4(s.public_name), "配了公网域名"
-        elif stun_reported_private(sdp) and self.stun_host:
+        elif stun_reported_private(sdp) and stun_host:
             # STUN 报回来的是内网地址:它和我们在同一个路由器后面,它的域名解析出来的也就是我们的公网地址
-            public_ip, why = await resolve_ipv4(self.stun_host), "STUN 服务器和这台电脑在同一个路由器后面"
+            public_ip, why = await resolve_ipv4(stun_host), "STUN 服务器和这台电脑在同一个路由器后面"
         elif s.link_port:
             public_ip, why = public_ip_from_stun(sdp), "外面的 STUN 报回来的地址"
         if why is None:
@@ -364,8 +403,12 @@ class LinkService:
             if s.link_port and self.lan_ip:
                 pin_link_port(asyncio.get_running_loop(), self.lan_ip, s.link_port)
                 log.info("ICE 用 UDP %d 端口(路由器要把它转发到这台电脑)", s.link_port)
-            log.info("直连服务启动:请求转给 %s(只允许 %s),碰头点 %s,STUN %d 个", s.upstream, s.allow,
-                     urlsplit(s.mailbox).hostname, len(s.stun))
+            log.info("直连服务启动:请求转给 %s(只允许 %s),碰头点 %s", s.upstream, s.allow, urlsplit(s.mailbox).hostname)
+            if s.stun_public or s.stun_own:
+                log.info("STUN:公共的 %d 个(先用),自己的 %d 个(公共的一个都问不到时才用);每条连接建之前先问一遍",
+                         len(self.stun_chooser.public), len(self.stun_chooser.own))
+            else:
+                log.info("STUN:没有配。只有手机和这台电脑在同一个网络里,或者这边做了端口转发,才打得通")
             library, capable = dtls_library()
             if capable:
                 log.info("打洞直连的密钥交换:%s,支持抗量子混合(X25519MLKEM768);手机端也支持时就用它", library)
@@ -467,6 +510,7 @@ class LinkService:
         except (SealError, KeyError, ValueError) as exc:
             log.info("收到一封不能用的 offer:%s", exc)
             return
+        stun = await self.stun_chooser.choose()  # 先挑好这条连接问哪个 STUN(公共的问不到才用自己的)
         if self.settings.link_port:
             # 一个转发的端口同一时间只能给一条连接用(aioice 不能让几条连接共用一个 UDP 端口)。
             # 所以新来的 offer 顶掉占着端口的那条:手机断网又回来时,马上又能用上转发的端口。
@@ -477,17 +521,17 @@ class LinkService:
             oldest = min(self.sessions.values(), key=lambda x: x.t0)
             log.info("%s 连接太多,最老的这条让位", oldest.tag())
             await oldest.close()
-        session = self.sessions[sid] = Session(self, sid)
+        session = self.sessions[sid] = Session(self, sid, stun)
         log.info("%s 收到 offer(时钟差 %.3f 秒,对方的候选地址:%s)", session.tag(), offer["skew_s"],
                  candidate_summary(offer_sdp))
         try:
             await session.pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
             await session.pc.setLocalDescription(await session.pc.createAnswer())  # 这一步会把候选地址收齐
-            sdp, public_note = await self.public_candidates(session.pc.localDescription.sdp)
+            sdp, public_note = await self.public_candidates(session.pc.localDescription.sdp, stun.url)
             answer_topic = self.pairing.answer_topic(sid)
             await box.post(answer_topic, self.pairing.seal("answer", answer_topic, sid, sdp))
-            log.info("%s answer 已放到碰头点(%d ms;自己的候选地址:%s;公网地址:%s)", session.tag(),
-                     (time.monotonic() - t0) * 1000, candidate_summary(sdp), public_note)
+            log.info("%s answer 已放到碰头点(%d ms;STUN:%s;自己的候选地址:%s;公网地址:%s)", session.tag(),
+                     (time.monotonic() - t0) * 1000, stun.describe(), candidate_summary(sdp), public_note)
         except Exception as exc:
             log.info("%s 没能回应:%s", session.tag(), type(exc).__name__)
             await session.close()

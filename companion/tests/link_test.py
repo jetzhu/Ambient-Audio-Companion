@@ -16,8 +16,11 @@ import json
 import io
 import os
 import contextlib
+import socket
+import struct
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -29,7 +32,7 @@ except (AttributeError, ValueError):
 
 try:
     from aiohttp import web
-    from aiortc import RTCPeerConnection, RTCSessionDescription
+    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 except ImportError as exc:  # 没装直连的依赖:说清楚,不算失败
     print(f"跳过直连测试:没有装 {exc.name}(pip install -r requirements.txt)")
     sys.exit(0)
@@ -38,11 +41,13 @@ from aac_companion.link import dcproto as P
 from aac_companion.link import linkcode
 from aac_companion.link import qr
 from aac_companion.link import relay
+from aac_companion.link import stun as S
 from aac_companion.link.netutil import (advertise_public_address, candidate_summary, dtls_library, key_exchange,
                                         stun_reported_private)
 from aac_companion.link.relay import RelayCipher
 from aac_companion.link.sealing import Pairing, SealError
-from aac_companion.link.service import LinkService, LinkSettings, check_path, load_or_create_secret, load_settings
+from aac_companion.link.service import (LinkService, LinkSettings, check_path, load_or_create_secret, load_settings,
+                                        load_stun)
 
 # 固定的测试密钥(字节 0..31),不是任何真实配对的密钥
 SECRET = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
@@ -58,6 +63,20 @@ ANSWER_BLOB = bytes.fromhex(
 )
 TOKEN = "test-token"
 INVITE = "aacinv1." + "T" * 24          # 测试用的邀请码,不是真的
+
+# 带两档 STUN 的直连码(上面那个测试密钥和邀请码):手机端 LinkProtocolTest.kt 里是同一串
+LINK_CODE_TWO_TIERS = (
+    "aaclink1.eyJtIjoiaHR0cHM6Ly9leGFtcGxlLm9yZy9hYWMtbWFpbGJveCIsInMiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZW"
+    "EdCa2FHeHdkSGg4IiwidCI6WyJzdHVuOmEuZXhhbXBsZTozNDc4Il0sImkiOiJhYWNpbnYxLlRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVCIsImY"
+    "iOlsic3R1bjpleGFtcGxlLm9yZzozNDc4Il19")
+
+# STUN 的样本(RFC 5769 的事务号和地址):手机端 StunTest.kt 里是同一组
+STUN_TXID = bytes.fromhex("b7e7a701bc34d686fa87dfae")
+STUN_REQUEST = bytes.fromhex("000100002112a442b7e7a701bc34d686fa87dfae")
+STUN_V4 = bytes.fromhex("0101000c2112a442b7e7a701bc34d686fa87dfae002000080001a147e112a643")
+STUN_V6 = bytes.fromhex("010100182112a442b7e7a701bc34d686fa87dfae002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d9")
+STUN_PLAIN = bytes.fromhex("010100182112a442b7e7a701bc34d686fa87dfae8022000561626364650000000001000800018055c0000201")
+STUN_BOTH = bytes.fromhex("010100182112a442b7e7a701bc34d686fa87dfae00010008000100017f000001002000080001a147e112a643")
 
 # 中继通道的样本:上面那个测试密钥,两边的临时私钥固定为 0x11…11(手机)和 0x22…22(电脑),nonce 固定。
 # 手机端的单元测试(RelayCipherTest.kt)用的是同一组。
@@ -154,7 +173,11 @@ def test_pure() -> None:
     print("直连码")
     code = linkcode.make("https://example.org/aac-mailbox/", SECRET, ["stun:example.org:3478"])
     info = linkcode.parse(code)
-    check("来回一致", info == {"m": "https://example.org/aac-mailbox", "s": SECRET, "t": ["stun:example.org:3478"]})
+    check("来回一致", info == {"m": "https://example.org/aac-mailbox", "s": SECRET, "t": ["stun:example.org:3478"], "f": []})
+    two = linkcode.make("https://example.org/aac-mailbox", SECRET, ["stun:a.example:3478"], INVITE, ["stun:example.org:3478"])
+    check("两档 STUN 都在直连码里:公共的在 t,自己的在 f(和手机端 LinkProtocolTest 里的是同一串)",
+          linkcode.parse(two)["t"] == ["stun:a.example:3478"] and linkcode.parse(two)["f"] == ["stun:example.org:3478"]
+          and two == LINK_CODE_TWO_TIERS)
     with_invite = linkcode.parse(linkcode.make("https://example.org/aac-mailbox", SECRET, [], INVITE))
     check("带邀请码的直连码:邀请码在里面", with_invite.get("i") == INVITE and "i" not in info)
     check("开头是 aaclink1.", code.startswith("aaclink1.") and "=" not in code)
@@ -167,9 +190,12 @@ def test_pure() -> None:
         check("第一次生成,之后一直是同一个", load_or_create_secret(Path(d)) == first and len(first) >= 43)
         check("密钥文件只有自己能读", (Path(d) / "link_secret.txt").stat().st_mode & 0o077 == 0)
         check("没配碰头点时说清楚", raises(lambda: load_settings(Path(d), env={}), ValueError))
-        s = load_settings(Path(d), env={"AAC_LINK_MAILBOX": "https://example.org/aac-mailbox/", "AAC_LINK_STUN": "stun:a:3478, stun:b:3478"})
-        check("从环境变量读配置", s.mailbox == "https://example.org/aac-mailbox" and s.stun == ["stun:a:3478", "stun:b:3478"]
-              and s.upstream == "http://127.0.0.1:11434" and s.link_port is None)
+        s = load_settings(Path(d), env={"AAC_LINK_MAILBOX": "https://example.org/aac-mailbox/",
+                                        "AAC_LINK_STUN_PUBLIC": "stun:a:3478, stun:b:3478", "AAC_LINK_STUN_OWN": "stun:c:3478"})
+        check("从环境变量读配置", s.mailbox == "https://example.org/aac-mailbox" and s.stun_public == ["stun:a:3478", "stun:b:3478"]
+              and s.stun_own == ["stun:c:3478"] and s.upstream == "http://127.0.0.1:11434" and s.link_port is None)
+        made = linkcode.parse(s.link_code())
+        check("直连码里:公共的 STUN 在 t,自己的在 f", made["t"] == s.stun_public and made["f"] == s.stun_own)
         check("直连码里是同一个密钥", linkcode.parse(s.link_code())["s"] == first)
 
     print("只转发允许的路径")
@@ -193,6 +219,149 @@ def test_pure() -> None:
           and summary == {"added": [(3480, "forwarded")], "dropped": 1})
     check("日志用的摘要不带地址", candidate_summary(out) == "host=1 srflx=1")
     check("还没连上的连接:密钥交换读不到,不算混合", key_exchange(object()) == ("?", False))
+
+
+# ---------------------------------------------------------------- STUN:先问公共的,问不到才问自己的
+
+class FakeStun(asyncio.DatagramProtocol):
+    """本机回环上的假 STUN 服务器:答"你的地址"就是请求来的那个地址。
+    silent=True 不应答;drop=N 头 N 个请求不应答;decoy=True 先回一个事务号不对的包,再回对的。"""
+
+    def __init__(self, silent: bool = False, drop: int = 0, decoy: bool = False):
+        self.silent, self.drop, self.decoy = silent, drop, decoy
+        self.received = 0
+
+    @classmethod
+    async def start(cls, **kwargs) -> "FakeStun":
+        self = cls(**kwargs)
+        self.transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: self, local_addr=("127.0.0.1", 0))
+        self.url = f"stun:127.0.0.1:{self.transport.get_extra_info('sockname')[1]}"
+        return self
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        if len(data) < 20 or data[:2] != b"\x00\x01":
+            return
+        self.received += 1
+        if self.silent or self.received <= self.drop:
+            return
+
+        def success(txid: bytes) -> bytes:
+            xored = bytes(a ^ b for a, b in zip(socket.inet_aton(addr[0]), struct.pack("!I", S.MAGIC_COOKIE)))
+            return (struct.pack("!HHI12s", 0x0101, 12, S.MAGIC_COOKIE, txid)
+                    + struct.pack("!HHBBH", 0x0020, 8, 0, 1, addr[1] ^ 0x2112) + xored)
+
+        if self.decoy:
+            self.transport.sendto(success(bytes(12)), addr)
+        self.transport.sendto(success(data[8:20]), addr)
+
+    def close(self) -> None:
+        self.transport.close()
+
+
+async def test_stun() -> None:
+    print("STUN:报文")
+    check("请求是 20 个字节,和样本一致(里面没有任何能认出这个软件的东西)", S.binding_request(STUN_TXID) == STUN_REQUEST)
+    check("应答里异或过的 IPv4 地址读得对", S.parse_binding_response(STUN_V4, STUN_TXID) == ("192.0.2.1", 32853))
+    check("异或过的 IPv6 地址读得对",
+          S.parse_binding_response(STUN_V6, STUN_TXID) == ("2001:db8:1234:5678:11:2233:4455:6677", 32853))
+    check("只有老式的明文地址、前面夹着别的属性:也读得对", S.parse_binding_response(STUN_PLAIN, STUN_TXID) == ("192.0.2.1", 32853))
+    check("两种地址都有:用异或过的那个", S.parse_binding_response(STUN_BOTH, STUN_TXID) == ("192.0.2.1", 32853))
+    check("事务号不对的不认", S.parse_binding_response(STUN_V4, bytes(12)) is None)
+    check("截断的、不是成功应答的、魔数不对的都不认",
+          S.parse_binding_response(STUN_V4[:-1], STUN_TXID) is None and S.parse_binding_response(STUN_V4[:19], STUN_TXID) is None
+          and S.parse_binding_response(b"\x01\x11" + STUN_V4[2:], STUN_TXID) is None
+          and S.parse_binding_response(STUN_V4[:4] + bytes(4) + STUN_V4[8:], STUN_TXID) is None
+          and S.parse_binding_response(STUN_REQUEST, STUN_TXID) is None)
+    check("地址的写法:端口可以不写,IPv6 用方括号",
+          [S.parse_url(u) for u in ("stun:example.org:3478", "stun:example.org", "STUN:[2001:db8::1]:3479")]
+          == [("example.org", 3478), ("example.org", 3478), ("2001:db8::1", 3479)])
+    check("不是 stun: 的、写坏的都不认", all(S.parse_url(u) is None for u in (
+        "stuns:example.org:5349", "turn:example.org", "stun:", "stun:a:0", "stun:a:99999", "stun:a b:1", "stun:[::1", "http://a")))
+
+    print("STUN:问一遍")
+    good, slow, lossy, decoy, dead = (await FakeStun.start(), await FakeStun.start(drop=1), await FakeStun.start(drop=2),
+                                      await FakeStun.start(decoy=True), await FakeStun.start(silent=True))
+    try:
+        got = await S.ask([good.url, dead.url])
+        check("有一个答了就返回,报回来的是本机的地址", list(got) == [good.url] and got[good.url].address == "127.0.0.1"
+              and got[good.url].port > 0 and got[good.url].rtt_ms < 200)
+        t, before = time.monotonic(), dead.received     # 上一次有没有来得及问到它不一定(另一个先答了就收工)
+        check("不应答的:等满 0.8 秒,期间发了 3 次", await S.ask([dead.url]) == {} and 0.7 < time.monotonic() - t < 1.2
+              and dead.received - before == 3)
+        t = time.monotonic()
+        check("头一个请求丢了:靠重发问到(约 0.2 秒)", list(await S.ask([slow.url])) == [slow.url] and 0.15 < time.monotonic() - t < 0.6)
+        check("头两个都丢了:第三次问到", list(await S.ask([lossy.url])) == [lossy.url] and lossy.received == 3)
+        check("夹着一个事务号不对的包:不上当,认后面那个对的", list(await S.ask([decoy.url])) == [decoy.url])
+        check("要看全部时等满时限,每个答了的都在", set(await S.ask([good.url, decoy.url, dead.url], window=0.3, wait_all=True))
+              == {good.url, decoy.url})
+        check("一个能用的地址都没有:马上返回空", await S.ask(["stuns:127.0.0.1:1", "turn:x"]) == {} and await S.ask([]) == {})
+    finally:
+        for server in (good, slow, lossy, decoy, dead):
+            server.close()
+
+    print("STUN:先公共的,问不到才用自己的")
+    public, public2, own = await FakeStun.start(), await FakeStun.start(silent=True), await FakeStun.start()
+    clock = [0.0]
+
+    def now() -> float:
+        return time.monotonic() + clock[0]
+
+    try:
+        chooser = S.StunChooser([public2.url, public.url], [own.url], now=now)
+        c = await chooser.choose()
+        check("公共的有一个答了:用它,自己的那个一个包都没收到", (c.tier, c.url) == ("public", public.url) and own.received == 0
+              and c.waited_ms < 300)
+        public.silent = True
+        before = public.received
+        c = await chooser.choose()
+        check("公共的都不答:等 0.8 秒后用自己的", (c.tier, c.url, c.skipped_public) == ("own", own.url, False)
+              and 700 < c.waited_ms < 1300 and public.received > before)
+        before = public.received + public2.received
+        c = await chooser.choose()
+        check("紧接着的下一条连接:记得公共的问不到,不再白等,直接用自己的", (c.tier, c.skipped_public) == ("own", True)
+              and c.waited_ms < 300 and public.received + public2.received == before)
+        public.silent = False
+        c = await chooser.choose()
+        check("2 分钟之内,公共的就算恢复了也还是用自己的", c.tier == "own" and c.skipped_public)
+        clock[0] += S.PUBLIC_DOWN_MEMORY_S + 1
+        c = await chooser.choose()
+        check("过了 2 分钟:重新从公共的问起,通了就用回公共的", (c.tier, c.url) == ("public", public.url))
+
+        public.silent = True
+        await chooser.choose()                      # 又记住"公共的问不到"
+        public.silent, own.silent = False, True     # 然后反过来:自己的坏了,公共的好了
+        c = await chooser.choose()
+        check("走近路时自己的不答:回头把公共的再问一遍,用公共的", (c.tier, c.url) == ("public", public.url))
+        public.silent = True
+        t = time.monotonic()
+        c = await chooser.choose()
+        check("两档都不答:这一次不用 STUN,总共约 1.6 秒", (c.tier, c.url) == ("none", None) and 1.4 < time.monotonic() - t < 2.4)
+
+        own.silent = False
+        c = await S.StunChooser([], [own.url]).choose()
+        check("只配了自己的:直接问它", (c.tier, c.url, c.skipped_public) == ("own", own.url, False))
+        c = await S.StunChooser([public2.url], []).choose()
+        check("只配了公共的、又问不到:不用 STUN", c.tier == "none")
+        c = await S.StunChooser([], []).choose()
+        check("一个都没配:不等", (c.tier, c.url, c.waited_ms) == ("off", None, 0))
+        check("日志里的那句话不带自己那台服务器的名字", "127.0.0.1" not in (await S.StunChooser([], [own.url]).choose()).describe())
+    finally:
+        for server in (public, public2, own):
+            server.close()
+
+    print("STUN:设置")
+    check("什么都不设:公共的是内置的三个,自己的没有", load_stun({}) == (S.DEFAULT_PUBLIC, []) and len(S.DEFAULT_PUBLIC) == 3)
+    check("内置的公共服务器写法都对,而且放得进直连码", all(S.parse_url(u) for u in S.DEFAULT_PUBLIC)
+          and len(S.DEFAULT_PUBLIC) <= S.MAX_PUBLIC)
+    check("AAC_LINK_STUN_PUBLIC=none:不用公共的", load_stun({"AAC_LINK_STUN_PUBLIC": "none", "AAC_LINK_STUN_OWN": "stun:a:1"})
+          == ([], ["stun:a:1"]))
+    check("改名之前的 AAC_LINK_STUN:当作自己的,排在内置的公共服务器后面",
+          load_stun({"AAC_LINK_STUN": "stun:example.org:3478"}) == (S.DEFAULT_PUBLIC, ["stun:example.org:3478"]))
+    check("同一个服务器两档都写了:只算公共的", load_stun({"AAC_LINK_STUN_PUBLIC": "stun:a:1", "AAC_LINK_STUN_OWN": "stun:a:1,stun:b:1"})
+          == (["stun:a:1"], ["stun:b:1"]))
+    check("写错的地址、写得太多:启动时就说", raises(lambda: load_stun({"AAC_LINK_STUN_OWN": "example.org:3478"}), ValueError)
+          and raises(lambda: load_stun({"AAC_LINK_STUN_PUBLIC": ",".join(f"stun:h{n}:1" for n in range(5))}), ValueError)
+          and raises(lambda: load_stun({"AAC_LINK_STUN_OWN": "stun:a:1,stun:b:1,stun:c:1"}), ValueError))
 
 
 # ---------------------------------------------------------------- 整条链路(本机回环)
@@ -241,7 +410,8 @@ class Phone:
         info = linkcode.parse(code)
         self.mailbox, self.pairing, self.http = info["m"], Pairing(info["s"]), http
         self.auth = {"Authorization": f"Bearer {info['i']}"} if info.get("i") else {}
-        self.pc = RTCPeerConnection()
+        # 空的列表 = 不问 STUN。什么都不给的话 aiortc 会去问它内置的公共服务器,测试就出了本机
+        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.pending: dict[int, asyncio.Queue] = {}
         self.rid = 0
 
@@ -298,7 +468,9 @@ async def test_end_to_end() -> None:
     print("整条链路(本机回环:假碰头点 + 假模型服务 + 直连服务 + 扮手机的客户端)")
     mailbox_runner, mailbox_url = await serve(make_mailbox())
     model_runner, model_url = await serve(make_model())
-    settings = LinkSettings(mailbox=mailbox_url, secret=SECRET, upstream=model_url, ice_skip=[], gather_timeout=1.0)
+    dead_public, own = await FakeStun.start(silent=True), await FakeStun.start()
+    settings = LinkSettings(mailbox=mailbox_url, secret=SECRET, upstream=model_url, ice_skip=[], gather_timeout=1.0,
+                            stun_public=[dead_public.url], stun_own=[own.url])
     service = LinkService(settings)
     service_task = asyncio.ensure_future(service.run())
     await asyncio.wait_for(service.ready.wait(), timeout=5)
@@ -307,6 +479,9 @@ async def test_end_to_end() -> None:
             phone = Phone(settings.link_code(), http)
             await phone.connect()
             check("数据通道建起来了", phone.dc.readyState == "open")
+            used = [s.stun for s in service.sessions.values()]
+            check("公共的 STUN 不应答:这条连接问的是自己的那个,而且真的从它那里问到了",
+                  [(c.tier, c.url) for c in used] == [("own", own.url)] and dead_public.received >= 3 and own.received >= 2)
             # 两头都是这台电脑上的库:协商不出混合密钥交换,说明这里的 OpenSSL 不够新(要 4.1 以上),
             # 那真手机连上来也只会是经典的 X25519
             kex, hybrid = key_exchange(phone.pc)
@@ -357,6 +532,8 @@ async def test_end_to_end() -> None:
             pass
         await mailbox_runner.cleanup()
         await model_runner.cleanup()
+        dead_public.close()
+        own.close()
 
 
 class RelayPhone:
@@ -571,6 +748,7 @@ def test_qr() -> None:
 def main() -> None:
     test_pure()
     test_qr()
+    asyncio.run(test_stun())
     asyncio.run(test_end_to_end())
     asyncio.run(test_relay_end_to_end())
     print(f"✅ 直连测试全部通过({passed} 项)")

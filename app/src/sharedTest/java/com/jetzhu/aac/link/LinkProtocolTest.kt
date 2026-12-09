@@ -101,6 +101,42 @@ class LinkProtocolTest {
         assertEquals(listOf("stun:a.example:3478", "stuns:d.example:5349"), c!!.stun)
     }
 
+    @Test
+    fun linkCode_carriesTwoTiersOfStunServers() {
+        // 电脑端(linkcode.make)生成的同一串:companion/tests/link_test.py 里的 LINK_CODE_TWO_TIERS
+        val fromComputer =
+            "aaclink1.eyJtIjoiaHR0cHM6Ly9leGFtcGxlLm9yZy9hYWMtbWFpbGJveCIsInMiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJ" +
+            "FaE1VRlJZWEdCa2FHeHdkSGg4IiwidCI6WyJzdHVuOmEuZXhhbXBsZTozNDc4Il0sImkiOiJhYWNpbnYxLlRUVFRUVFRUVFRUVFR" +
+            "UVFRUVFRUVFRUVCIsImYiOlsic3R1bjpleGFtcGxlLm9yZzozNDc4Il19"
+        val c = LinkCode.parse(fromComputer)
+        assertNotNull(c)
+        assertEquals("公共的,先用", listOf("stun:a.example:3478"), c!!.stun)
+        assertEquals("自己的,公共的问不到时才用", listOf("stun:example.org:3478"), c.stunOwn)
+        assertEquals("aacinv1." + "T".repeat(24), c.invite)
+        assertEquals("手机端编出来的也是这一串", fromComputer, c.encode())
+    }
+
+    @Test
+    fun linkCode_withoutOwnServers_hasNoSecondTier() {
+        // 早先的直连码没有 "f":t 里是什么就先用什么
+        val c = LinkCode.parse(code("""{"m":"https://example.org/x","s":"$SECRET","t":["stun:example.org:3478"]}"""))
+        assertEquals(listOf("stun:example.org:3478"), c!!.stun)
+        assertTrue(c.stunOwn.isEmpty())
+        assertFalse("没有自己的那一档时,编出来的直连码里不带 f", String(Base64.getUrlDecoder().decode(c.encode().removePrefix(LinkCode.PREFIX))).contains("\"f\""))
+    }
+
+    @Test
+    fun linkCode_ownServers_areFilteredAndLimited() {
+        val c = LinkCode.parse(
+            code(
+                """{"m":"https://example.org/x","s":"$SECRET","t":["stun:a.example:3478"],""" +
+                    """"f":["stun:a.example:3478","turn:b.example","stun:c.example:3478"," stun:d.example:3478 ","stun:e.example:3478"]}""",
+            ),
+        )
+        // 已经在公共那一档里的不重复算;不是 STUN 地址的去掉;最多两个
+        assertEquals(listOf("stun:c.example:3478", "stun:d.example:3478"), c!!.stunOwn)
+    }
+
     // ---- 封信:和电脑端对样本 ----
 
     @Test

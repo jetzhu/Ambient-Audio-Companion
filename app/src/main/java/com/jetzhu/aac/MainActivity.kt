@@ -265,7 +265,8 @@ class MainActivity : ComponentActivity() {
                         val linkInfo = when {
                             cfg.linkCode == null -> "无"
                             else -> com.jetzhu.aac.link.LinkCode.parse(cfg.linkCode)?.let {
-                                "有(碰头点 ${it.mailboxHost},STUN ${it.stun.size} 个,邀请码 ${if (it.invite != null) "有" else "无"})"
+                                "有(碰头点 ${it.mailboxHost},STUN 公共的 ${it.stun.size} 个、自己的 ${it.stunOwn.size} 个," +
+                                    "邀请码 ${if (it.invite != null) "有" else "无"})"
                             } ?: "认不出"
                         }
                         if (intent.hasExtra("udp_off")) {

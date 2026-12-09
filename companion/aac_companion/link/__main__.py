@@ -6,10 +6,14 @@
     python -m aac_companion.link code --qr-png <文件>   二维码存成图片(只有自己能读;用完删掉)
     python -m aac_companion.link code --print   生成直连码并显示出来(要手抄 / 复制时用;别让别人看到)
     python -m aac_companion.link new-secret     换一个配对密钥(原来的直连码全部作废,手机上要重新填)
+    python -m aac_companion.link stun           现在把配好的 STUN 服务器都问一遍:哪些答了、多快,这会儿建连接会用哪一档
 
 环境变量:
   AAC_LINK_MAILBOX         碰头点地址(必填),如 https://example.org/aac-mailbox
-  AAC_LINK_STUN            STUN 服务器,逗号分隔,如 stun:example.org:3478
+  AAC_LINK_STUN_PUBLIC     先用的 STUN 服务器(公共的),逗号分隔,最多 4 个。不设 = 内置的三个
+                           (Cloudflare、Google、Twilio);设成 none = 不用公共的
+  AAC_LINK_STUN_OWN        自己的 STUN 服务器,如 stun:example.org:3478,最多 2 个。**公共的一个都问不到时才用**。
+                           (AAC_LINK_STUN 是它改名之前的写法,仍然认。)两档都会打进直连码:改了要重新生成、手机上重新填
   AAC_LINK_UPSTREAM        请求转给谁(默认 http://127.0.0.1:11434,Ollama 的默认地址)
   AAC_LINK_PORT            路由器转发到这台电脑的 UDP 端口(没做端口转发就不填)
   AAC_LINK_PUBLIC_NAME     这台电脑的公网域名(没有就不填)
@@ -23,6 +27,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import stat
@@ -31,7 +36,8 @@ import sys
 from ..config import DATA_DIR
 from . import linkcode, qr
 from .sealing import new_secret
-from .service import LinkService, load_settings
+from .service import LinkService, load_settings, load_stun
+from .stun import StunChooser, ask, host_of
 
 
 def _write_private(path, text: str) -> None:
@@ -39,6 +45,27 @@ def _write_private(path, text: str) -> None:
     with os.fdopen(fd, "w") as f:
         f.write(text)
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+
+
+async def stun_report(public: list[str], own: list[str]) -> int:
+    """把两档 STUN 服务器都问一遍,再照建连接时的规则挑一次。不显示任何地址。返回 0;一个都问不到返回 1。"""
+    answers = await ask(public + own, window=2.0, wait_all=True)
+    for label, urls in (("公共的(先用)", public), ("自己的(公共的都问不到时才用)", own)):
+        print(f"{label}:" + ("" if urls else " 没有配"))
+        for url in urls:
+            got = answers.get(url)
+            if got is None:
+                print(f"  {host_of(url)}: 2 秒内没有应答")
+                continue
+            try:
+                private = not ipaddress.ip_address(got.address).is_global
+            except ValueError:
+                private = False
+            note = ";它报回来的是内网地址:它和这台电脑在同一个路由器后面" if private else ""
+            print(f"  {host_of(url)}: 应答了,{got.rtt_ms:.0f} ms{note}")
+    choice = await StunChooser(public, own).choose()
+    print(f"这会儿建一条连接,STUN 用的是:{choice.describe()}")
+    return 0 if choice.url or choice.tier == "off" else 1
 
 
 def main(argv: list[str]) -> int:
@@ -56,6 +83,13 @@ def main(argv: list[str]) -> int:
         (DATA_DIR / "link-code.txt").unlink(missing_ok=True)
         print("配对密钥已更换。原来的直连码作废;用 code 重新生成,再填到手机上。")
         return 0
+    if command == "stun":       # 只看 STUN 的设置,不需要碰头点
+        try:
+            public, own = load_stun()
+        except ValueError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        return asyncio.run(stun_report(public, own))
     try:
         settings = load_settings(DATA_DIR)
     except ValueError as exc:
@@ -81,7 +115,11 @@ def main(argv: list[str]) -> int:
             _write_private(out, code + "\n")
             print(f"直连码({len(code)} 个字符)已写到 {out}(只有你能读)。把它整段复制到手机 App 的设置 →「直连码」。")
         info = linkcode.parse(code)
-        print(f"碰头点: {info['m']}   STUN: {', '.join(info['t']) or '无(只有手机和电脑在同一个网络里才连得上)'}", file=sys.stderr)
+        if info["t"] or info["f"]:
+            stun = f"公共的 {len(info['t'])} 个(先用),自己的 {len(info['f'])} 个(公共的都问不到时才用)"
+        else:
+            stun = "无(只有手机和电脑在同一个网络里才连得上)"
+        print(f"碰头点: {info['m']}   STUN: {stun}", file=sys.stderr)
         return 0
     if command != "run":
         print(__doc__)

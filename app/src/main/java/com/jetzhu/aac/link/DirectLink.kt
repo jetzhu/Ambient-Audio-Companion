@@ -1,6 +1,7 @@
 package com.jetzhu.aac.link
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.SystemClock
 import android.util.Log
 import com.jetzhu.aac.BuildConfig
@@ -26,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 一条到自己电脑的直连:WebRTC 数据通道,两边各自在自己的路由器上"打洞",数据不经过任何第三方。
  *
  * 建立的过程(都在 [connect] 里,有总时限):
+ * 0. 挑 STUN 服务器:先问公共的,一个都问不到才用自己的([StunChooser]);两档都问不到就不往下走了;
  * 1. 收集自己的候选地址(本机的;问 STUN 得到的公网地址);
  * 2. 把 offer(候选地址 + DTLS 证书指纹)用配对密钥封好([Sealing]),放到碰头点([Mailbox]);
  * 3. 电脑端取走,回一封封好的 answer;
@@ -67,12 +69,17 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
      * 进程里第一次用时还要先加载 WebRTC 的库(一次性的,不算在 limitMs 里:时限管的是网络,不是加载)。
      */
     fun connect(context: Context, limitMs: Long) {
+        // 先挑 STUN(要等网络,算在时限里)。放在加载 WebRTC 之前:两档都问不到时连库都不用加载
+        val stun = stunChooser.choose(code.stun, code.stunOwn, activeNetwork(context))
+        if (stun.tier == StunChooser.Tier.NONE) {
+            throw NoUdpPath("STUN ${stun.describe()}(这个网络多半不让 UDP 通过)")
+        }
         val factory = factory(context)
-        val t0 = SystemClock.elapsedRealtime()
+        val t0 = SystemClock.elapsedRealtime() - stun.waitedMs
         fun spent() = SystemClock.elapsedRealtime() - t0
         fun left() = (limitMs - spent()).coerceAtLeast(1)
         try {
-            val servers = code.stun.map { PeerConnection.IceServer.builder(it).createIceServer() }
+            val servers = stun.servers.map { PeerConnection.IceServer.builder(it).createIceServer() }
             val rc = PeerConnection.RTCConfiguration(servers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
@@ -89,9 +96,9 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
             SdpWait().also { peer.setLocalDescription(it, offer) }.await("setLocalDescription", left())
 
             // 候选地址收齐了再发(一次发完,不分批):少一轮和碰头点的来回
-            val gatheredAll = awaitCandidates(minOf(GATHER_CAP_MS, left() / 2))
-            if (code.stun.isNotEmpty() && srflxCount.get() == 0) {
-                // 问了 STUN 却一个公网地址都没问到:这个网络多半不让 UDP 出去。不必再等电脑端的回应和打洞超时,直接换路
+            val gatheredAll = awaitCandidates(minOf(GATHER_CAP_MS, left() / 2), needSrflx = servers.isNotEmpty())
+            if (servers.isNotEmpty() && srflxCount.get() == 0) {
+                // 刚才还答了的 STUN,这会儿库去问却一个公网地址都没问到:不必再等电脑端的回应和打洞超时,直接换路
                 throw NoUdpPath("STUN 没有应答(这个网络多半不让 UDP 通过)")
             }
             val offerSdp = peer.localDescription.description
@@ -122,7 +129,7 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
                 "直连已建立:共 ${spent()} ms(收集候选 $gatheredMs${if (gatheredAll) "" else ",没收齐"}," +
                     "发出 offer $postedMs,收到 answer $answerMs);" +
                     "本端候选 ${candidateSummary(offerSdp)},对端候选 ${candidateSummary(answer.sdp)};" +
-                    "时钟差 ${answer.skewMs} ms;走的是 ${selectedPath()}",
+                    "时钟差 ${answer.skewMs} ms;STUN ${stun.describe()};走的是 ${selectedPath()}",
             )
         } catch (e: Exception) {
             close()
@@ -139,9 +146,8 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
      * 最多等 capMs,到点有什么发什么。
      * @return 是不是收齐了
      */
-    private fun awaitCandidates(capMs: Long): Boolean {
+    private fun awaitCandidates(capMs: Long, needSrflx: Boolean): Boolean {
         val t0 = SystemClock.elapsedRealtime()
-        val needSrflx = code.stun.isNotEmpty()
         while (SystemClock.elapsedRealtime() - t0 < capMs) {
             val have = hostCount.get() > 0 && (!needSrflx || srflxCount.get() > 0)
             if (have && SystemClock.elapsedRealtime() - lastCandidateAt >= GATHER_SETTLE_MS) return true
@@ -367,6 +373,16 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
 
         /** 见 [factory] 里的说明。 */
         private const val DTLS_FIELD_TRIALS = "WebRTC-EnableDtlsPqc/Enabled/"
+
+        /** 整个进程共用一个:它记着"在这个网络上公共的 STUN 问不到" */
+        private val stunChooser = StunChooser()
+
+        /** 现在用的是哪个网络(只用来比较是不是换了网络);读不到就是 null */
+        private fun activeNetwork(context: Context): Any? = try {
+            context.getSystemService(ConnectivityManager::class.java)?.activeNetwork?.networkHandle
+        } catch (e: Exception) {
+            null
+        }
 
         private var factory: PeerConnectionFactory? = null
 

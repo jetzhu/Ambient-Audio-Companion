@@ -117,10 +117,10 @@ ANDROID_SERIAL=<序列号> bash scripts/dev.sh device-test --phone
 
 ```bash
 # 1. 一个假的或真的模型服务,比如在 8089 端口;然后起直连服务(前台)
-AAC_LINK_MAILBOX=https://<碰头点>/aac-mailbox AAC_LINK_STUN=stun:<STUN 主机>:3478 \
+AAC_LINK_MAILBOX=https://<碰头点>/aac-mailbox AAC_LINK_STUN_OWN=stun:<自己的 STUN 主机>:3478 \
 AAC_LINK_UPSTREAM=http://127.0.0.1:8089 bash scripts/dev.sh companion-link run
 # 2. 生成直连码(写到 companion/data/link-code.txt,不显示),放进模拟器里 App 自己的目录
-AAC_LINK_MAILBOX=… AAC_LINK_STUN=… bash scripts/dev.sh companion-link code
+AAC_LINK_MAILBOX=… AAC_LINK_STUN_OWN=… bash scripts/dev.sh companion-link code
 adb -s emulator-5554 shell "run-as com.jetzhu.aac.debug sh -c 'cat > files/link.txt'" < companion/data/link-code.txt
 # 3. 让 App 只凭直连码调用一次,看日志里的"直连已建立"和"走 直连"
 adb -s emulator-5554 shell am force-stop com.jetzhu.aac.debug
@@ -136,7 +136,13 @@ bash scripts/dev.sh action llm_local --ez udp_off true
 - 要看"网络真的不让 UDP 通过时自己退到中继",在模拟器里把 UDP 挡掉(DNS 留着),测完删掉这两条规则:
   `adb root`,然后 `adb shell 'iptables -I OUTPUT -p udp ! --dport 53 -j DROP; ip6tables -I OUTPUT -p udp ! --dport 53 -j DROP'`
   (删:把 `-I` 换成 `-D`)。第一次调用会先花几秒发现打洞不通,之后 5 分钟内直接走中继。
-- 二维码:`bash scripts/dev.sh companion-link code --qr`(终端要够大,大约 65 列 × 36 行),或 `code --qr-png <文件>`。
+- STUN 分两档:公共的先用(不设 `AAC_LINK_STUN_PUBLIC` 就是内置的三个),自己的(`AAC_LINK_STUN_OWN`)只在公共的一个都问不到时才用。
+  两档都在直连码里,**改了要重新生成直连码、重新放进手机**。看现在用的是哪一档:电脑端每条连接的日志里有 `STUN:公共的(…)`
+  或 `STUN:自己的(…)`,手机端在"直连已建立"那行里;`bash scripts/dev.sh companion-link stun` 把配好的都问一遍。
+  要看"公共的问不到时退到自己的":把 `AAC_LINK_STUN_PUBLIC` 设成一个不会应答的地址(`stun:192.0.2.1:3478`,文档专用地址段),
+  重新生成直连码再连——第一次两头各多等 0.8 秒,之后 2 分钟内不再等。把 `AAC_LINK_STUN_OWN` 也设成这样的地址,
+  手机就该在 1.6 秒左右改走中继。
+- 二维码:`bash scripts/dev.sh companion-link code --qr`(终端要够大,大约 77 列 × 42 行),或 `code --qr-png <文件>`。
   App 里是 设置 → 自己的模型 →「扫码填入直连码」。模拟器的摄像头默认是一块动的色块,扫不了码;
   真要在模拟器上扫,得用 `-camera-back virtualscene` 启动(`AAC_EMU_FLAGS`),并把二维码图片挂成虚拟场景里的一张海报
   (改模拟器安装目录下的 `resources/Toren1BD.posters`,测完改回去)。软件渲染下这样启动不太稳,系统界面可能报无响应,等一下就好。

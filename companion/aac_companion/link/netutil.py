@@ -120,16 +120,6 @@ def is_public_ipv4(ip: str) -> bool:
     return a.version == 4 and a.is_global
 
 
-def stun_host(stun_urls: list[str]) -> str | None:
-    """第一个 STUN 服务器的主机名('stun:host:port' 里的 host)。"""
-    for url in stun_urls:
-        rest = url.split(":", 1)[1] if ":" in url else ""
-        host = rest.rsplit(":", 1)[0] if ":" in rest else rest
-        if host:
-            return host
-    return None
-
-
 async def resolve_ipv4(name: str) -> str | None:
     """`name` 解析出来的公网 IPv4;解析不出公网地址返回 None。"""
     try:
