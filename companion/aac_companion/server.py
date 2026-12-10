@@ -41,6 +41,7 @@ from .discovery import Advertiser
 from .engine import BadWav, build_engine
 from .household import Device, Person, Registry
 from .pairing import DEFAULT_WINDOW_S, PairOutcome, PairingStore
+from .notesworker import NotesWorker
 from .workqueue import FRESH, LIVE, BULK, Busy, WorkQueue
 
 log = logging.getLogger("aac.server")
@@ -113,6 +114,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     model_upstream = (os.environ.get("AAC_COMPANION_MODEL_UPSTREAM") or "").strip().rstrip("/") or None
     model_key = (os.environ.get("AAC_COMPANION_MODEL_KEY") or "").strip() or None
     http: dict[str, aiohttp.ClientSession] = {}
+    notes_worker = NotesWorker(archives, registry, queue, model_upstream, model_key)
 
     # 配对窗口:首启(还没有任何设备)自动开 / --pair 强制开。配上的设备归谁:
     # 指定了就是指定的那个成员;只有一个成员时就是这个成员;有几个成员又没指定,就不开(不能猜)。
@@ -141,9 +143,11 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         announce = not _loopback(cfg.host)
         if announce:
             await advertiser.start()
+        await notes_worker.start()
         try:
             yield
         finally:
+            await notes_worker.stop()
             if announce:
                 await advertiser.stop()
             await queue.close()
@@ -278,17 +282,28 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         return v
 
     @app.post("/v1/sync/hello")
-    async def sync_hello(who: tuple[Device, Person] = Depends(caller)):
+    async def sync_hello(request: Request, who: tuple[Device, Person] = Depends(caller)):
         device, person = who
-        stats = await asyncio.to_thread(lambda: archives.get(person.id).stats())
+        body = await request.body()
+        settings = {}
+        if body.strip():
+            obj = await _json(request)
+            settings = obj.get("settings") if isinstance(obj.get("settings"), dict) else {}
+        archive = archives.get(person.id)
+        if settings:
+            await asyncio.to_thread(archive.set_settings, settings)       # HH-6:这个人的选择跟着人走
+        stats = await asyncio.to_thread(archive.stats)
         return {"archive": 1, "computer": cfg.name, "id": cfg.instance_id, "person": person.name,
-                "device_id": device.id, "max_chunk": 1024 * 1024, "batch": SYNC_BATCH, "stats": stats}
+                "device_id": device.id, "max_chunk": 1024 * 1024, "batch": SYNC_BATCH, "stats": stats,
+                # NOTE-12:电脑替这个人写笔记时,手机只给电脑还没有的那段时间写临时稿
+                "notes": {"pc": await asyncio.to_thread(notes_worker.writes_for, person.id)}}
 
     @app.post("/v1/sync/forget")
     async def sync_forget(request: Request, who: tuple[Device, Person] = Depends(caller)):
         spans = _list(await _json(request), "spans")
         done = await asyncio.to_thread(archives.get(who[1].id).forget, spans)
         log.info("同步:忘掉 %d 段(%s)", len(done), who[0].name)
+        notes_worker.kick()
         return {"applied": done}
 
     @app.post("/v1/sync/captures")
@@ -296,6 +311,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         caps = _list(await _json(request), "captures")
         res = await asyncio.to_thread(archives.get(who[1].id).put_captures, who[0].id, caps)
         log.info("同步:采集 %d 条、转写段 %d 句(%s)", len(caps), sum(len(c.get("segments") or []) for c in caps), who[0].name)
+        notes_worker.kick()
         return {"results": [{"id": r.id, "text": r.text, "audio": r.audio} for r in res]}
 
     @app.post("/v1/sync/audio")
@@ -323,6 +339,24 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             raise ArchiveError("links")
         r = await asyncio.to_thread(archives.get(who[1].id).put_records, notes, pages, links)
         log.info("同步:笔记 %d 条、页面 %d 页(%s)", len(notes), len(pages), who[0].name)
+        notes_worker.kick()
+        return r
+
+    @app.post("/v1/sync/pull")
+    async def sync_pull(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        """电脑写的笔记和日摘要回到手机(sync-protocol.md §4c):序号大于 since 的,一次最多 limit 条。"""
+        obj = await _json(request)
+        since = obj.get("since", 0)
+        limit = obj.get("limit", SYNC_BATCH)
+        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+            raise ArchiveError("since")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= SYNC_BATCH:
+            raise ArchiveError("limit")
+        if not archives.exists(who[1].id):
+            return {"notes": [], "pages": [], "links": [], "next": since, "more": False}
+        r = await asyncio.to_thread(archives.get(who[1].id).changes_since, since, limit)
+        if r["notes"] or r["pages"]:
+            log.info("同步:手机取走电脑写的笔记 %d 条、页面 %d 页(%s)", len(r["notes"]), len(r["pages"]), who[0].name)
         return r
 
     # ---- 只读的记录工具(QA-9;sync-protocol.md §4b) ----
@@ -432,4 +466,5 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     app.state.queue = queue
     app.state.pairing = pairing
     app.state.archives = archives
+    app.state.notes = notes_worker
     return app

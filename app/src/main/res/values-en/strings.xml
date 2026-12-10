@@ -424,6 +424,7 @@
     <string name="notes_waiting">Sections that failed last time and will be retried later: %1$d%2$s</string>
     <string name="notes_waiting_why">\u0020(%1$s)</string>
     <string name="notes_open">A conversation is still going on; its note is written 5 minutes after it ends.</string>
+    <string name="notes_on_pc">%1$d sections are being written by My computer and will sync back.</string>
     <string name="notes_digest_stale">The notes have changed; this day\'s digest has not been rewritten yet.</string>
     <string name="notes_write_now">Write now</string>
     <string name="notes_writing">Writing… %1$d / %2$d</string>

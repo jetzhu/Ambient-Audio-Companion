@@ -385,6 +385,46 @@ class RecordStore(
         indexer.removePage(id)
     }
 
+    // ------------------------------------------------------------------ 电脑写的(NOTE-11、NOTE-12)
+
+    /**
+     * 收下「我的电脑」写的一条笔记(经 /v1/sync/pull 取回的,sync-protocol.md §4c)。规则和电脑上一样:
+     * - 手机上同一条更新(本地改了还没交)、或者用户改过 / 删过它 → 不收(那份修改会交给电脑,电脑照规则换掉自己的);
+     * - 和它重叠的笔记里有用户改过 / 删过的 → 不收,理由同上;
+     * - 落在忘掉的时间段里 → 不收;
+     * - 否则换掉重叠的生成的笔记(手机自己写的、包括临时稿),不留墓碑;收下的记为已同步(不再交回电脑)。
+     * @return 收下了没有
+     */
+    suspend fun applyPcNote(n: NoteEntity, items: List<NoteItemEntity>): Boolean = db.withTransaction {
+        val local = noteDao.getById(n.id)
+        if (local != null && (local.updatedAt > n.updatedAt || local.userEdited || local.deletedAt != null)) return@withTransaction false
+        if (forgetDao.overlaps(n.startMs, n.endMs)) return@withTransaction false
+        val others = noteDao.listOverlappingAll(n.startMs, n.endMs).filter { it.id != n.id }
+        if (others.any { it.userEdited || it.deletedAt != null }) return@withTransaction false
+        for (gone in others) purgeNote(gone.id)
+        val note = n.copy(syncedAt = n.updatedAt)
+        noteDao.upsert(note)
+        noteDao.deleteItems(n.id)
+        val fixed = items.map { it.copy(noteId = n.id) }
+        if (fixed.isNotEmpty()) noteDao.insertItems(fixed)
+        indexer.indexNote(NoteWithItems(note, fixed))
+        true
+    }
+
+    /** 收下电脑写的一页(按自然键认;本地改过 / 删过 / 更新的不收)。[contains] = 这一页汇总的笔记。 */
+    suspend fun applyPcPage(p: PageEntity, contains: List<String>): Boolean = db.withTransaction {
+        val local = pageDao.getByKey(p.kind, p.pageKey)
+        if (local != null && (local.updatedAt > p.updatedAt || local.userEdited || local.deletedAt != null)) return@withTransaction false
+        if (local != null && local.id != p.id) purgePage(local.id)
+        val page = p.copy(syncedAt = p.updatedAt)
+        pageDao.upsert(page)
+        indexer.indexPage(page)
+        linkDao.deleteFrom(RecordKind.PAGE, p.id, LinkRelation.CONTAINS)
+        val t = now()
+        linkDao.insertAll(contains.distinct().map { RecordLinkEntity(RecordKind.PAGE, p.id, LinkRelation.CONTAINS, RecordKind.NOTE, it, t) })
+        true
+    }
+
     // ------------------------------------------------------------------ 链接
 
     suspend fun link(from: RecordRef, relation: String, to: RecordRef) =

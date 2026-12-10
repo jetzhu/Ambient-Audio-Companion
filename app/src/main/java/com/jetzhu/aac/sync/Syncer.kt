@@ -6,15 +6,23 @@ import com.jetzhu.aac.data.NoteEntity
 import com.jetzhu.aac.data.NoteItemEntity
 import com.jetzhu.aac.data.PageEntity
 import com.jetzhu.aac.data.RecordLinkEntity
+import com.jetzhu.aac.data.StoreMetaEntity
 import com.jetzhu.aac.data.SyncCapture
 import com.jetzhu.aac.data.TranscriptSegmentEntity
+import com.jetzhu.aac.records.LinkRelation
+import com.jetzhu.aac.records.MetaKeys
+import com.jetzhu.aac.records.RecordStore
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
 /** 电脑 hello 的应答里手机要用的。 */
-data class SyncHello(val computerId: String, val computer: String, val person: String, val maxChunk: Int, val batch: Int)
+data class SyncHello(
+    val computerId: String, val computer: String, val person: String, val maxChunk: Int, val batch: Int,
+    /** 电脑替这个人写笔记(NOTE-11):手机只给电脑还没有的那段时间写临时稿 */
+    val pcWritesNotes: Boolean = false,
+)
 
 /** 一次同步做了什么(只有数量,不含内容)。 */
 data class SyncReport(
@@ -33,6 +41,9 @@ data class SyncReport(
     var audioHeld: Boolean = false,
     /** 这次的应答里有走中继的 */
     var relayed: Boolean = false,
+    /** 从电脑取回、收下的笔记和页面(电脑写的,§4c) */
+    var pulledNotes: Int = 0,
+    var pulledPages: Int = 0,
     /** 中途出错停下的原因;null = 做完了 */
     var stoppedBy: String? = null,
 )
@@ -42,7 +53,8 @@ data class SyncReport(
  * 1. 先交忘掉的时间段 —— 电脑先删,之后交过去的东西里落在这些时间段的它不收;
  * 2. 采集和转写段(文字小,先交;电脑回执后手机记 `textConfirmedAt` = 读出这一版**之前**的时刻,之后再重转的下次重交);
  * 3. 笔记、页面、链接(按 updatedAt 记"同步到了哪一版");
- * 4. 音频,一块一块传,断了从电脑说的位置接着传。走中继时不传。
+ * 4. 取回电脑写的笔记和日摘要(§4c,按电脑给的序号接着取;文字,和第 2、3 步一样看网络);
+ * 5. 音频,一块一块传,断了从电脑说的位置接着传。走中继时不传。
  *
  * 能交什么由 [allowance] 说了算([SyncPolicy]:按流量计费的网络上不交音频,文字看设置);忘掉的时间段总是交。
  * 每传一块音频之前都再问一次:中途从 Wi-Fi 换到移动数据,就停在这一块,下次接着传。
@@ -63,6 +75,9 @@ class Syncer(
     private val settleMs: Long = SETTLE_MS,
     /** 这一刻允许交什么(看现在的网络和设置) */
     private val allowance: () -> SyncAllowance = { SyncAllowance.ALL },
+    /** 这个人的选择,在 hello 里交给电脑(HH-6),如 notesRemoteAllowed */
+    private val settings: () -> JSONObject? = { null },
+    private val store: RecordStore = RecordStore(db),
 ) {
     /** 最近一次应答是不是走的中继:是就不开始传音频(不然第一块已经从中继过去了) */
     private var lastRelayed = false
@@ -71,7 +86,8 @@ class Syncer(
     private val retention = db.retentionDao()
 
     suspend fun hello(): Result<SyncHello> = try {
-        val r = transport.post("/v1/sync/hello", JSON, "{}".toByteArray(), 30_000)
+        val body = JSONObject().apply { settings()?.let { put("settings", it) } }
+        val r = transport.post("/v1/sync/hello", JSON, body.toString().toByteArray(), 30_000)
         helloRelayed = r.relayed
         when (r.status) {
             200 -> {
@@ -79,7 +95,8 @@ class Syncer(
                 if (o.optInt("archive") != 1) Result.failure(SyncError("no_archive"))
                 else Result.success(
                     SyncHello(o.getString("id"), o.optString("computer"), o.optString("person"),
-                        o.optInt("max_chunk", 1024 * 1024).coerceIn(64 * 1024, 1024 * 1024), o.optInt("batch", 200)),
+                        o.optInt("max_chunk", 1024 * 1024).coerceIn(64 * 1024, 1024 * 1024), o.optInt("batch", 200),
+                        pcWritesNotes = o.optJSONObject("notes")?.optBoolean("pc", false) == true),
                 )
             }
             401 -> Result.failure(SyncError("unauthorized"))
@@ -101,6 +118,7 @@ class Syncer(
             if (allowance().text) {
                 pushCaptures(report, hello.batch.coerceAtMost(50))
                 pushRecords(report, hello.batch.coerceAtMost(50))
+                pullRecords(report, hello)
             } else if (dao.countTextPending() > 0 || dao.countNotesPending() > 0) {
                 report.textHeld = true
             }
@@ -203,7 +221,47 @@ class Syncer(
         }
     }
 
-    // ---- 4. 音频 ----
+    // ---- 4. 取回电脑写的(§4c) ----
+
+    private suspend fun pullRecords(report: SyncReport, hello: SyncHello) {
+        val metaKey = MetaKeys.pullCursor(hello.computerId)
+        val meta = db.searchDao()
+        var since = meta.getMeta(metaKey)?.toLongOrNull() ?: 0L
+        repeat(MAX_ROUNDS) {
+            val r = transport.post("/v1/sync/pull", JSON, JSONObject().put("since", since).put("limit", 50).toString().toByteArray(), 120_000)
+            note(r)
+            when (r.status) {
+                200 -> Unit
+                404 -> return                                            // 电脑上的前门是旧版:没有这一步
+                401 -> throw SyncError("unauthorized")
+                429 -> throw SyncError("busy")
+                else -> throw SyncError("http_${r.status}")
+            }
+            val o = JSONObject(r.text)
+            val links = o.optJSONArray("links") ?: JSONArray()
+            val notes = o.optJSONArray("notes") ?: JSONArray()
+            for (i in 0 until notes.length()) {
+                val (n, items) = noteFrom(notes.getJSONObject(i)) ?: continue
+                if (store.applyPcNote(n, items)) report.pulledNotes++
+            }
+            val pages = o.optJSONArray("pages") ?: JSONArray()
+            for (i in 0 until pages.length()) {
+                val p = pageFrom(pages.getJSONObject(i)) ?: continue
+                val contains = (0 until links.length()).map { links.getJSONObject(it) }
+                    .filter { it.optString("fromId") == p.id && it.optString("relation") == LinkRelation.CONTAINS }
+                    .map { it.optString("toId") }
+                if (store.applyPcPage(p, contains)) report.pulledPages++
+            }
+            val next = o.optLong("next", since)
+            if (next > since) {
+                since = next
+                meta.putMeta(StoreMetaEntity(metaKey, since.toString()))
+            }
+            if (!o.optBoolean("more", false)) return
+        }
+    }
+
+    // ---- 5. 音频 ----
 
     private suspend fun pushAudio(report: SyncReport, maxChunk: Int) {
         var budget = audioBudgetBytes
@@ -342,6 +400,51 @@ class Syncer(
             return o.put("title", p.title).put("body", p.body).put("generator", p.generator ?: JSONObject.NULL)
                 .put("promptVersion", p.promptVersion ?: JSONObject.NULL).put("provisional", p.provisional)
         }
+
+        /** 电脑写的一条笔记(JSON 和手机交过去的同一个样子)。墓碑和读不懂的返回 null。 */
+        internal fun noteFrom(o: JSONObject): Pair<NoteEntity, List<NoteItemEntity>>? = try {
+            if (o.has("deletedAt") && !o.isNull("deletedAt")) null else {
+                val id = o.getString("id")
+                val n = NoteEntity(
+                    id = id, startMs = o.getLong("startMs"), endMs = o.getLong("endMs"),
+                    title = o.getString("title"), summary = o.getString("summary"), language = o.optStringOrNull("language"),
+                    sourceStamp = o.optLong("sourceStamp", 0L), generator = o.optStringOrNull("generator"),
+                    promptVersion = o.optStringOrNull("promptVersion"), provisional = o.optBoolean("provisional", false),
+                    userEdited = o.optBoolean("userEdited", false), createdAt = o.optLong("createdAt", o.getLong("updatedAt")),
+                    updatedAt = o.getLong("updatedAt"),
+                )
+                val arr = o.optJSONArray("items") ?: JSONArray()
+                val items = (0 until arr.length()).map { i ->
+                    val it = arr.getJSONObject(i)
+                    NoteItemEntity(
+                        id = it.getString("id"), noteId = id, kind = it.getString("kind"), position = it.optInt("position", i),
+                        text = it.optString("text"), atMs = if (it.isNull("atMs") || !it.has("atMs")) null else it.getLong("atMs"),
+                        owner = it.optStringOrNull("owner"), due = it.optStringOrNull("due"), done = it.optBoolean("done", false),
+                        itemKey = it.optString("itemKey", ""), userEdited = it.optBoolean("userEdited", false),
+                        dismissed = it.optBoolean("dismissed", false),
+                    )
+                }
+                n to items
+            }
+        } catch (e: org.json.JSONException) {
+            null
+        }
+
+        internal fun pageFrom(o: JSONObject): PageEntity? = try {
+            if (o.has("deletedAt") && !o.isNull("deletedAt")) null else PageEntity(
+                id = o.getString("id"), kind = o.getString("kind"), pageKey = o.getString("pageKey"), title = o.getString("title"),
+                body = o.getString("body"),
+                startMs = if (o.isNull("startMs") || !o.has("startMs")) null else o.getLong("startMs"),
+                endMs = if (o.isNull("endMs") || !o.has("endMs")) null else o.getLong("endMs"),
+                generator = o.optStringOrNull("generator"), promptVersion = o.optStringOrNull("promptVersion"),
+                provisional = o.optBoolean("provisional", false), userEdited = o.optBoolean("userEdited", false),
+                createdAt = o.optLong("createdAt", o.getLong("updatedAt")), updatedAt = o.getLong("updatedAt"),
+            )
+        } catch (e: org.json.JSONException) {
+            null
+        }
+
+        private fun JSONObject.optStringOrNull(key: String): String? = if (!has(key) || isNull(key)) null else optString(key)
 
         internal fun linkJson(l: RecordLinkEntity): JSONObject = JSONObject()
             .put("fromKind", l.fromKind).put("fromId", l.fromId).put("relation", l.relation)

@@ -360,6 +360,8 @@ private fun StatusBlock(
             Text(stringResource(R.string.notes_waiting, plan.waiting, why), style = MaterialTheme.typography.bodySmall)
         }
         if (open) Text(stringResource(R.string.notes_open), style = MaterialTheme.typography.bodySmall, color = quiet)
+        val onPc = plan.sections.count { it.state == SectionState.ON_PC }
+        if (onPc > 0) Text(stringResource(R.string.notes_on_pc, onPc), style = MaterialTheme.typography.bodySmall, color = quiet)
         // 这一天里忘掉了的时间:只有时间。让人知道这里本来有过东西、是自己删的,不是没录上
         if (plan.forgotten.isNotEmpty()) {
             val spans = plan.forgotten.joinToString("、") { (s, e) -> clock(s, plan.zone) + "–" + clock(e, plan.zone) }

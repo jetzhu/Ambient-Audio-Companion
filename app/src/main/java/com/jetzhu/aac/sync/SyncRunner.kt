@@ -148,6 +148,8 @@ object SyncRunner {
                 currentCaptureId = { RecordingController.currentCaptureId() },
                 // 每一步(每一块音频)之前都按这一刻的网络再看一次
                 allowance = { SyncPolicy.allowance(SyncPolicy.current(app), textOnMobile || ApiKeyStore.getSyncTextOnMobile(app)) },
+                // HH-6:这个人的选择跟着人走,电脑照它决定替不替这个人写笔记
+                settings = { org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app)) },
             )
             val hello = syncer.hello().getOrElse { e ->
                 lastError = (e as? SyncError)?.code ?: "error"
@@ -160,7 +162,7 @@ object SyncRunner {
                 continue
             }
             prefs.edit().putString("computer_id", hello.computerId).putString("computer", hello.computer)
-                .putString("person", hello.person).apply()
+                .putString("person", hello.person).putBoolean("pc_writes_notes", hello.pcWritesNotes).apply()
             val report = syncer.run(hello)
             val result = report.stoppedBy ?: "ok"
             prefs.edit().putString("last_result", result)
@@ -172,13 +174,26 @@ object SyncRunner {
             // 有东西因为网络留下了:排一个"连上不计费网络就跑"的一次性任务,App 不在前台、进程被杀了也能补交
             if (report.textHeld || report.audioHeld) SyncJob.scheduleWhenUnmetered(app)
             Logger.i(TAG, "同步($reason,${t.label}):$result;忘掉 ${report.forgotten} 段、采集 ${report.captures} 条" +
-                "(转写段 ${report.segments} 句)、笔记 ${report.notes}、页面 ${report.pages}、音频 ${report.audio} 段 " +
+                "(转写段 ${report.segments} 句)、笔记 ${report.notes}、页面 ${report.pages}、取回电脑写的笔记 ${report.pulledNotes}、" +
+                "页面 ${report.pulledPages}、音频 ${report.audio} 段 " +
                 "${report.audioBytes / 1024} KB${if (report.audioSkippedRelay) ",走中继没传音频" else ""}" +
                 "${if (report.textHeld) ",文字等 Wi-Fi" else ""}${if (report.audioHeld) ",音频等 Wi-Fi" else ""}")
             return report
         }
         prefs.edit().putString("last_result", lastError).apply()
         return null
+    }
+
+    /**
+     * 「我的电脑」替这个人写笔记(上次 hello 说的)时:电脑已经有了的转写到哪一刻为止,在这之前的段留给电脑写(NOTE-12);
+     * 电脑不写笔记、或者还没认电脑时为 null。
+     */
+    suspend fun pcNotesUntil(context: Context): Long? {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("pc_writes_notes", false) || prefs.getString("computer_id", null) == null) return null
+        if (SyncTransports.candidates(app).isEmpty()) return null
+        return withContext(Dispatchers.IO) { AacDatabase.get(app).syncDao().oldestUnconfirmedStart() } ?: Long.MAX_VALUE
     }
 
     suspend fun status(context: Context): SyncStatus {

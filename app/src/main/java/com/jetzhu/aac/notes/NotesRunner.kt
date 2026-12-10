@@ -119,6 +119,8 @@ object NotesRunner {
                 }
             },
             repassConfigured = { ApiKeyStore.getOfflineSttModel(app) != ApiKeyStore.OfflineSttModel.NONE },
+            // 「我的电脑」替这个人写笔记时,电脑已经有转写的那段时间留给电脑(NOTE-12)
+            leaveToPc = { com.jetzhu.aac.sync.SyncRunner.pcNotesUntil(app) },
         )
     }
 

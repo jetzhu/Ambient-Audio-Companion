@@ -71,7 +71,11 @@ class PhoneEraser(
                 dao.deleteAllCaptures()     // 转写段随外键一起删
                 db.modelCallDao().deleteAll()  // 发给模型的记账:没有内容,但记着哪段时间的记录发出去过
                 val epoch = db.searchDao().getMeta(MetaKeys.ERASE_EPOCH)?.toLongOrNull() ?: 0L
+                // 从电脑取回到哪了:留着(不然下次同步会把电脑写的笔记又下回这部刚抹干净的手机)
+                val keep = db.searchDao().listMetaNames(MetaKeys.PULL_PREFIX, 100)
+                    .mapNotNull { key -> db.searchDao().getMeta(key)?.let { StoreMetaEntity(key, it) } }
                 dao.deleteAllMeta()         // 索引游标、日摘要指纹、清理到哪了:都是上面这些东西的记账
+                keep.forEach { db.searchDao().putMeta(it) }
                 // 正在问模型的那一轮笔记靠它知道"记录被抹掉了",回来的答复不写(见 NoteGenerator)
                 db.searchDao().putMeta(StoreMetaEntity(MetaKeys.ERASE_EPOCH, (epoch + 1).toString()))
             }

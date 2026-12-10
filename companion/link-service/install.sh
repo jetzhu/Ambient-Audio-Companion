@@ -63,6 +63,9 @@ cmd_install() {
   rm -rf "$DEST/aac_companion.new"
   mkdir -p "$DEST/aac_companion.new"
   cp -r "$COMPANION/aac_companion/." "$DEST/aac_companion.new/"
+  # 写笔记的提示词:和手机共用 protocol/prompts/ 下的文件(notewriter.py 先在包里的 prompts/ 找)
+  mkdir -p "$DEST/aac_companion.new/prompts"
+  cp "$COMPANION/../protocol/prompts/"*.txt "$DEST/aac_companion.new/prompts/"
   find "$DEST/aac_companion.new" -name __pycache__ -prune -exec rm -rf {} +
   rm -rf "$DEST/aac_companion"
   mv "$DEST/aac_companion.new" "$DEST/aac_companion"

@@ -49,6 +49,9 @@ enum class SectionState {
 
     /** 该写了:没写过;或者转写后来变好了;或者上次没写成、到了再试的时候 */
     TODO,
+
+    /** 「我的电脑」替这个人写笔记,这段转写电脑已经有了:由电脑写,写好后同步回来(NOTE-11、NOTE-12) */
+    ON_PC,
 }
 
 data class SectionStatus(
@@ -131,6 +134,8 @@ data class DayReport(
  *
  * @param ask 问一次模型(系统提示,用户消息)
  * @param repassConfigured 有没有配高质量重转(配了,普通的话也会被重转,文字还会变好)
+ * @param leaveToPc 「我的电脑」替这个人写笔记时(NOTE-12):电脑已经有了的转写到哪一刻为止(在这之前结束的段留给电脑写);
+ *   电脑不写笔记时为 null。不为 null 时手机只给电脑还没有的那段时间写**临时稿**,也不写日摘要(电脑写的会同步回来)
  */
 class NoteGenerator(
     private val db: AacDatabase,
@@ -139,6 +144,7 @@ class NoteGenerator(
     private val now: () -> Long = System::currentTimeMillis,
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
     private val repassConfigured: () -> Boolean = { false },
+    private val leaveToPc: suspend () -> Long? = { null },
 ) {
     private val sectionDao = db.noteSectionDao()
     private val metaDao = db.searchDao()
@@ -171,14 +177,16 @@ class NoteGenerator(
             .filter { DayClock.dayKey(it.note.startMs, zoneAt(it.note.startMs)) == dayKey }
         val zone = mine.firstOrNull()?.zone ?: fallback
         val (dayStart, dayEnd) = DayClock.range(dayKey, zone)
+        val pcUntil = leaveToPc()
         return DayPlan(
             dayKey = dayKey,
             zone = zone,
             dayOver = dayOver,
-            sections = sections.map { status(it, existing, books[it.startMs to it.endMs], t, manual) },
+            sections = sections.map { status(it, existing, books[it.startMs to it.endMs], t, manual, pcUntil) },
             notes = notes,
             digest = store.page(PageKind.DAY, dayKey),
-            digestStale = notes.isNotEmpty() && digestMark(dayKey)?.first != fingerprint(notes),
+            // 电脑替这个人写日摘要时,手机不记它的指纹,也不重写:新不新由电脑管
+            digestStale = pcUntil == null && notes.isNotEmpty() && digestMark(dayKey)?.first != fingerprint(notes),
             zoneAt = zoneAt,
             forgotten = mergeSpans(forgotten.filter { it.startMs < dayEnd && it.endMs > dayStart }.map { it.startMs to it.endMs }),
         )
@@ -194,11 +202,15 @@ class NoteGenerator(
         return out
     }
 
-    private fun status(s: Section, existing: List<NoteEntity>, book: NoteSectionEntity?, t: Long, manual: Boolean): SectionStatus {
+    private fun status(
+        s: Section, existing: List<NoteEntity>, book: NoteSectionEntity?, t: Long, manual: Boolean, pcUntil: Long?,
+    ): SectionStatus {
         if (!s.closed) return SectionStatus(s, SectionState.OPEN)
         val over = existing.filter { it.startMs < s.endMs && it.endMs > s.startMs }
         if (over.any { it.deletedAt != null || it.userEdited }) return SectionStatus(s, SectionState.KEPT)
         if (!Sectioner.worthANote(s)) return SectionStatus(s, SectionState.SHORT)
+        // 电脑替这个人写笔记,这段转写电脑已经有了:留给电脑(已经有的笔记,包括手机先写的临时稿,由电脑那一版换掉)
+        if (pcUntil != null && s.endMs <= pcUntil) return SectionStatus(s, if (over.isEmpty()) SectionState.ON_PC else SectionState.NOTED)
         // 文字还会变好的段先不急着重写:等重转完,最多等 REFRESH_WAIT_MS
         val settled = !s.awaitingRepass || t - s.endMs >= REFRESH_WAIT_MS
         val exact = over.singleOrNull()?.takeIf { it.startMs == s.startMs && it.endMs == s.endMs }
@@ -233,6 +245,8 @@ class NoteGenerator(
         // 在读这一天的转写**之前**记下"记录被抹掉过几次":下面每一段的文字都是这时候读出来放在内存里的,
         // 之后记录要是被抹掉了,这些文字就不能再发给模型,照它们写的答复也不能存
         val epoch = eraseEpoch()
+        // 电脑替这个人写笔记时:手机写的只是临时稿,日摘要由电脑写
+        val provisional = leaveToPc() != null
         val todo = plan(dayKey, manual).sections.filter { it.state == SectionState.TODO }.take(limit)
         var written = 0
         var empty = 0
@@ -242,7 +256,7 @@ class NoteGenerator(
         var stoppedBy: String? = null
         for ((i, item) in todo.withIndex()) {
             onProgress(i, todo.size)
-            when (val outcome = writeNote(item.section, epoch)) {
+            when (val outcome = writeNote(item.section, epoch, provisional)) {
                 Outcome.Written -> written++
                 Outcome.Empty -> empty++
                 Outcome.Kept -> kept++
@@ -265,14 +279,14 @@ class NoteGenerator(
         // 同样,在读这一天的笔记之前记下"忘掉过几段":摘要是照这时候读到的笔记写的
         val forgottenBefore = forgetDao.count()
         val after = plan(dayKey, manual)
-        val digestResult = if (stoppedBy != null) DigestResult.NOT_DUE else writeDigest(after, digest, epoch, forgottenBefore)
+        val digestResult = if (stoppedBy != null || provisional) DigestResult.NOT_DUE else writeDigest(after, digest, epoch, forgottenBefore)
         val report = DayReport(dayKey, written, empty, failed, kept, digestResult, after.todo, stoppedBy)
         // 忘掉一段之后记下的"这一天要重新看一遍":笔记和摘要都跟上了,就清掉这个记号
-        val caughtUp = stoppedBy == null && after.todo == 0 && after.waiting == 0 && when (digestResult) {
+        val caughtUp = stoppedBy == null && after.todo == 0 && after.waiting == 0 && (provisional || when (digestResult) {
             DigestResult.FAILED -> false
             DigestResult.NOT_DUE -> !after.digestStale
             else -> true
-        }
+        })
         if (caughtUp) metaDao.deleteMeta(MetaKeys.dayRedo(dayKey))
         if (report.calls > 0) Logger.i(TAG, "笔记 $dayKey: $report")
         return report
@@ -293,8 +307,11 @@ class NoteGenerator(
     private suspend fun gone(section: Section, epoch: String): Boolean =
         forgetDao.overlaps(section.startMs, section.endMs) || eraseEpoch() != epoch
 
-    /** @param epoch 读这一段的文字之前的 [eraseEpoch] */
-    private suspend fun writeNote(section: Section, epoch: String): Outcome {
+    /**
+     * @param epoch 读这一段的文字之前的 [eraseEpoch]
+     * @param provisional 写成临时稿(电脑替这个人写笔记,只是电脑暂时还没有这段转写)
+     */
+    private suspend fun writeNote(section: Section, epoch: String, provisional: Boolean): Outcome {
         // 已经删掉的话不再发给模型(这一轮开始之后才删的:这一段的文字还在内存里)
         if (gone(section, epoch)) return Outcome.Kept
         val asked = ask(NotePrompts.NOTE_SYSTEM, NotePrompts.noteUser(section), CallTag(CallTag.NOTE, section.startMs, section.endMs))
@@ -331,6 +348,7 @@ class NoteGenerator(
                         sourceStamp = section.stamp,
                         generator = answer.source,
                         promptVersion = NotePrompts.NOTE_VERSION,
+                        provisional = provisional,
                     )
                 )
                 sectionDao.delete(section.startMs, section.endMs)

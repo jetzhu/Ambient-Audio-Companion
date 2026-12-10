@@ -105,10 +105,10 @@ class SyncerTest {
         assertEquals(0, db.syncDao().countNotesPending())
         assertTrue(db.syncDao().unsyncedPages(10).isEmpty())
 
-        // 再同步一次:没有要交的
+        // 再同步一次:没有要交的,只问一下电脑有没有新写的
         pc.calls.clear()
         runSync()
-        assertEquals(listOf("hello"), pc.calls)
+        assertEquals(listOf("hello", "pull"), pc.calls)
     }
 
     @Test
@@ -225,6 +225,69 @@ class SyncerTest {
         assertEquals("no_archive", (syncer().hello().exceptionOrNull() as SyncError).code)
     }
 
+    // ---- 电脑写的笔记回到手机(§4c,NOTE-12) ----
+
+    private fun pcNote(id: String, start: Long, end: Long, title: String, updated: Long = clock + 1_000) = JSONObject()
+        .put("id", id).put("startMs", start).put("endMs", end).put("title", title).put("summary", "电脑写的摘要")
+        .put("language", "zh").put("sourceStamp", 0).put("generator", "pc/ornith").put("promptVersion", "note-2")
+        .put("provisional", false).put("userEdited", false).put("createdAt", updated).put("updatedAt", updated)
+        .put("items", JSONArray().put(JSONObject().put("id", "it-1").put("kind", NoteItemKind.ACTION).put("position", 0)
+            .put("text", "发方案").put("atMs", start).put("owner", "Bob").put("due", JSONObject.NULL).put("done", false)
+            .put("itemKey", "action@$start").put("userEdited", false).put("dismissed", false)))
+
+    @Test
+    fun pcNotes_comeBack_replaceTheProvisionalOne_andAreNotSentBack() = runBlocking {
+        val start = clock - 3_600_000
+        val end = clock - 3_500_000
+        val mine = (store.saveGeneratedNote(NoteInput(startMs = start, endMs = end, title = "临时稿", summary = "s",
+            provisional = true)) as SaveResult.Saved).id
+        pc.pullNotes += 1L to pcNote("pc-n1", start, end, "电脑写的")
+        pc.pullPages += 2L to JSONObject().put("id", "pc-p1").put("kind", PageKind.DAY).put("pageKey", "2027-01-15")
+            .put("title", "2027-01-15").put("body", "这一天……").put("startMs", start).put("endMs", end).put("generator", "pc/ornith")
+            .put("provisional", false).put("userEdited", false).put("createdAt", clock).put("updatedAt", clock + 1_000)
+        pc.pullLinks += JSONObject().put("fromKind", "page").put("fromId", "pc-p1").put("relation", LinkRelation.CONTAINS)
+            .put("toKind", "note").put("toId", "pc-n1")
+        val r = runSync()
+        assertEquals(1, r.pulledNotes)
+        assertEquals(1, r.pulledPages)
+        assertNull("手机的临时稿被换掉了", store.note(mine))
+        val got = store.note("pc-n1")!!
+        assertEquals("电脑写的", got.note.title)
+        assertEquals("Bob", got.items.single().owner)
+        assertEquals("收下的记为已同步", got.note.updatedAt, got.note.syncedAt)
+        assertEquals(listOf("pc-n1"), store.linksFrom(RecordRef(RecordKind.PAGE, "pc-p1")).map { it.toId })
+        val again = runSync()
+        assertEquals("不交回电脑", 0, again.notes + again.pages)
+        assertEquals("从上次的序号接着取:没有新的", 0, again.pulledNotes + again.pulledPages)
+    }
+
+    @Test
+    fun pcNote_doesNotReplaceWhatTheUserEdited() = runBlocking {
+        val start = clock - 3_600_000
+        val mine = (store.saveUserNote(NoteInput(startMs = start, endMs = start + 100_000, title = "我改的", summary = "s"))
+            as SaveResult.Saved).id
+        pc.pullNotes += 1L to pcNote("pc-n1", start, start + 100_000, "电脑写的")
+        assertEquals(0, runSync().pulledNotes)
+        assertEquals("我改的", store.note(mine)!!.note.title)
+        assertNull(store.note("pc-n1"))
+    }
+
+    @Test
+    fun helloCarriesThePersonsSetting_andTellsWhetherThePcWritesNotes() = runBlocking {
+        pc.pcWrites = true
+        val s = Syncer(db, pc, readAudio = { null }, now = { clock },
+            settings = { JSONObject().put("notesRemoteAllowed", false) })
+        assertTrue(s.hello().getOrThrow().pcWritesNotes)
+        assertEquals(false, JSONObject(pc.helloBodies.last()).getJSONObject("settings").getBoolean("notesRemoteAllowed"))
+    }
+
+    @Test
+    fun olderPcWithoutPull_isNotAnError() = runBlocking {
+        pc.hasPull = false
+        capture("c1", clock - 3_600_000, null, "一句话")
+        assertNull(runSync().stoppedBy)
+    }
+
     /** 照 protocol/sync-protocol.md §4a 做的假电脑(只做手机这边要看到的那部分)。 */
     private class FakePc : SyncTransport {
         override val label = "fake"
@@ -240,6 +303,13 @@ class SyncerTest {
         var relayed = false
         var hasArchive = true
         var failAudioAfter = -1
+        /** 电脑写的笔记 / 页面(带序号),手机来取(§4c) */
+        val pullNotes = ArrayList<Pair<Long, JSONObject>>()
+        val pullPages = ArrayList<Pair<Long, JSONObject>>()
+        val pullLinks = ArrayList<JSONObject>()
+        var hasPull = true
+        var pcWrites = false
+        val helloBodies = ArrayList<String>()
 
         override suspend fun post(pathAndQuery: String, contentType: String, body: ByteArray, timeoutMs: Long): SyncReply {
             val path = pathAndQuery.substringBefore('?')
@@ -249,8 +319,21 @@ class SyncerTest {
             if (!hasArchive) return SyncReply(404, """{"error":"not_found"}""".toByteArray())
             fun ok(o: JSONObject) = SyncReply(200, o.toString().toByteArray(), relayed)
             return when (path) {
-                "/v1/sync/hello" -> ok(JSONObject().put("archive", 1).put("id", "pc-1").put("computer", "家里的电脑")
-                    .put("person", "妈妈").put("max_chunk", 1024 * 1024).put("batch", 200))
+                "/v1/sync/hello" -> {
+                    helloBodies += String(body)
+                    ok(JSONObject().put("archive", 1).put("id", "pc-1").put("computer", "家里的电脑")
+                        .put("person", "妈妈").put("max_chunk", 1024 * 1024).put("batch", 200)
+                        .put("notes", JSONObject().put("pc", pcWrites)))
+                }
+                "/v1/sync/pull" -> {
+                    if (!hasPull) return SyncReply(404, """{"error":"not_found"}""".toByteArray())
+                    val since = JSONObject(String(body)).getLong("since")
+                    val n = pullNotes.filter { it.first > since }
+                    val pg = pullPages.filter { it.first > since }
+                    val next = (n.map { it.first } + pg.map { it.first }).maxOrNull() ?: since
+                    ok(JSONObject().put("notes", JSONArray(n.map { it.second })).put("pages", JSONArray(pg.map { it.second }))
+                        .put("links", JSONArray(pullLinks)).put("next", next).put("more", false))
+                }
                 "/v1/sync/forget" -> {
                     val a = JSONObject(String(body)).getJSONArray("spans")
                     val ids = List(a.length()) { a.getJSONObject(it).getString("id") }

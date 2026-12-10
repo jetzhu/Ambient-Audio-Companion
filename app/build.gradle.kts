@@ -86,6 +86,8 @@ android {
         getByName("androidTest").java.srcDir("src/sharedTest/java")
         // 升级测试在设备上从测试 APK 的 assets 里读旧版 schema
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
+        // 写笔记的提示词:和电脑端共用 protocol/prompts/ 下的文件,作为 Java 资源打包(NotePrompts 用 getResourceAsStream 读)
+        getByName("main").resources.srcDir("$rootDir/protocol/prompts")
     }
     packaging {
         resources {

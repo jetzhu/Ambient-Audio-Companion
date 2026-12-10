@@ -47,6 +47,8 @@ class NoteGeneratorTest {
     private var idSeq = 0
     private var recSeq = 0
     private var repass = false
+    /** 「我的电脑」替这个人写笔记时,电脑已有转写到哪一刻;null = 电脑不写 */
+    private var pcUntil: Long? = null
 
     /** 假模型收到的每一次提问(系统提示, 用户消息) */
     private val asked = ArrayList<Pair<String, String>>()
@@ -80,6 +82,7 @@ class NoteGeneratorTest {
             now = { clock },
             deviceZone = { shanghai },
             repassConfigured = { repass },
+            leaveToPc = { pcUntil },
         )
         clock = at(9, 0)
     }
@@ -120,6 +123,30 @@ class NoteGeneratorTest {
     }
 
     private suspend fun states() = gen.plan(day).sections.map { it.state }
+
+    // ---------------------------------------------------------------- 电脑替这个人写笔记(NOTE-12)
+
+    @Test
+    fun when_the_pc_writes_notes_the_phone_only_writes_provisional_ones_for_what_the_pc_lacks() = runBlocking {
+        talk(at(9, 0), lines = 5)
+        talk(at(11, 0), lines = 4)
+        clock = at(5, 0, dayOffset = 1)
+        pcUntil = at(10, 0)                                   // 电脑有 9 点那段,还没有 11 点那段
+
+        val report = gen.run(day)
+
+        assertEquals("只写电脑还没有的那段", 1, report.written)
+        assertEquals("日摘要由电脑写", 0, digestCalls)
+        assertEquals(DigestResult.NOT_DUE, report.digest)
+        assertEquals(listOf(SectionState.ON_PC, SectionState.NOTED), states())
+        assertFalse("日摘要由电脑管,手机不说它落后", gen.plan(day).digestStale)
+        val notes = store.notesBetween(at(0, 0), at(0, 0, dayOffset = 1))
+        assertTrue("手机写的是临时稿", notes.single().note.provisional)
+
+        pcUntil = Long.MAX_VALUE                              // 后来电脑都有了:手机不再写,临时稿等电脑那一版换掉
+        assertEquals(0, gen.run(day).calls)
+        assertEquals(listOf(SectionState.ON_PC, SectionState.NOTED), states())
+    }
 
     // ---------------------------------------------------------------- 正常的一天
 

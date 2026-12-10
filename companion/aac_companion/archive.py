@@ -20,6 +20,13 @@
 - 笔记和页面:按 updatedAt 新的为准;墓碑也是一个版本。收到一条笔记时,和它严格重叠的、不是用户改过的、不是墓碑的旧笔记删掉
   (规则 6:手机上的生成器换了切法时就是这样删的,不留墓碑)。
 - 忘掉的时间段:收到就照同一张判定表删自己这一份;之后落在里面的转写段、笔记、音频都不收。
+
+**电脑自己写的笔记和日摘要(第 4 步第 3 段,NOTE-11、NOTE-12;notewriter.py)**:`origin='pc'`。
+- 写法和手机上的生成器一样(records.md §2a):用户改过 / 删过的那段时间不碰;时间段一样的沿用原来的 id;
+  被换掉的笔记里用户动过的条目接到新的一版上。
+- 手机交来的**临时稿**(provisional)不替换电脑写的笔记:电脑那一版会经 `/v1/sync/pull` 回到手机,换掉临时稿。
+- 电脑写的东西记在 `changes` 里(只有种类、id、序号),手机按序号来取。
+- 哪几天有新的转写记在 `dirty_days`,写笔记的那边照着这张表去看。
 """
 from __future__ import annotations
 
@@ -82,6 +89,13 @@ CREATE TABLE IF NOT EXISTS forgotten (
 CREATE TABLE IF NOT EXISTS uploads (
   capture_id TEXT PRIMARY KEY, total INTEGER NOT NULL, sha256 TEXT NOT NULL, received INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS note_book (      -- 问过模型、但没有笔记的段(和手机的 note_sections 一样;没有内容)
+  start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, outcome TEXT NOT NULL, source_stamp INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, tried_at INTEGER NOT NULL, detail TEXT, PRIMARY KEY (start_ms, end_ms)
+);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER);
+CREATE TABLE IF NOT EXISTS dirty_days (day TEXT PRIMARY KEY, since INTEGER NOT NULL);
 """
 
 
@@ -175,6 +189,9 @@ class Archive:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")       # 删掉的页写零
         self.db.executescript(SCHEMA)
+        for table in ("notes", "pages"):          # 第 4 步第 3 段加的列:谁写的('pc' = 电脑自己写的)
+            if "origin" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN origin TEXT")
         # 检索索引只在内存里(recordsearch.py 说为什么);第一次查询时建,之后随写入更新,忘掉一段后作废重建
         self._index: RecordIndex | None = None
 
@@ -218,6 +235,8 @@ class Archive:
             forgotten = self._forgotten()
             for c in captures:
                 out.append(self._put_capture(device_id, c, forgotten))
+                if out[-1].text == "ok":
+                    self._mark_days_of_capture(out[-1].id)
             if self._index is not None:
                 for r in out:
                     self._index_capture(r.id)
@@ -383,6 +402,12 @@ class Archive:
         cur = self.db.execute("SELECT updated_at FROM notes WHERE id=?", (nid,)).fetchone()
         if cur and cur[0] > updated:
             return {"id": nid, "result": "stale", "updatedAt": updated}
+        if deleted is None and n.get("provisional") and not n.get("userEdited") and self.db.execute(
+                "SELECT 1 FROM notes WHERE id<>? AND start_ms<? AND end_ms>? AND origin='pc' AND user_edited=0 AND deleted_at IS NULL",
+                (nid, end, start)).fetchone():
+            # 手机在电脑够不着时先写的临时稿,电脑已经写了正式的:不收(电脑那一版会回到手机,换掉它)
+            return {"id": nid, "result": "superseded", "updatedAt": updated}
+        self._mark_day(day_key(start, self._tz_at(start)))     # 日摘要要跟着笔记变
         if deleted is None:
             # 规则 6:新的这条替换和它重叠的、生成的旧笔记(用户改过的和墓碑不动)
             for (old,) in self.db.execute(
@@ -390,7 +415,8 @@ class Archive:
                     (nid, end, start)).fetchall():
                 self._delete_note(old)
         body = None if deleted is not None else self._enc(n, f"note/{nid}")
-        self.db.execute("INSERT OR REPLACE INTO notes VALUES(?,?,?,?,?,?,?)",
+        self.db.execute("INSERT OR REPLACE INTO notes(id, start_ms, end_ms, updated_at, deleted_at, user_edited, body, origin) "
+                        "VALUES(?,?,?,?,?,?,?,NULL)",
                         (nid, start, end, updated, deleted, 1 if n.get("userEdited") else 0, body))
         if deleted is not None:
             self.db.execute("DELETE FROM links WHERE (from_kind='note' AND from_id=?) OR (to_kind='note' AND to_id=?)", (nid, nid))
@@ -411,7 +437,12 @@ class Archive:
         self.db.execute("DELETE FROM pages WHERE kind=? AND page_key=? AND id<>? AND user_edited=0",
                         (str(p["kind"]), str(p["pageKey"]), pid))
         body = None if deleted is not None else self._enc(p, f"page/{pid}")
-        self.db.execute("INSERT OR REPLACE INTO pages VALUES(?,?,?,?,?,?,?,?,?)",
+        if (not p.get("userEdited") and p.get("provisional") and self.db.execute(
+                "SELECT 1 FROM pages WHERE kind=? AND page_key=? AND id<>? AND origin='pc' AND user_edited=0 AND deleted_at IS NULL",
+                (str(p["kind"]), str(p["pageKey"]), pid)).fetchone()):
+            return {"id": pid, "result": "superseded", "updatedAt": updated}
+        self.db.execute("INSERT OR REPLACE INTO pages(id, kind, page_key, start_ms, end_ms, updated_at, deleted_at, user_edited, body, origin) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,NULL)",
                         (pid, str(p["kind"]), str(p["pageKey"]), p.get("startMs"), p.get("endMs"), updated, deleted,
                          1 if p.get("userEdited") else 0, body))
         return {"id": pid, "result": "ok", "updatedAt": updated}
@@ -471,6 +502,7 @@ class Archive:
         days.add(day_key(f0, self._tz_at(f0)))
         days.add(day_key(max(f0, f1 - 1), self._tz_at(f1 - 1)))
         for d in days:
+            self._mark_day(d)
             for (pid,) in self.db.execute("SELECT id FROM pages WHERE kind='day' AND page_key=?", (d,)):
                 page_ids.add(pid)
         for pid in page_ids:
@@ -487,6 +519,180 @@ class Archive:
             self.db.execute("UPDATE captures SET audio_path=NULL, audio_size=NULL, audio_sha256=NULL WHERE id=?", (cid,))
             if not self.db.execute("SELECT 1 FROM segments WHERE capture_id=? LIMIT 1", (cid,)).fetchone():
                 self.db.execute("DELETE FROM captures WHERE id=?", (cid,))
+
+    # ---- 写笔记那边用的(notewriter.py) ----
+
+    def _mark_day(self, day: str):
+        self.db.execute("INSERT INTO dirty_days VALUES(?,?) ON CONFLICT(day) DO UPDATE SET since=excluded.since", (day, _now()))
+
+    def _mark_days_of_capture(self, cid: str):
+        tz = (self.db.execute("SELECT time_zone FROM captures WHERE id=?", (cid,)).fetchone() or (None,))[0]
+        for (a0,) in self.db.execute("SELECT DISTINCT abs_start_ms FROM segments WHERE capture_id=?", (cid,)).fetchall():
+            self._mark_day(day_key(a0, tz))
+
+    def dirty_days(self) -> list[tuple[str, int]]:
+        """有新转写(或者笔记、忘掉)要重新看的那几天,新的在前。"""
+        with self.lock:
+            return list(self.db.execute("SELECT day, since FROM dirty_days ORDER BY day DESC"))
+
+    def clear_dirty(self, day: str, since: int):
+        """这一天看完了。看的这段时间里又有新东西进来(since 变了)就不清。"""
+        with self.lock:
+            self.db.execute("DELETE FROM dirty_days WHERE day=? AND since=?", (day, since))
+
+    def settings(self) -> dict:
+        with self.lock:
+            row = self.db.execute("SELECT v FROM meta WHERE k='settings'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def set_settings(self, settings: dict):
+        """这个成员手机上的选择(HH-6),比如允不允许远程模型写笔记。只存认得的几项。"""
+        keep = {k: bool(settings[k]) for k in ("notesRemoteAllowed",) if k in settings}
+        if not keep:
+            return
+        with self.lock:
+            merged = {**(json.loads(r[0]) if (r := self.db.execute("SELECT v FROM meta WHERE k='settings'").fetchone()) else {}), **keep}
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES('settings', ?)", (json.dumps(merged),))
+
+    def meta(self, k: str) -> str | None:
+        with self.lock:
+            row = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, k: str, v: str):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, v))
+
+    def lines_between(self, from_ms: int, to_ms: int) -> list[dict]:
+        """开始时刻在 [from_ms, to_ms) 里的转写段(空白的也要:它们决定段的边界),带录音时的时区。"""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.abs_end_ms, s.body, c.time_zone FROM segments s "
+                "JOIN captures c ON c.id=s.capture_id WHERE s.abs_start_ms >= ? AND s.abs_start_ms < ? ORDER BY s.abs_start_ms",
+                (from_ms, to_ms)).fetchall()
+            out = []
+            for cid, a, abs0, abs1, body, tz in rows:
+                seg = self._dec(body, f"seg/{cid}/{a}")
+                better = (seg.get("qwenText") or "").strip()
+                out.append({"startMs": abs0, "endMs": max(abs1, abs0), "text": better or (seg.get("text") or ""),
+                            "stamp": int(seg.get("qwenAt") or 0) if better else 0,
+                            "awaiting": bool(seg.get("needsQwen")) and not seg.get("qwenAt"), "tz": tz})
+            return out
+
+    def forgotten_between(self, from_ms: int, to_ms: int) -> list[tuple[int, int]]:
+        with self.lock:
+            return list(self.db.execute("SELECT start_ms, end_ms FROM forgotten WHERE start_ms<? AND end_ms>?", (to_ms, from_ms)))
+
+    def forgotten_overlaps(self, a: int, b: int) -> bool:
+        with self.lock:
+            return any(_overlaps(a, b, f0, f1) for f0, f1 in self._forgotten())
+
+    def note_rows(self, from_ms: int, to_ms: int) -> list[dict]:
+        """和这段时间有交集的笔记,墓碑和用户改过的也在(写笔记前要看它们);有内容的带上解密后的整条。"""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id, start_ms, end_ms, deleted_at, user_edited, origin, body FROM notes WHERE start_ms<? AND end_ms>? "
+                "ORDER BY start_ms", (to_ms, from_ms)).fetchall()
+            return [{"id": i, "startMs": a, "endMs": b, "deletedAt": d, "userEdited": bool(u), "origin": o,
+                     "note": self._dec(body, f"note/{i}") if body else None} for i, a, b, d, u, o, body in rows]
+
+    def book(self, start: int, end: int) -> dict | None:
+        with self.lock:
+            r = self.db.execute("SELECT outcome, source_stamp, attempts, tried_at, detail FROM note_book WHERE start_ms=? AND end_ms=?",
+                                (start, end)).fetchone()
+        return None if r is None else {"outcome": r[0], "sourceStamp": r[1], "attempts": r[2], "triedAt": r[3], "detail": r[4]}
+
+    def put_book(self, start: int, end: int, outcome: str, source_stamp: int, attempts: int, detail: str | None):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO note_book VALUES(?,?,?,?,?,?,?)",
+                            (start, end, outcome, source_stamp, attempts, _now(), detail))
+
+    def save_pc_note(self, note: dict, replace_ids: list[str]) -> bool:
+        """
+        存一条电脑写的笔记(notewriter 已经照规则挑好了要换掉谁)。在同一个事务里再挡一次:
+        和忘掉的时间段重叠、或者要换掉的里面有用户改过 / 删过的(写的这段时间里手机交来了用户的修改),就不存。
+        """
+        nid = _id(note["id"])
+        start, end = int(note["startMs"]), int(note["endMs"])
+        with self.lock, self._tx():
+            if any(_overlaps(start, end, f0, f1) for f0, f1 in self._forgotten()):
+                return False
+            for row in self.db.execute("SELECT id, deleted_at, user_edited FROM notes WHERE start_ms<? AND end_ms>?", (end, start)):
+                if row[1] is not None or row[2]:
+                    return False
+                if row[0] != nid and row[0] not in replace_ids:
+                    return False                    # 写的这段时间里又来了一条(手机交的):下一轮再看
+            for old in replace_ids:
+                if old != nid:
+                    self._delete_note(old)
+            self.db.execute("INSERT OR REPLACE INTO notes(id, start_ms, end_ms, updated_at, deleted_at, user_edited, body, origin) "
+                            "VALUES(?,?,?,?,NULL,0,?,'pc')", (nid, start, end, int(note["updatedAt"]), self._enc(note, f"note/{nid}")))
+            self.db.execute("DELETE FROM note_book WHERE start_ms=? AND end_ms=?", (start, end))
+            self.db.execute("INSERT INTO changes(kind, id, at) VALUES('note', ?, ?)", (nid, _now()))
+            if self._index is not None:
+                self._index_notes_and_pages()
+        return True
+
+    def save_pc_page(self, page: dict, contains: list[str], forgotten_count: int) -> bool:
+        """存电脑写的日摘要。用户改过 / 删过这一页,或者写的这段时间里又忘掉了一段([forgotten_count] 变了),就不存。"""
+        pid = _id(page["id"])
+        with self.lock, self._tx():
+            if self.db.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0] != forgotten_count:
+                return False
+            row = self.db.execute("SELECT id, deleted_at, user_edited FROM pages WHERE kind=? AND page_key=?",
+                                  (page["kind"], page["pageKey"])).fetchone()
+            if row and (row[1] is not None or row[2]):
+                return False
+            if row and row[0] != pid:
+                self.db.execute("DELETE FROM pages WHERE id=?", (row[0],))
+                self.db.execute("DELETE FROM links WHERE (from_kind='page' AND from_id=?) OR (to_kind='page' AND to_id=?)", (row[0], row[0]))
+            self.db.execute("INSERT OR REPLACE INTO pages(id, kind, page_key, start_ms, end_ms, updated_at, deleted_at, user_edited, body, origin) "
+                            "VALUES(?,?,?,?,?,?,NULL,0,?,'pc')",
+                            (pid, page["kind"], page["pageKey"], page.get("startMs"), page.get("endMs"), int(page["updatedAt"]),
+                             self._enc(page, f"page/{pid}")))
+            self.db.execute("DELETE FROM links WHERE from_kind='page' AND from_id=? AND relation='contains'", (pid,))
+            for nid in contains:
+                self.db.execute("INSERT OR IGNORE INTO links VALUES('page', ?, 'contains', 'note', ?)", (pid, nid))
+            self.db.execute("INSERT INTO changes(kind, id, at) VALUES('page', ?, ?)", (pid, _now()))
+            if self._index is not None:
+                self._index_notes_and_pages()
+        return True
+
+    def page_row(self, kind: str, key: str) -> dict | None:
+        with self.lock:
+            r = self.db.execute("SELECT id, deleted_at, user_edited, origin FROM pages WHERE kind=? AND page_key=?", (kind, key)).fetchone()
+        return None if r is None else {"id": r[0], "deletedAt": r[1], "userEdited": bool(r[2]), "origin": r[3]}
+
+    def forgotten_count(self) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM forgotten").fetchone()[0]
+
+    def changes_since(self, since: int, limit: int) -> dict:
+        """电脑写的、序号大于 [since] 的笔记和页面(手机来取;sync-protocol.md §4c)。已经不在了的跳过。"""
+        with self.lock:
+            rows = self.db.execute("SELECT seq, kind, id FROM changes WHERE seq>? ORDER BY seq LIMIT ?", (since, limit + 1)).fetchall()
+            more = len(rows) > limit
+            rows = rows[:limit]
+            notes, pages, links, seen = [], [], [], set()
+            for _seq, kind, rid in reversed(rows):              # 同一条改了几次:只要最新的一版
+                if (kind, rid) in seen:
+                    continue
+                seen.add((kind, rid))
+                if kind == "note":
+                    r = self.db.execute("SELECT body FROM notes WHERE id=? AND deleted_at IS NULL AND body IS NOT NULL", (rid,)).fetchone()
+                    if r:
+                        notes.append(self._dec(r[0], f"note/{rid}"))
+                elif kind == "page":
+                    r = self.db.execute("SELECT body FROM pages WHERE id=? AND deleted_at IS NULL AND body IS NOT NULL", (rid,)).fetchone()
+                    if r:
+                        pages.append(self._dec(r[0], f"page/{rid}"))
+                        links += [{"fromKind": "page", "fromId": rid, "relation": rel, "toKind": tk, "toId": ti}
+                                  for rel, tk, ti in self.db.execute(
+                                      "SELECT relation, to_kind, to_id FROM links WHERE from_kind='page' AND from_id=?", (rid,))]
+            notes.reverse()
+            pages.reverse()
+            nxt = rows[-1][0] if rows else since
+            return {"notes": notes, "pages": pages, "links": links, "next": nxt, "more": more}
 
     def _tz_at(self, ms: int) -> str | None:
         row = self.db.execute("SELECT time_zone FROM captures WHERE start_ms<=? ORDER BY start_ms DESC LIMIT 1", (ms,)).fetchone()

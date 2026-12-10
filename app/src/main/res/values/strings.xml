@@ -424,6 +424,7 @@
     <string name="notes_waiting">有 %1$d 段上次没写成,稍后会再试%2$s。</string>
     <string name="notes_waiting_why">(%1$s)</string>
     <string name="notes_open">有一段话还在进行,说完 5 分钟后再写。</string>
+    <string name="notes_on_pc">%1$d 段由「我的电脑」写,写好后同步回来。</string>
     <string name="notes_digest_stale">笔记有更新,这一天的摘要还没有重写。</string>
     <string name="notes_write_now">现在写</string>
     <string name="notes_writing">正在写… %1$d / %2$d</string>
