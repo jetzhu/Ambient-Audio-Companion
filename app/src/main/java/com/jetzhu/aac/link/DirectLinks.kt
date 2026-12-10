@@ -98,6 +98,18 @@ class LinkPool(
         withContext(Dispatchers.IO) { links.forEach { it.close() } }
     }
 
+    /**
+     * 手机换了网络:留着的通道是在旧网络上打的洞,关掉;"刚才打洞没通""刚才没连上"也都是旧网络上的事,忘掉。
+     * 下一次请求在新网络上从打洞试起。正在用的那条被关掉时,[post] 会换一条新的再发一次。
+     */
+    suspend fun networkChanged() {
+        mutex.withLock {
+            udpBlockedAt.clear()
+            failedAt.clear()
+        }
+        closeAll()
+    }
+
     private suspend fun call(
         entry: Entry, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
     ): LinkReply =
@@ -266,6 +278,11 @@ object DirectLinks {
     /** 把所有留着的通道都关掉。 */
     suspend fun closeAll() {
         pool?.closeAll()
+    }
+
+    /** 手机换了网络:关掉旧网络上的通道,忘掉旧网络上打洞没通的记录。 */
+    suspend fun networkChanged() {
+        pool?.networkChanged()
     }
 
     /** 只给 debug 动作用:跳过打洞,直接走中继。 */

@@ -32,6 +32,8 @@ class AacApplication : Application() {
         }
         // 不录音时也在 Wi-Fi 上同步到自己的电脑(SyncJob 自己判断有没有电脑、同没同意)
         com.jetzhu.aac.sync.SyncJob.schedule(this)
+        // 连上 Wi-Fi 就把等着的交给电脑;换网络时重新打洞
+        com.jetzhu.aac.sync.NetworkWatch.start(this)
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
             val db = AacDatabase.get(this@AacApplication)

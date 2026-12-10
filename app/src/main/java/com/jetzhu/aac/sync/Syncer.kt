@@ -60,7 +60,7 @@ class Syncer(
     /** 这一轮音频最多传多少字节(别的留给下一轮) */
     private val audioBudgetBytes: Long = 200L * 1024 * 1024,
     /** 刚结束这么久之内的采集先不交:迟到的实时段还会写进来 */
-    private val settleMs: Long = 2 * 60_000L,
+    private val settleMs: Long = SETTLE_MS,
     /** 这一刻允许交什么(看现在的网络和设置) */
     private val allowance: () -> SyncAllowance = { SyncAllowance.ALL },
 ) {
@@ -297,6 +297,9 @@ class Syncer(
         private const val JSON = "application/json"
         private const val OCTET = "application/octet-stream"
         private const val MAX_ROUNDS = 200
+
+        /** 一段录音结束后等这么久再交它的文字(晚到的转写、重转改动跟着一起交) */
+        const val SETTLE_MS = 2 * 60_000L
         /** 一批 JSON 的上限(字符数;中文一个字符三个字节,直连那条路一次最多 2 MB) */
         private const val MAX_JSON_CHARS = 300_000
 

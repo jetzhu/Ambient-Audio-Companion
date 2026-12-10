@@ -25,9 +25,10 @@ class SyncJob : JobService() {
     private var running: Job? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        val held = params.jobId == HELD_JOB_ID || params.jobId == AFTER_STOP_JOB_ID
         running = scope.launch {
             try {
-                if (SyncRunner.maybeRun(applicationContext, "job") == null) {
+                if (SyncRunner.maybeRun(applicationContext, if (held) "wifi-job" else "job", soon = held) == null) {
                     Logger.i(TAG, "后台同步:这次不用(15 分钟内同步过、没认电脑、没同意,或者没什么可交)")
                 }
             } catch (e: Exception) {
@@ -48,6 +49,35 @@ class SyncJob : JobService() {
     companion object {
         private const val TAG = "SyncJob"
         private const val JOB_ID = 4_204
+
+        /**
+         * 一次性的:系统一连上不计费的网络就叫(已经连着就马上叫;不管 App 在不在、进程冻没冻)。
+         * 排的时机:同步时有东西因为网络留下了、停了录音、手机刚连上 Wi-Fi 而手上有没交的。
+         */
+        private const val HELD_JOB_ID = 4_205
+
+        /** 停录音后的那一次:等最后一段过了 [Syncer.SETTLE_MS] 再跑(早了它还不交),同样要不计费的网络 */
+        private const val AFTER_STOP_JOB_ID = 4_206
+
+        fun scheduleAfterRecordingStops(context: Context) {
+            val js = context.getSystemService(JobScheduler::class.java) ?: return
+            val info = JobInfo.Builder(AFTER_STOP_JOB_ID, ComponentName(context, SyncJob::class.java))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .setMinimumLatency(Syncer.SETTLE_MS + 10_000L)
+                .build()
+            if (js.schedule(info) == JobScheduler.RESULT_SUCCESS) {
+                Logger.i(TAG, "排上了:最后一段过 ${(Syncer.SETTLE_MS + 10_000L) / 1000} 秒、连着不计费的网络时同步")
+            }
+        }
+
+        fun scheduleWhenUnmetered(context: Context) {
+            val js = context.getSystemService(JobScheduler::class.java) ?: return
+            if (js.getPendingJob(HELD_JOB_ID) != null) return
+            val info = JobInfo.Builder(HELD_JOB_ID, ComponentName(context, SyncJob::class.java))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+                .build()
+            if (js.schedule(info) == JobScheduler.RESULT_SUCCESS) Logger.i(TAG, "排上了:连着不计费的网络时就同步")
+        }
 
         /** 排上(已经排着就不动)。 */
         fun schedule(context: Context) {

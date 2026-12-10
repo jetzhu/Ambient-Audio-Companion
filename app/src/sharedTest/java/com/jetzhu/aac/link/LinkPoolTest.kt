@@ -103,6 +103,33 @@ class LinkPoolTest {
     }
 
     @Test
+    fun changing_network_closes_the_kept_channel_and_forgets_that_hole_punching_failed() {
+        var udpBlocked = true                              // 在移动数据上打洞不通,走了中继
+        val p = pool(udp = { if (udpBlocked) NoUdpPath("STUN 没有应答") else null })
+        assertEquals(LinkChannel.Via.RELAY, p.call().via)
+        val onMobile = channels.single()
+
+        udpBlocked = false                                 // 连上了家里的 Wi-Fi
+        runBlocking { p.networkChanged() }
+        assertTrue("旧网络上的那条关掉了", onMobile.closed)
+        steps.clear()
+        clock += 5_000                                     // 还在"打洞不通"的记性时限里
+        assertEquals("换了网络:从打洞试起,不直接走中继", LinkChannel.Via.UDP, p.call().via)
+        assertEquals(listOf("打洞", "请求走 UDP"), steps)
+    }
+
+    @Test
+    fun changing_network_lifts_the_pause_after_both_ways_failed() {
+        var down = true
+        val p = pool(udp = { if (down) NoUdpPath("没网") else null }, relay = { if (down) IOException("没网") else null })
+        assertThrows(LinkUnavailable::class.java) { p.call() }
+        down = false
+        runBlocking { p.networkChanged() }
+        steps.clear()
+        assertEquals("刚连上网就能连,不用等歇着的那 10 秒", LinkChannel.Via.UDP, p.call().via)
+    }
+
+    @Test
     fun a_computer_that_did_not_answer_is_not_remembered_as_a_blocked_network() {
         var udpFails = true
         val p = pool(udp = { if (udpFails) IOException("电脑端没有回应") else null })

@@ -43,6 +43,10 @@ object SyncPolicy {
     fun current(context: Context): NetKind {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return NetKind.NONE
         val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return NetKind.NONE) ?: return NetKind.NONE
+        return kindOf(caps)
+    }
+
+    fun kindOf(caps: NetworkCapabilities): NetKind {
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return NetKind.NONE
         return if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) NetKind.UNMETERED else NetKind.METERED
     }

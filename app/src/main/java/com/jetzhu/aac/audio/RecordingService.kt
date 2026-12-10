@@ -373,6 +373,8 @@ class RecordingService : Service() {
                 stopTranscription()
             }
             RecordingController.updateState(RecordingState.Idle)
+            // 最后一段交给电脑:过了"等一等"的时限就交,不在 Wi-Fi 上就等连上(由系统任务来跑,停了录音 App 在后台也行)
+            com.jetzhu.aac.sync.SyncJob.scheduleAfterRecordingStops(applicationContext)
             stopForegroundCompat()
             stopSelf()
         }

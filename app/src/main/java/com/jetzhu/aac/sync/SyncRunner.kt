@@ -76,7 +76,7 @@ object SyncRunner {
     @Volatile private var nextAutoAt = 0L
 
     /** 自动同步:按现在的网络决定交什么;什么都不能交(也没有待交的忘掉记号)就不连电脑。 */
-    suspend fun maybeRun(context: Context, reason: String): SyncReport? {
+    suspend fun maybeRun(context: Context, reason: String, soon: Boolean = false): SyncReport? {
         val app = context.applicationContext
         if (!ApiKeyStore.hasConsented(app)) return null
         if (SyncTransports.candidates(app).isEmpty()) return null
@@ -88,9 +88,21 @@ object SyncRunner {
             if (forgotten.isEmpty()) return null
         }
         val now = System.currentTimeMillis()
-        if (now < nextAutoAt) return null
+        if (soon) {
+            // 网络刚变成能交的、或者刚停了录音:有没交的就马上交,不等 15 分钟
+            if (!hasPending(app)) return null
+        } else {
+            if (now < nextAutoAt) return null
+        }
         nextAutoAt = now + AUTO_INTERVAL_MS
         return run(app, reason, textOnMobile = false)
+    }
+
+    /** 手机上还有没交给电脑的东西(文字、笔记、音频、忘掉的记号) */
+    suspend fun hasPending(app: Context): Boolean = withContext(Dispatchers.IO) {
+        val dao = AacDatabase.get(app).syncDao()
+        dao.countTextPending() > 0 || dao.countNotesPending() > 0 || dao.countAudioPending() > 0 ||
+            dao.unsyncedForgotten(1).isNotEmpty()
     }
 
     /**
@@ -157,6 +169,8 @@ object SyncRunner {
                 .apply {
                     if (report.stoppedBy == null) putLong("last_success", System.currentTimeMillis())
                 }.apply()
+            // 有东西因为网络留下了:排一个"连上不计费网络就跑"的一次性任务,App 不在前台、进程被杀了也能补交
+            if (report.textHeld || report.audioHeld) SyncJob.scheduleWhenUnmetered(app)
             Logger.i(TAG, "同步($reason,${t.label}):$result;忘掉 ${report.forgotten} 段、采集 ${report.captures} 条" +
                 "(转写段 ${report.segments} 句)、笔记 ${report.notes}、页面 ${report.pages}、音频 ${report.audio} 段 " +
                 "${report.audioBytes / 1024} KB${if (report.audioSkippedRelay) ",走中继没传音频" else ""}" +
