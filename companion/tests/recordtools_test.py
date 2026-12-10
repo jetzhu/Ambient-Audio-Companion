@@ -148,6 +148,8 @@ def test_endpoints() -> None:
         D = {"Authorization": f"Bearer {http_token_of(dk)}"}
         r = c.post("/v1/records/search", headers=M, json={"query": "预算"})
         check("还没同步过:404 no_archive,也不替人建空归档", r.status_code == 404 and not (d / "people" / mom.id).exists())
+        c.post("/v1/sync/hello", headers=M)          # 手机每次同步都先 hello(归档由它建)
+        c.post("/v1/sync/hello", headers=D)
         c.post("/v1/sync/captures", headers=M, json={"captures": [capture("c1", T0, ["市场部预算三十万", "研发预算五十万"])]})
         c.post("/v1/sync/captures", headers=D, json={"captures": [capture("d1", T0, ["爸爸说的预算"])]})
         r = c.post("/v1/records/search", headers=M, json={"query": "预算", "mode": "ANY", "fromMs": 0, "toMs": 2**62})

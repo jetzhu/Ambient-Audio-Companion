@@ -277,7 +277,7 @@ class Registry:
 
     def remove_person(self, person_id: str) -> tuple[Person, int]:
         """先作废这个成员的全部设备,再从名单里去掉。返回 (成员, 作废了几台)。
-        (这个成员的归档:构建顺序第 4 步第 2 段才有;那时这里还要先问要不要导出,再删目录和密钥。)"""
+        归档不在这里删:admin.py 的 people remove 先导出(要的话)、抹掉归档,最后才调这里。"""
         with _FileLock(self._lock_path):
             self.refresh()
             p = self.people.get(person_id)

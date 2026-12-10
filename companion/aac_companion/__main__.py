@@ -18,6 +18,9 @@ from __future__ import annotations
 import logging
 import sys
 
+import asyncio
+import os
+
 import uvicorn
 
 from .config import load
@@ -50,10 +53,29 @@ def main() -> None:
     app = create_app(cfg, force_pair_window=force_pair, pair_person=pair_person)
     # uvicorn 自己装 SIGINT/SIGTERM;lifespan 负责起停 mDNS。
     # slice 4:自签 HTTPS(手机按指纹 pin,见 §5.2)
-    uvicorn.run(
-        app, host=cfg.host, port=cfg.port, log_level="warning",
-        ssl_certfile=cfg.cert_file, ssl_keyfile=cfg.key_file,
-    )
+    main_cfg = uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="warning",
+                              ssl_certfile=cfg.cert_file, ssl_keyfile=cfg.key_file)
+    web_port = int(os.environ.get("AAC_COMPANION_WEB_PORT") or 8770)
+    if web_port <= 0:
+        uvicorn.Server(main_cfg).run()
+        return
+    # 网页访问(HH-15):另一个口,只在本机监听、不走 TLS(localhost 浏览器当作安全环境;经 Tailscale 来的由 tailscale serve 加 https)
+    from .web import create_web_app
+    web = uvicorn.Server(uvicorn.Config(create_web_app(app, web_port), host="127.0.0.1", port=web_port,
+                                        log_level="warning", lifespan="off"))
+    web.install_signal_handlers = lambda: None          # 信号由前门那个接;它停了网页跟着停
+    main = uvicorn.Server(main_cfg)
+
+    async def both():
+        logging.getLogger("aac.web").info("网页访问:http://localhost:%d(只在本机)", web_port)
+        t = asyncio.create_task(web.serve())
+        try:
+            await main.serve()
+        finally:
+            web.should_exit = True
+            await t
+
+    asyncio.run(both())
 
 
 if __name__ == "__main__":

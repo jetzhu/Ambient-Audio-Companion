@@ -55,9 +55,11 @@ class SyncerTest {
     @After
     fun tearDown() = db.close()
 
-    private fun syncer(current: String? = null, budget: Long = Long.MAX_VALUE, allowance: () -> SyncAllowance = { SyncAllowance.ALL }) =
-        Syncer(db, pc, readAudio = { audioFiles[it.filePath] }, now = { clock }, currentCaptureId = { current },
-            audioBudgetBytes = budget, allowance = allowance)
+    private fun syncer(
+        current: String? = null, budget: Long = Long.MAX_VALUE, allowance: () -> SyncAllowance = { SyncAllowance.ALL },
+        level: String = ArchiveLevel.FULL, householdOk: (Int) -> Boolean = { true },
+    ) = Syncer(db, pc, readAudio = { audioFiles[it.filePath] }, now = { clock }, currentCaptureId = { current },
+        audioBudgetBytes = budget, allowance = allowance, level = { level }, householdOk = householdOk)
 
     private suspend fun capture(id: String, start: Long, audio: ByteArray?, vararg texts: String) {
         val path = if (audio != null) "recordings/$id.opus.enc" else ""
@@ -288,6 +290,78 @@ class SyncerTest {
         assertNull(runSync().stoppedBy)
     }
 
+    // ---- HH-12:给电脑多少、抹掉电脑上的归档;家里共用的电脑 ----
+
+    @Test
+    fun processingOnly_sendsOnlyForgetMarkers() = runBlocking {
+        capture("c1", clock - 3_600_000, ByteArray(1000), "一句话")
+        store.saveGeneratedNote(NoteInput(startMs = clock - 3_600_000, endMs = clock - 3_500_000, title = "t", summary = "s", items = emptyList()))
+        db.forgetDao().insert(ForgottenSpanEntity("f1", clock - 7_200_000, clock - 7_100_000, clock - 100))
+        val r = runSync(syncer(level = ArchiveLevel.PROCESSING))
+        assertNull(r.stoppedBy)
+        assertTrue(r.notArchiving)
+        assertEquals("只交忘掉的记号:电脑上以前存着的那部分也要删", listOf("hello", "forget"), pc.calls)
+        assertTrue(pc.captures.isEmpty() && pc.notes.isEmpty() && pc.audioDone.isEmpty())
+        assertNull(db.retentionDao().getMark("c1")?.textConfirmedAt)
+    }
+
+    @Test
+    fun sharedComputer_waitsForTheHouseholdNotice() = runBlocking {
+        pc.members = 3
+        capture("c1", clock - 3_600_000, null, "一句话")
+        db.forgetDao().insert(ForgottenSpanEntity("f1", clock - 7_200_000, clock - 7_100_000, clock - 100))
+        val r = runSync(syncer(householdOk = { it <= 1 }))
+        assertEquals("household_consent", r.stoppedBy)
+        assertEquals("没看过说明:只交忘掉的记号", listOf("hello", "forget"), pc.calls)
+        pc.calls.clear()
+        assertNull(runSync(syncer(householdOk = { true })).stoppedBy)
+        assertTrue(pc.captures.containsKey("c1"))
+    }
+
+    @Test
+    fun helloSaysHowMuchThePcKeeps() = runBlocking {
+        pc.stats = JSONObject().put("captures", 7).put("segments", 70).put("notes", 2).put("audio", 5).put("audioBytes", 1234)
+            .put("firstMs", 1L).put("lastMs", 2L)
+        val h = syncer().hello().getOrThrow()
+        assertTrue(h.kept)
+        assertEquals(PcArchiveStats(7, 70, 2, 5, 1234, 1L, 2L), h.stats)
+        assertEquals("老版本的电脑不说有几个成员:算 1", 1, h.members)
+    }
+
+    @Test
+    fun erasingThePcArchive_thenResetMakesEverythingPendingAgain() = runBlocking {
+        capture("c1", clock - 3_600_000, ByteArray(1000), "一句话")
+        val note = (store.saveGeneratedNote(NoteInput(startMs = clock - 3_600_000, endMs = clock - 3_500_000, title = "t",
+            summary = "s", items = emptyList())) as SaveResult.Saved).id
+        pc.pullNotes += 5L to pcNote("pc-n", clock - 1_000_000, clock - 900_000, "电脑写的")
+        runSync()
+        assertNotNull(db.retentionDao().getMark("c1")!!.audioConfirmedAt)
+        assertEquals(0, db.syncDao().countNotesPending())
+        assertNotNull(db.searchDao().getMeta(com.jetzhu.aac.records.MetaKeys.pullCursor("pc-1")))
+
+        val s = syncer()
+        val res = s.erasePcArchive().getOrThrow()
+        assertTrue(res.existed)
+        assertEquals("确认带着", "erase-my-archive", JSONObject(pc.eraseBodies.single()).getString("confirm"))
+        s.resetAfterPcErase("pc-1")
+        val m = db.retentionDao().getMark("c1")!!
+        assertNull("电脑上那份没了:文字和音频都不算交过", m.textConfirmedAt)
+        assertNull(m.audioConfirmedAt)
+        assertTrue(db.syncDao().countNotesPending() >= 1)
+        assertTrue(db.syncDao().unsyncedNotes(10).any { it.id == note })
+        assertNull("新的归档序号从头编:取回的位置也从头来", db.searchDao().getMeta(com.jetzhu.aac.records.MetaKeys.pullCursor("pc-1")))
+    }
+
+    @Test
+    fun erasingThePcArchive_failsWhenUnreachable_andChangesNothing() = runBlocking {
+        capture("c1", clock - 3_600_000, null, "一句话")
+        runSync()
+        pc.down = true
+        val r = syncer().erasePcArchive()
+        assertEquals("unreachable", (r.exceptionOrNull() as SyncError).code)
+        assertNotNull(db.retentionDao().getMark("c1")!!.textConfirmedAt)
+    }
+
     /** 照 protocol/sync-protocol.md §4a 做的假电脑(只做手机这边要看到的那部分)。 */
     private class FakePc : SyncTransport {
         override val label = "fake"
@@ -310,11 +384,17 @@ class SyncerTest {
         var hasPull = true
         var pcWrites = false
         val helloBodies = ArrayList<String>()
+        /** 不为 null 时 hello 带上(新版电脑);有几个成员(新版电脑才说) */
+        var stats: JSONObject? = null
+        var members: Int? = null
+        val eraseBodies = ArrayList<String>()
+        var down = false
 
         override suspend fun post(pathAndQuery: String, contentType: String, body: ByteArray, timeoutMs: Long): SyncReply {
             val path = pathAndQuery.substringBefore('?')
             val q = pathAndQuery.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
                 .associate { it.substringBefore('=') to it.substringAfter('=') }
+            if (down) throw java.io.IOException("连不上")
             calls += path.removePrefix("/v1/sync/")
             if (!hasArchive) return SyncReply(404, """{"error":"not_found"}""".toByteArray())
             fun ok(o: JSONObject) = SyncReply(200, o.toString().toByteArray(), relayed)
@@ -323,7 +403,15 @@ class SyncerTest {
                     helloBodies += String(body)
                     ok(JSONObject().put("archive", 1).put("id", "pc-1").put("computer", "家里的电脑")
                         .put("person", "妈妈").put("max_chunk", 1024 * 1024).put("batch", 200)
-                        .put("notes", JSONObject().put("pc", pcWrites)))
+                        .put("notes", JSONObject().put("pc", pcWrites))
+                        .apply { stats?.let { put("stats", it).put("kept", true) } }
+                        .apply { members?.let { put("members", it) } })
+                }
+                "/v1/archive/erase" -> {
+                    eraseBodies += String(body)
+                    ok(JSONObject().put("erased", true).put("existed", true)
+                        .put("stats", JSONObject().put("captures", captures.size).put("segments", 1).put("notes", notes.size)
+                            .put("audio", audioDone.size).put("audioBytes", 0).put("firstMs", 1).put("lastMs", 2)))
                 }
                 "/v1/sync/pull" -> {
                     if (!hasPull) return SyncReply(404, """{"error":"not_found"}""".toByteArray())

@@ -188,6 +188,9 @@ def test_endpoints() -> None:
         check("交采集", r.status_code == 200 and r.json()["results"] == [{"id": "c1", "text": "ok", "audio": "need"}])
         audio = b"a" * 3000
         sha = hashlib.sha256(audio).hexdigest()
+        check("爸爸还没 hello(没有归档):交东西 409,不替他建", c.post("/v1/sync/captures", headers=D,
+              json={"captures": [capture("d0", T0)]}).status_code == 409 and not c.app.state.archives.exists(dad.id))
+        c.post("/v1/sync/hello", headers=D)
         r = c.post(f"/v1/sync/audio?capture=c1&offset=0&total=3000&sha256={sha}", headers=M, content=audio[:1000])
         check("传音频第一块", r.status_code == 200 and r.json()["received"] == 1000)
         r = c.post(f"/v1/sync/audio?capture=c1&offset=0&total=3000&sha256={sha}", headers=M, content=audio[:1000])

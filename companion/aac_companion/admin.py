@@ -2,12 +2,19 @@
 
     python -m aac_companion people add <名字>
     python -m aac_companion people list
-    python -m aac_companion people remove <名字或编号>          先作废这个成员的全部设备,再从名单里去掉
+    python -m aac_companion people export <成员> [--out 文件.zip]
+                                    把这个成员的归档导出成一个明文 zip(转写、笔记、音频),给 ta 带走
+    python -m aac_companion people remove <成员> [--export 文件.zip | --no-export] [--confirm <成员名字>]
+                                    作废这个成员的全部设备,抹掉 ta 的归档(先删密钥再删文件),再从名单里去掉。
+                                    有归档时先问要不要导出,再要你输入 ta 的名字确认;不在终端里跑时要带齐这几个参数
     python -m aac_companion devices add <成员> [--name 名字] [--qr | --qr-png 文件 | --print]
                                     给成员加一台设备,发一个设备码(aaclink2.…)。默认写到 data/device-code.txt
     python -m aac_companion devices list
     python -m aac_companion devices revoke <设备名或编号>        这台设备在所有路上马上失效
-    python -m aac_companion usage                               排队和设备的数字(只有数字,没有内容)
+    python -m aac_companion devices revoke <浏览器编号>          网页访问登录过的浏览器也在 devices list 里,一样能作废
+    python -m aac_companion people web <成员> [off]              看这个成员的网页访问(只有有没有,没有内容);off 是关掉
+                                    (主人只能关,不能开、不能设口令:口令和抄写码只有本人在手机上设)
+    python -m aac_companion usage                               每个成员占多少盘、有多少条(只有数字,没有内容)
 
 设备码要碰头点、STUN、邀请码,和直连服务读的是同一组环境变量(AAC_LINK_MAILBOX 等,见 python -m aac_companion.link help);
 装成常驻服务的,用 bash link-service/install.sh admin devices add … 会自动读那里的 link.env。
@@ -18,9 +25,15 @@ from __future__ import annotations
 import os
 import stat
 import sys
+from datetime import datetime
 
+from pathlib import Path
+
+from .archive import Archive, Archives
 from .config import DATA_DIR, load
+from .export import default_name, export_archive
 from .household import LEGACY_LINK, LEGACY_TOKEN, Registry
+from .webauth import WebAuth
 
 
 def _write_private(path, text: str) -> None:
@@ -53,21 +66,139 @@ def people(reg: Registry, argv: list[str]) -> int:
         if not reg.people:
             print("还没有成员")
         return 0
-    if cmd == "remove" and len(argv) >= 2:
-        p = reg.find_person(" ".join(argv[1:]))
+    if cmd == "export" and len(argv) >= 2:
+        p = reg.find_person(_positional(argv[1:]))
         if p is None:
             print("没有这个成员(用名字,或者 people list 里的编号)", file=sys.stderr)
             return 2
-        if (DATA_DIR / "people" / p.id).exists():
-            # 导出和删除归档是第 4 步第 4 段(要先问要不要导出,再删目录和密钥);在那之前不让名单和归档对不上
-            print(f"「{p.name}」在这台电脑上有归档(data/people/{p.id[:8]}…),现在还不能连归档一起去掉。\n"
-                  f"要先停掉这个成员的设备:devices revoke <设备>。", file=sys.stderr)
+        archives = Archives(DATA_DIR)
+        if not archives.exists(p.id):
+            print(f"「{p.name}」在这台电脑上没有归档,没有可导出的。", file=sys.stderr)
             return 2
-        p, n = reg.remove_person(p.id)
-        print(f"去掉了成员「{p.name}」,作废了这个成员的 {n} 台设备。(这个成员在电脑上没有归档,没有别的要删的。)")
+        return _export(p, Path(_opt(argv, "--out") or default_name(p.name)))
+    if cmd == "remove" and len(argv) >= 2:
+        p = reg.find_person(_positional(argv[1:]))
+        if p is None:
+            print("没有这个成员(用名字,或者 people list 里的编号)", file=sys.stderr)
+            return 2
+        return _remove(reg, p, argv)
+    if cmd == "web" and len(argv) >= 2:
+        off = argv[-1] == "off"
+        p = reg.find_person(_positional(argv[1:-1] if off else argv[1:]))
+        if p is None:
+            print("没有这个成员(用名字,或者 people list 里的编号)", file=sys.stderr)
+            return 2
+        web = WebAuth(DATA_DIR)
+        if off:
+            web.set_enabled(p.id, False)
+            print(f"关掉了「{p.name}」的网页访问:所有浏览器马上登出,口令和抄写码都不收。要再打开,得 ta 本人在手机上开。")
+            return 0
+        st = web.status(p.id)
+        print(f"「{p.name}」的网页访问:{'开着' if st['enabled'] else '关着'};口令{'已设' if st['password'] else '没设'},"
+              f"抄写码还剩 {st['codesLeft']} 个,验证器{'已设' if st['totp'] else '没设'},登录过的浏览器 {len(st['browsers'])} 个")
         return 0
     print(__doc__)
     return 2
+
+
+def _positional(args: list[str]) -> str:
+    """成员名字(可以有空格),到第一个 -- 参数为止。"""
+    out = []
+    for a in args:
+        if a.startswith("--"):
+            break
+        out.append(a)
+    return " ".join(out)
+
+
+def _export(p, out: Path) -> int:
+    if out.exists():
+        print(f"{out} 已经有了,不覆盖。换个 --out。", file=sys.stderr)
+        return 2
+    a = Archive(DATA_DIR, p.id)
+    try:
+        counts = export_archive(a, out, p.name, load().name)
+    finally:
+        a.close()
+    print(f"导出了「{p.name}」的归档到 {out}(只有你能读):采集 {counts['captures']} 条、转写 {counts['segments']} 句、"
+          f"音频 {counts['audio']} 段({counts['audioBytes'] / 1e6:.1f} MB)、笔记 {counts['notes']} 条、页面 {counts['pages']} 页。")
+    print("这个文件**没有加密**:交给本人以后就删掉,别放进会同步到别处的目录。", file=sys.stderr)
+    return 0
+
+
+def _remove(reg: Registry, p, argv: list[str]) -> int:
+    archives = Archives(DATA_DIR)
+    has = archives.exists(p.id)
+    interactive = sys.stdin.isatty()
+    export_to, no_export, confirm = _opt(argv, "--export"), "--no-export" in argv, _opt(argv, "--confirm")
+    n_dev = sum(1 for d in reg.devices.values() if d.person == p.id and d.active)
+    if has:
+        a = Archive(DATA_DIR, p.id)
+        try:
+            st = a.stats()
+        finally:
+            a.close()
+        span = ""
+        if st["firstMs"]:
+            fmt = lambda ms: datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d")
+            span = f",{fmt(st['firstMs'])} 到 {fmt(st['lastMs'])}"
+        print(f"「{p.name}」在这台电脑上的归档:采集 {st['captures']} 条、转写 {st['segments']} 句、笔记 {st['notes']} 条、"
+              f"音频 {st['audio']} 段({st['audioBytes'] / 1e6:.1f} MB){span}。")
+        print("去掉这个成员会**抹掉这份归档,不能撤销**。ta 手机上已经清理掉的老音频和老文字只在这里有,抹了就哪里都没有了。")
+        if export_to is None and not no_export:
+            if not interactive:
+                print("不在终端里:要带 --export 文件.zip 或 --no-export。", file=sys.stderr)
+                return 2
+            ans = input(f"先导出给 ta 吗?回车 = 导出到 {default_name(p.name)},输入 n = 不导出:").strip()
+            if ans.lower() not in ("n", "no", "不", "否"):
+                export_to = ans or default_name(p.name)
+        if export_to:
+            rc = _export(p, Path(export_to))
+            if rc != 0:
+                print("导出没成功,什么都没删。", file=sys.stderr)
+                return rc
+    else:
+        print(f"「{p.name}」在这台电脑上没有归档。")
+    if confirm is None:
+        if not interactive:
+            print("不在终端里:要带 --confirm <成员名字>。", file=sys.stderr)
+            return 2
+        confirm = input(f"要去掉「{p.name}」(作废 {n_dev} 台设备{'、抹掉归档' if has else ''}),请输入 ta 的名字:").strip()
+    if confirm != p.name:
+        print("名字不对,什么都没做。", file=sys.stderr)
+        return 2
+    # 顺序:先作废设备(前门和直连马上不认),再抹归档,最后从名单里去掉 —— 抹到一半出错时成员还在名单上,可以再来一次
+    n = 0
+    for d in list(reg.devices.values()):
+        if d.person == p.id and d.active:
+            reg.revoke_device(d.id)
+            n += 1
+    if has or (DATA_DIR / "people" / p.id).exists():
+        archives.erase(p.id)
+    WebAuth(DATA_DIR).forget_person(p.id)      # 网页访问的凭据、浏览器、登录记录
+    reg.remove_person(p.id)
+    print(f"去掉了成员「{p.name}」:作废了 {n} 台设备{',归档已抹掉(先删的密钥)' if has else ''}。"
+          f"正在跑的前门几秒内会关掉它手里的那份。")
+    return 0
+
+
+def usage(reg: Registry) -> int:
+    archives = Archives(DATA_DIR)
+    active = sum(1 for d in reg.devices.values() if d.active)
+    print(f"成员 {len(reg.people)} 个,有效设备 {active} 台。")
+    for p in reg.people.values():
+        if not archives.exists(p.id):
+            print(f"  {p.name}:没有归档")
+            continue
+        a = Archive(DATA_DIR, p.id)
+        try:
+            st, level = a.stats(), a.settings().get("archive", "full")
+        finally:
+            a.close()
+        print(f"  {p.name}:占盘 {archives.disk_usage(p.id) / 1e6:.1f} MB;采集 {st['captures']} 条、转写 {st['segments']} 句、"
+              f"音频 {st['audio']} 段、笔记 {st['notes']} 条、忘掉 {st['forgotten']} 段"
+              f"{';只处理不留(不再收新的)' if level == 'processing' else ''}")
+    return 0
 
 
 def devices(reg: Registry, argv: list[str]) -> int:
@@ -118,6 +249,11 @@ def devices(reg: Registry, argv: list[str]) -> int:
                 shared = True
             last = seen.get(d.id, "")[:16].replace("T", " ") or "没连过"
             print(f"{d.id[:8]}  {d.name}  归「{owner.name if owner else '?'}」  {state}  最后连上 {last}{kind}")
+        web = WebAuth(DATA_DIR)
+        for pid, owner in reg.people.items():
+            for b in web.status(pid)["browsers"]:
+                last = datetime.fromtimestamp(b["lastSeen"] / 1000).strftime("%Y-%m-%d %H:%M") if b.get("lastSeen") else "没用过"
+                print(f"{b['id'][:8]}  {b['name']}  归「{owner.name}」  网页访问登录过的浏览器  最后用 {last}")
         if not reg.devices:
             print("还没有设备")
         if shared:
@@ -126,7 +262,15 @@ def devices(reg: Registry, argv: list[str]) -> int:
     if cmd == "revoke" and len(argv) >= 2:
         d = reg.find_device(" ".join(argv[1:]))
         if d is None:
-            print("没有这台设备(用名字,或者 devices list 里的编号)", file=sys.stderr)
+            want = " ".join(argv[1:]).strip().lower()
+            web = WebAuth(DATA_DIR)
+            for pid, owner in reg.people.items():
+                for b in web.status(pid)["browsers"]:
+                    if len(want) >= 4 and b["id"].lower().startswith(want):
+                        web.revoke_browser(pid, b["id"])
+                        print(f"作废了「{owner.name}」的浏览器「{b['name']}」:它马上登出,再用要重新登录。")
+                        return 0
+            print("没有这台设备或浏览器(用名字,或者 devices list 里的编号)", file=sys.stderr)
             return 2
         reg.revoke_device(d.id)
         print(f"作废了「{d.name}」。前门马上不认它;直连服务几秒内断开它、不再替它等着。它手机上已有的数据管不到。")
@@ -151,9 +295,7 @@ def main(argv: list[str]) -> int:
         if argv[0] == "devices":
             return devices(reg, argv[1:])
         if argv[0] == "usage":
-            active = sum(1 for d in reg.devices.values() if d.active)
-            print(f"成员 {len(reg.people)} 个,有效设备 {active} 台。(排队的数字在前门的日志和 /health 以后的版本里;归档的用量随第 2 段。)")
-            return 0
+            return usage(reg)
     except ValueError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2

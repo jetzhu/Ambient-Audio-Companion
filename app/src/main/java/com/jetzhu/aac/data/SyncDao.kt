@@ -118,6 +118,26 @@ interface SyncDao {
 
     @Query("SELECT COUNT(*) FROM notes WHERE syncedAt IS NULL OR syncedAt < updatedAt")
     suspend fun countNotesPending(): Int
+
+    /** 这部手机上还有内容(音频或转写)的最早一条录音的开始时间;没有为 null。「抹掉电脑上的归档」用它说哪天以前的只在电脑上。 */
+    @Query(
+        """
+        SELECT MIN(r.startTime) FROM recordings r
+        WHERE r.filePath != '' OR EXISTS (SELECT 1 FROM transcript_segments s WHERE s.recordingId = r.id)
+        """
+    )
+    suspend fun oldestLocalRecordStart(): Long?
+
+    // ---- 电脑上的归档抹掉以后(HH-12):交过了的记号都作废 ----
+
+    @Query("UPDATE capture_archive SET textConfirmedAt = NULL, audioConfirmedAt = NULL")
+    suspend fun clearCaptureConfirmations()
+
+    @Query("UPDATE notes SET syncedAt = NULL")
+    suspend fun clearNotesSynced()
+
+    @Query("UPDATE pages SET syncedAt = NULL")
+    suspend fun clearPagesSynced()
 }
 
 data class PendingText(val chars: Long, val segments: Int)

@@ -129,7 +129,9 @@ export AAC_LINK_UPSTREAM=http://127.0.0.1:11434             # 请求转给谁(�
 .venv/bin/python -m aac_companion devices add 妈妈 --qr       # …或者显示成二维码(和直连码一样是钥匙)
 .venv/bin/python -m aac_companion devices list               # 谁有几台设备、最后什么时候连上;提醒还在用旧式共用密钥的
 .venv/bin/python -m aac_companion devices revoke "Pixel 4"   # 作废:前门马上不认,直连服务几秒内断开它
-.venv/bin/python -m aac_companion people remove 妈妈          # 先作废这个成员的全部设备,再从名单里去掉
+.venv/bin/python -m aac_companion people export 妈妈 --out 妈妈.zip   # 把她的归档导出成明文 zip(每天的文字、笔记、音频、原始记录)给她带走
+.venv/bin/python -m aac_companion people remove 妈妈          # 有归档:先问要不要导出、要你输入她的名字,再作废设备、抹掉归档、去掉成员
+.venv/bin/python -m aac_companion usage                       # 每人占多少盘、多少条(只有数字)
 .venv/bin/python -m aac_companion --pair 妈妈                 # 局域网 PIN 配对:窗口为这个成员开
 ```
 
@@ -156,7 +158,10 @@ data/people/<成员编号>/
   挡的是只拷走某个人的目录;要恢复一个成员的目录,`archive.key` 也要在。
 - 音频只在局域网或打通的直连上传;走中继时只交文字(中继每天有限额)。
 - 手机忘掉一段时间,下次同步时电脑也删自己这一份。
-- 有归档的成员现在还不能 `people remove`(导出和删除归档是下一段);先 `devices revoke` 停掉设备。
+- `people remove` 不在终端里跑(脚本里)时,要带 `--export 文件.zip` 或 `--no-export`,以及 `--confirm <成员名字>`。
+- **导出的 zip 是明文**:交给本人以后就删掉。抹掉归档先删 `key.json`:只要备份里没有它,备份里的旧目录也打不开。
+- 成员自己在手机上也能做两件事(HH-12):选"只处理不留"(电脑不再存 ta 的新记录;已有的留着),
+  和「抹掉我在家里电脑上的归档」(`POST /v1/archive/erase`,只抹 ta 自己的)。
 - 协议见 `protocol/sync-protocol.md` §4a;测试是 `tests/archive_test.py`。
 
 ### 电脑写笔记和日摘要(2026-12-10)
@@ -172,6 +177,20 @@ data/people/<成员编号>/
 
 - 模型连不上、答复读不懂:那一段隔一阵再试(10 分钟起,逐次加长),别的段照写;日志里只有数量和出错类别,没有内容。
 - 测试是 `tests/notewriter_test.py`(假模型)。
+
+### 网页访问:手机不在身边时,在电脑的浏览器里问和看(2026-12-10)
+
+前门启动时另开一个只听本机的端口:`http://localhost:8770`(`AAC_COMPANION_WEB_PORT`,0 = 关)。
+每个人在自己手机的 设置 →「我的电脑」→ 网页访问 里设口令、生成 10 个抄写码、设验证器 App,再打开;
+登录:口令 + 验证器上的 6 位码,或者一个抄写码(用一次就没了)。网页上只能提问、按天看笔记和日摘要、看某一刻前后的原文、听录音。
+
+```bash
+.venv/bin/python -m aac_companion people web 妈妈        # 开没开、设了什么(没有内容)
+.venv/bin/python -m aac_companion people web 妈妈 off    # 主人能关,不能开、不能设口令
+.venv/bin/python -m aac_companion devices list           # 登录过的浏览器也列在这里
+.venv/bin/python -m aac_companion devices revoke <浏览器编号>
+```
+还没做:邮件验证码、通行密钥、经 Tailscale 从别处打开、登录时通知手机。
 
 ### 问答时在电脑上找材料(2026-12-10)
 

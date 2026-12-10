@@ -35,6 +35,8 @@ import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.records.RetentionRunner
 import com.jetzhu.aac.records.RetentionStatus
 import com.jetzhu.aac.records.TextPruneResult
+import com.jetzhu.aac.sync.SyncRunner
+import com.jetzhu.aac.sync.SyncStatus
 import java.util.Date
 import kotlinx.coroutines.launch
 
@@ -57,6 +59,9 @@ fun StorageSettingsSection() {
     var message by remember { mutableStateOf<String?>(null) }
     var erasing by remember { mutableStateOf(false) }
     var eraseMessage by remember { mutableStateOf<String?>(null) }
+    var erasingPc by remember { mutableStateOf(false) }
+    var sync by remember { mutableStateOf<SyncStatus?>(null) }
+    LaunchedEffect(refresh) { sync = try { SyncRunner.status(context) } catch (e: Throwable) { null } }
     val forgottenCount by remember(context) {
         AacDatabase.get(context.applicationContext).forgetDao().observeCount()
     }.collectAsState(initial = 0)
@@ -279,8 +284,11 @@ fun StorageSettingsSection() {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    // 电脑上有没有一份:上次 hello 说的(没连上过但同步成功过,算有)
+    val pcName = sync?.computer
+    val pcKept = pcName != null && sync?.pcKept != false
     Text(
-        stringResource(R.string.removal_pc_note),
+        if (pcKept) stringResource(R.string.removal_pc_note_kept, pcName.orEmpty()) else stringResource(R.string.removal_pc_note),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -293,7 +301,24 @@ fun StorageSettingsSection() {
     OutlinedButton(onClick = { erasing = true }, modifier = Modifier.fillMaxWidth().testTag("settings_erase")) {
         Text(stringResource(R.string.removal_erase_button), color = MaterialTheme.colorScheme.error)
     }
+    if (pcName != null && pcKept) {
+        // HH-12:和上面那个是两个菜单项,各有各的警告;要连着电脑才做。电脑上已经没有这个人的归档时不显示
+        OutlinedButton(onClick = { erasingPc = true }, modifier = Modifier.fillMaxWidth().testTag("settings_erase_pc")) {
+            Text(stringResource(R.string.removal_erase_pc_button, pcName), color = MaterialTheme.colorScheme.error)
+        }
+    }
     eraseMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (erasingPc && pcName != null) {
+        PcEraseDialog(
+            computer = pcName,
+            onDismiss = { erasingPc = false },
+            onDone = {
+                erasingPc = false
+                eraseMessage = it
+                refresh++
+            },
+        )
+    }
     if (erasing) {
         EraseDialog(
             onDismiss = { erasing = false },

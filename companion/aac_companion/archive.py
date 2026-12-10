@@ -34,6 +34,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import struct
 import threading
@@ -51,6 +52,7 @@ from .recordsearch import RecordIndex
 FORMAT = 1
 WRAP_FILE = "file-v1"
 MAX_AUDIO_BYTES = 64 * 1024 * 1024          # 一个切片最大(15 分钟的切片远小于它)
+LEVELS = ("full", "processing")         # HH-12 的两档(第三档"不连"电脑看不到)
 DAY_START_HOUR = 4                          # 一天从当地凌晨 4 点开始(REC-11,和手机端 DayClock 一样)
 
 SCHEMA = """
@@ -221,6 +223,19 @@ class Archive:
             self._drop_index()
             self.db.close()
 
+    def erase(self) -> None:
+        """抹掉这份归档(HH-12「抹掉我在家里电脑上的归档」,以及主人的 people remove)。
+        先删包着的数据密钥 —— 之后剩下的文件谁也打不开(备份里的旧副本也一样,只要备份里没有 key.json),再删整个目录。
+        这个对象之后不能再用。"""
+        with self.lock:
+            self._drop_index()
+            try:
+                self.db.close()
+            except Exception:  # noqa: BLE001
+                pass
+            _unlink(self.root / "key.json")
+            shutil.rmtree(self.root)
+
     # ---- 小工具 ----
 
     def _enc(self, obj, aad: str) -> bytes:
@@ -372,6 +387,13 @@ class Archive:
     def _drop_upload(self, cid: str):
         _unlink(self._part(cid))
         self.db.execute("DELETE FROM uploads WHERE capture_id=?", (cid,))
+
+    def capture_at(self, ms: int) -> dict | None:
+        """[ms] 那一刻落在哪段录音里(网页上听出处用):{id, startMs, endMs, hasAudio}。"""
+        with self.lock:
+            row = self.db.execute("SELECT id, start_ms, end_ms, audio_path FROM captures WHERE start_ms<=? AND end_ms>=? "
+                                  "ORDER BY start_ms DESC LIMIT 1", (ms, ms)).fetchone()
+        return None if not row else {"id": row[0], "startMs": row[1], "endMs": row[2], "hasAudio": bool(row[3])}
 
     def audio(self, capture_id: str) -> bytes | None:
         with self.lock:
@@ -556,6 +578,8 @@ class Archive:
     def set_settings(self, settings: dict):
         """这个成员手机上的选择(HH-6),比如允不允许远程模型写笔记。只存认得的几项。"""
         keep = {k: bool(settings[k]) for k in ("notesRemoteAllowed",) if k in settings}
+        if settings.get("archive") in LEVELS:      # HH-12:给这台电脑多少(full 整份归档 / processing 只处理不留)
+            keep["archive"] = settings["archive"]
         if not keep:
             return
         with self.lock:
@@ -702,6 +726,10 @@ class Archive:
             nxt = rows[-1][0] if rows else since
             return {"notes": notes, "pages": pages, "links": links, "next": nxt, "more": more}
 
+    def latest_tz(self) -> str | None:
+        """最近一段录音的时区(问答"今天"按它算;请求里没带时区时用)。"""
+        return self._tz_at(2**62)
+
     def _tz_at(self, ms: int) -> str | None:
         row = self.db.execute("SELECT time_zone FROM captures WHERE start_ms<=? ORDER BY start_ms DESC LIMIT 1", (ms,)).fetchone()
         return row[0] if row else None
@@ -846,6 +874,37 @@ class Archives:
 
     def exists(self, person_id: str) -> bool:
         return (self.data_dir / "people" / person_id / "records.sqlite").exists()
+
+    def erase(self, person_id: str) -> dict | None:
+        """抹掉一个成员的归档。返回抹掉以前的数量(只有数字);本来就没有归档返回 None。"""
+        with self._lock:
+            a = self._open.pop(person_id, None)
+            if a is None:
+                if not self.exists(person_id):
+                    root = self.data_dir / "people" / person_id
+                    if root.exists():                  # 只剩个空壳(比如中途断了):照样清掉
+                        _unlink(root / "key.json")
+                        shutil.rmtree(root)
+                    return None
+                a = Archive(self.data_dir, person_id)
+            stats = a.stats()
+            a.erase()
+            return stats
+
+    def prune(self, keep: set[str]) -> list[str]:
+        """关掉不在名单上的成员的归档(主人在别的进程里 people remove 了;内存里的索引也一起丢掉)。"""
+        with self._lock:
+            gone = [pid for pid in self._open if pid not in keep or not self.exists(pid)]
+            for pid in gone:
+                try:
+                    self._open.pop(pid).close()
+                except Exception:  # noqa: BLE001
+                    pass
+            return gone
+
+    def disk_usage(self, person_id: str) -> int:
+        root = self.data_dir / "people" / person_id
+        return sum(f.stat().st_size for f in root.rglob("*") if f.is_file()) if root.exists() else 0
 
     def close(self):
         with self._lock:

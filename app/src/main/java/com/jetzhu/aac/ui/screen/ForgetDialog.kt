@@ -48,7 +48,12 @@ import com.jetzhu.aac.records.ForgetPreview
 import com.jetzhu.aac.records.ForgetResult
 import com.jetzhu.aac.records.ForgetRunner
 import java.time.Instant
+import com.jetzhu.aac.sync.SyncError
+import com.jetzhu.aac.sync.SyncHello
+import com.jetzhu.aac.sync.SyncRunner
+import com.jetzhu.aac.sync.SyncStatus
 import java.time.LocalDate
+import java.util.Date
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
@@ -420,8 +425,8 @@ private fun ConfirmStep(startMs: Long, endMs: Long?, onCancel: () -> Unit, onCon
  * 抹掉这部手机上的全部记录(HH-12)。和"忘掉一段"是两回事,入口只在设置页。
  * 第二步是打字:要输入指定的那个词,按钮才能点。只有没在录音时能做。
  *
- * 现在电脑端不存任何记录,所以警告里说的是"这是唯一的一份"。电脑端有了存档(构建顺序第 4 步)之后,
- * 这里要改成按实际情况说:电脑上还有没有、有的话在哪台电脑上(HH-12)。
+ * 警告按实际情况说(HH-12):电脑上有这个人的归档时,说是哪台电脑、还有多少没交过去(那部分只在手机上);
+ * 没有时说"这是唯一的一份"。
  *
  * @param onDone 抹完了,带一句给用户看的结果
  */
@@ -433,6 +438,7 @@ fun EraseDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
     val rec by RecordingController.state.collectAsState()
     val idle = rec is RecordingState.Idle || rec is RecordingState.Error
     var counts by remember { mutableStateOf<EraseCounts?>(null) }
+    var sync by remember { mutableStateOf<SyncStatus?>(null) }
     var typed by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -441,6 +447,7 @@ fun EraseDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
     LaunchedEffect(Unit) {
         try {
             counts = ForgetRunner.eraseCounts(app)
+            sync = SyncRunner.status(app)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -466,11 +473,23 @@ fun EraseDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
                             )
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            stringResource(R.string.erase_body_only_copy),
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        val sy = sync
+                        if (sy?.computer != null && sy.pcKept != false) {
+                            Text(stringResource(R.string.erase_body_pc_copy, sy.computer))
+                            if (sy.pendingCaptures + sy.pendingNotes + sy.pendingAudio > 0) {
+                                Text(
+                                    stringResource(R.string.erase_body_pc_pending, sy.pendingCaptures, sy.pendingNotes, sy.pendingAudio),
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            Text(
+                                stringResource(R.string.erase_body_only_copy),
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         Text(stringResource(R.string.erase_body_kept), style = small)
                         Text(stringResource(R.string.forget_limits), style = small, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -520,6 +539,113 @@ fun EraseDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
                     }
                 },
             ) { Text(stringResource(R.string.erase_button), color = if (ready) MaterialTheme.colorScheme.error else Color.Unspecified) }
+        },
+        dismissButton = {
+            TextButton(enabled = !running, onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+
+/**
+ * HH-12「抹掉我在家里电脑上的归档」:先连电脑问清楚那边有多少,说清楚删什么、留什么、哪些从此哪里都没有;
+ * 第二步是打字。要连着电脑才做,电脑答了才算;连不上就不做,也不排队。做完这部手机改成"只处理不留"。
+ */
+@Composable
+fun PcEraseDialog(computer: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext }
+    val scope = rememberCoroutineScope()
+    var info by remember { mutableStateOf<Result<SyncHello>?>(null) }
+    var phoneFrom by remember { mutableStateOf<Long?>(null) }
+    var typed by remember { mutableStateOf("") }
+    var running by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val word = stringResource(R.string.erase_type_word)
+    val small = MaterialTheme.typography.bodySmall
+
+    LaunchedEffect(Unit) {
+        phoneFrom = SyncRunner.oldestLocalRecordStart(app)
+        info = SyncRunner.pcArchiveInfo(app)
+    }
+    fun day(ms: Long): String = DateFormat.getMediumDateFormat(context).format(Date(ms))
+    val hello = info?.getOrNull()
+    val stats = hello?.stats?.takeIf { hello.kept }
+
+    AlertDialog(
+        onDismissRequest = { if (!running) onDismiss() },
+        title = { Text(stringResource(R.string.pc_erase_title)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).testTag("pc_erase_dialog")) {
+                val r = info
+                when {
+                    r == null -> Text(stringResource(R.string.pc_erase_loading), style = small)
+                    r.isFailure -> Text(
+                        stringResource(R.string.pc_erase_unreachable, computer,
+                            syncResultTextOf(context, (r.exceptionOrNull() as? SyncError)?.code)),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    stats == null -> Text(stringResource(R.string.pc_erase_nothing, hello?.computer ?: computer))
+                    else -> {
+                        Text(
+                            stringResource(
+                                R.string.pc_erase_counts, hello.computer, stats.captures, stats.audio,
+                                Formatter.formatShortFileSize(context, stats.audioBytes), stats.segments, stats.notes,
+                                stats.firstMs?.let(::day) ?: "–", stats.lastMs?.let(::day) ?: "–",
+                            ),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            phoneFrom?.let { stringResource(R.string.pc_erase_phone_from, day(it), stats.firstMs?.let(::day) ?: "–") }
+                                ?: stringResource(R.string.pc_erase_phone_none),
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(stringResource(R.string.pc_erase_kept), style = small)
+                        Text(stringResource(R.string.pc_erase_after), style = small)
+                        Spacer(Modifier.height(8.dp))
+                        if (running) {
+                            Text(stringResource(R.string.pc_erase_running))
+                        } else {
+                            Text(stringResource(R.string.erase_type_prompt, word))
+                            OutlinedTextField(
+                                value = typed,
+                                onValueChange = { typed = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("pc_erase_word"),
+                            )
+                        }
+                    }
+                }
+                error?.let { Text(stringResource(R.string.pc_erase_failed, it), color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            val ready = !running && stats != null && typed.trim().equals(word, ignoreCase = true)
+            TextButton(
+                enabled = ready,
+                modifier = Modifier.testTag("pc_erase_button"),
+                onClick = {
+                    running = true
+                    error = null
+                    scope.launch {
+                        SyncRunner.erasePcArchive(app).onSuccess { res ->
+                            val s = res.stats
+                            onDone(
+                                if (res.existed && s != null) {
+                                    context.getString(R.string.pc_erase_done, hello?.computer ?: computer, s.captures, s.segments, s.notes)
+                                } else {
+                                    context.getString(R.string.pc_erase_done_none, hello?.computer ?: computer)
+                                }
+                            )
+                        }.onFailure { e ->
+                            error = syncResultTextOf(context, (e as? SyncError)?.code)
+                            running = false
+                        }
+                    }
+                },
+            ) { Text(stringResource(R.string.pc_erase_button), color = if (ready) MaterialTheme.colorScheme.error else Color.Unspecified) }
         },
         dismissButton = {
             TextButton(enabled = !running, onClick = onDismiss) { Text(stringResource(R.string.cancel)) }

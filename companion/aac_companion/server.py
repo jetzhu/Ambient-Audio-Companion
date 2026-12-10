@@ -23,11 +23,14 @@ import json
 import ipaddress
 import logging
 import os
+import re
 import stat
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo
 
 import aiohttp
 from fastapi import Depends, FastAPI, Header, Request
@@ -35,13 +38,16 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import PROTOCOL_VERSION, __version__
 from . import recordtools
-from .archive import ArchiveError, Archives
+from .ask import VERSION as ASK_VERSION, AskEngine, Sessions as AskSessions
+from .archive import LEVELS, ArchiveError, Archives, _id as _archive_id
 from .config import Config
 from .discovery import Advertiser
 from .engine import BadWav, build_engine
 from .household import Device, Person, Registry
 from .pairing import DEFAULT_WINDOW_S, PairOutcome, PairingStore
 from .notesworker import NotesWorker
+from .notewriter import ModelError
+from .webauth import WebAuth
 from .workqueue import FRESH, LIVE, BULK, Busy, WorkQueue
 
 log = logging.getLogger("aac.server")
@@ -57,6 +63,7 @@ MAX_MODEL_BODY = 2 * 1024 * 1024
 PRIORITY_PARAM = {"live": LIVE, "fresh": FRESH, "bulk": BULK}
 MAX_SYNC_JSON = 4 * 1024 * 1024           # 一批记录(手机一批不到 1 MB;直连那条路本身限 2 MB)
 MAX_AUDIO_CHUNK = 2 * 1024 * 1024
+PRUNE_EVERY_S = 10                         # 多久看一次名单(主人 people remove 以后关掉那个人的归档)
 SYNC_BATCH = 200                          # 一批最多几条
 
 
@@ -102,6 +109,8 @@ def model_path_ok(path: str) -> bool:
     return any(decoded == p or decoded.startswith(p + "/") for p in MODEL_PATHS)
 
 
+ASK_CALL_TIMEOUT_S = 180          # 一次提问里一轮模型调用最多等多久
+
 def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | None = None,
                registry: Registry | None = None) -> FastAPI:
     registry = registry or Registry(cfg.data_dir, computer_name=cfg.name)
@@ -115,6 +124,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     model_key = (os.environ.get("AAC_COMPANION_MODEL_KEY") or "").strip() or None
     http: dict[str, aiohttp.ClientSession] = {}
     notes_worker = NotesWorker(archives, registry, queue, model_upstream, model_key)
+    ask_sessions = AskSessions()
+    webauth = WebAuth(cfg.data_dir)
 
     # 配对窗口:首启(还没有任何设备)自动开 / --pair 强制开。配上的设备归谁:
     # 指定了就是指定的那个成员;只有一个成员时就是这个成员;有几个成员又没指定,就不开(不能猜)。
@@ -144,9 +155,24 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         if announce:
             await advertiser.start()
         await notes_worker.start()
+
+        async def prune_loop():
+            while True:
+                await asyncio.sleep(PRUNE_EVERY_S)
+                try:
+                    registry.refresh()
+                    for pid in await asyncio.to_thread(archives.prune, set(registry.people)):
+                        ask_sessions.drop(pid)
+                        webauth.forget_person(pid)
+                        log.info("名单上没有了的成员:关掉了 ta 的归档(编号 %s)", pid[:8])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("看名单出错:%s", type(e).__name__)
+
+        pruner = asyncio.create_task(prune_loop())
         try:
             yield
         finally:
+            pruner.cancel()
             await notes_worker.stop()
             if announce:
                 await advertiser.stop()
@@ -281,6 +307,15 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             raise ArchiveError(f"{key}: items must be objects")
         return v
 
+    def _no_archive():
+        return _err(409, "no_archive", "this computer keeps no archive for you; say hello first")
+
+    def _span_id(sp: dict) -> str:
+        try:
+            return _archive_id(sp.get("id"))
+        except ArchiveError:
+            raise ArchiveError("spans: bad id")
+
     @app.post("/v1/sync/hello")
     async def sync_hello(request: Request, who: tuple[Device, Person] = Depends(caller)):
         device, person = who
@@ -289,19 +324,45 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         if body.strip():
             obj = await _json(request)
             settings = obj.get("settings") if isinstance(obj.get("settings"), dict) else {}
-        archive = archives.get(person.id)
-        if settings:
-            await asyncio.to_thread(archive.set_settings, settings)       # HH-6:这个人的选择跟着人走
-        stats = await asyncio.to_thread(archive.stats)
+        # HH-12:手机说"只处理不留"时不替这个人建归档;已经有的原样留着(换档只管以后)。没说的(老版本 App)按整份归档
+        level = settings.get("archive") if settings.get("archive") in LEVELS else "full"
+        kept = level == "full" or archives.exists(person.id)
+        stats = None
+        if kept:
+            archive = archives.get(person.id)
+            if settings:
+                await asyncio.to_thread(archive.set_settings, {**settings, "archive": level})   # HH-6:这个人的选择跟着人走
+            stats = await asyncio.to_thread(archive.stats)
         return {"archive": 1, "computer": cfg.name, "id": cfg.instance_id, "person": person.name,
                 "device_id": device.id, "max_chunk": 1024 * 1024, "batch": SYNC_BATCH, "stats": stats,
+                "level": level, "kept": kept,
+                "members": len(registry.people),
                 # NOTE-12:电脑替这个人写笔记时,手机只给电脑还没有的那段时间写临时稿
                 "notes": {"pc": await asyncio.to_thread(notes_worker.writes_for, person.id)}}
+
+    @app.post("/v1/archive/erase")
+    async def archive_erase(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        """HH-12「抹掉我在家里电脑上的归档」:只抹钥匙认出的这个人的;要带 confirm,防误调。做完就答,不排队等以后。"""
+        obj = await _json(request)
+        if obj.get("confirm") != "erase-my-archive":
+            return _err(400, "confirm", "missing confirmation")
+        stats = await asyncio.to_thread(archives.erase, who[1].id)
+        ask_sessions.drop(who[1].id)
+        if stats is None:
+            log.info("抹掉归档:「%s」在这台电脑上没有归档(%s)", who[1].name, who[0].name)
+            return {"erased": False, "existed": False}
+        log.info("抹掉归档:「%s」的归档已抹掉:采集 %d 条、转写 %d 句、笔记 %d 条、音频 %d 段(%s)",
+                 who[1].name, stats["captures"], stats["segments"], stats["notes"], stats["audio"], who[0].name)
+        return {"erased": True, "existed": True, "stats": stats}
 
     @app.post("/v1/sync/forget")
     async def sync_forget(request: Request, who: tuple[Device, Person] = Depends(caller)):
         spans = _list(await _json(request), "spans")
+        if not archives.exists(who[1].id):
+            # 这台电脑没有这个人的归档(只处理不留,或者抹掉了):没有要删的,记号算照办了
+            return {"applied": [_span_id(sp) for sp in spans]}
         done = await asyncio.to_thread(archives.get(who[1].id).forget, spans)
+        ask_sessions.drop(who[1].id)
         log.info("同步:忘掉 %d 段(%s)", len(done), who[0].name)
         notes_worker.kick()
         return {"applied": done}
@@ -309,6 +370,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     @app.post("/v1/sync/captures")
     async def sync_captures(request: Request, who: tuple[Device, Person] = Depends(caller)):
         caps = _list(await _json(request), "captures")
+        if not archives.exists(who[1].id):
+            return _no_archive()
         res = await asyncio.to_thread(archives.get(who[1].id).put_captures, who[0].id, caps)
         log.info("同步:采集 %d 条、转写段 %d 句(%s)", len(caps), sum(len(c.get("segments") or []) for c in caps), who[0].name)
         notes_worker.kick()
@@ -320,6 +383,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         chunk = await request.body()
         if len(chunk) > MAX_AUDIO_CHUNK:
             return _err(413, "too_large")
+        if not archives.exists(who[1].id):
+            return _no_archive()
         r = await asyncio.to_thread(archives.get(who[1].id).put_audio_chunk, capture, offset, total, sha256, chunk)
         if r.get("error") == "offset":
             return JSONResponse(status_code=409, content=r)
@@ -337,6 +402,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         notes, pages, links = _list(obj, "notes"), _list(obj, "pages"), obj.get("links") or []
         if not isinstance(links, list) or len(links) > 20 * SYNC_BATCH:
             raise ArchiveError("links")
+        if not archives.exists(who[1].id):
+            return _no_archive()
         r = await asyncio.to_thread(archives.get(who[1].id).put_records, notes, pages, links)
         log.info("同步:笔记 %d 条、页面 %d 页(%s)", len(notes), len(pages), who[0].name)
         notes_worker.kick()
@@ -414,6 +481,136 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     async def records_around(request: Request, who: tuple[Device, Person] = Depends(caller)):
         return await _tool(request, who, lambda a, o: recordtools.around(
             a, str(o.get("kind") or ""), str(o.get("ref") or ""), _int(o, "atMs"), _int(o, "windowMs", 3 * 60_000)))
+
+    # ---- 电脑自己回答(QA-9、HH-15;ask.py)----
+
+    async def run_ask(person: Person, question: str, conv: str, tz: str | None) -> tuple[int, dict]:
+        """问一次:返回 (HTTP 状态, 内容)。网页(web.py)也用它。"""
+        if not archives.exists(person.id):
+            return 409, {"error": "no_archive", "detail": "nothing kept on this computer"}
+        if model_upstream is None:
+            return 503, {"error": "no_model", "detail": "no model configured on this computer"}
+        archive = archives.get(person.id)
+        settings = await asyncio.to_thread(archive.settings)
+        if notes_worker.remote and not settings.get("notesRemoteAllowed"):
+            return 503, {"error": "no_model_allowed", "detail": "this person does not allow a remote model"}
+        if not tz:
+            tz = await asyncio.to_thread(archive.latest_tz)
+        try:
+            ZoneInfo(tz or "")
+        except Exception:  # noqa: BLE001
+            tz = "Asia/Shanghai"
+        model = await asyncio.to_thread(notes_worker._model_name)
+        if model is None:
+            return 503, {"error": "no_model", "detail": "the model service lists no model"}
+        session = ask_sessions.get(person.id, conv)
+        if session.busy:
+            return 409, {"error": "busy_conversation", "detail": "this conversation is still answering"}
+        loop = asyncio.get_running_loop()
+
+        def call(system: str, user: str) -> str:
+            fut = asyncio.run_coroutine_threadsafe(
+                queue.run(person.id, LIVE, lambda: notes_worker._call(model, system, user)[0]), loop)
+            try:
+                return fut.result(timeout=ASK_CALL_TIMEOUT_S)
+            except Busy:
+                raise ModelError("电脑正忙")
+            except TimeoutError:
+                raise ModelError("模型太久没回")
+
+        session.busy = True
+        try:
+            r = await asyncio.to_thread(AskEngine(archive, tz, call).ask, session, question)
+        finally:
+            session.busy = False
+        return 200, {**r, "conversation": conv, "model": f"pc/{model}", "version": ASK_VERSION}
+
+    app.state.run_ask = run_ask
+    app.state.webauth = webauth
+    app.state.computer_name = cfg.name
+
+    # ---- 网页访问的凭据:本人在手机上设(HH-16;webauth.py)。只收手机,不收浏览器 ----
+
+    def _phone(who) -> bool:
+        return who[0].kind == "phone"
+
+    @app.post("/v1/web/status")
+    async def web_status(who: tuple[Device, Person] = Depends(caller)):
+        return await asyncio.to_thread(webauth.status, who[1].id)
+
+    @app.post("/v1/web/set")
+    async def web_set(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        """一次请求可以带几样:enabled、password{salt,kdf,verifier}、codes[散列]。"""
+        if not _phone(who):
+            return _err(403, "phone_only")
+        o = await _json(request)
+        pid = who[1].id
+        try:
+            if isinstance(o.get("password"), dict):
+                pw = o["password"]
+                await asyncio.to_thread(webauth.set_password, pid, str(pw.get("salt") or ""), dict(pw.get("kdf") or {}),
+                                        str(pw.get("verifier") or ""))
+            if isinstance(o.get("codes"), list):
+                await asyncio.to_thread(webauth.set_codes, pid, [str(h) for h in o["codes"]])
+            if isinstance(o.get("enabled"), bool):
+                await asyncio.to_thread(webauth.set_enabled, pid, o["enabled"])
+        except ValueError as e:
+            return _err(400, "bad_request", str(e))
+        log.info("网页访问:%s 改了%s", who[0].name, "、".join(k for k in ("password", "codes", "enabled") if k in o))
+        return await asyncio.to_thread(webauth.status, pid)
+
+    @app.post("/v1/web/totp/start")
+    async def web_totp_start(who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        from .webauth import totp_uri
+        secret = await asyncio.to_thread(webauth.totp_start, who[1].id)
+        return {"secret": secret, "uri": totp_uri(secret, f"{who[1].name}@{cfg.name}")}
+
+    @app.post("/v1/web/totp/confirm")
+    async def web_totp_confirm(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        o = await _json(request)
+        ok = await asyncio.to_thread(webauth.totp_confirm, who[1].id, str(o.get("code") or "")[:12])
+        return {"ok": ok}
+
+    @app.post("/v1/web/totp/remove")
+    async def web_totp_remove(who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        await asyncio.to_thread(webauth.totp_remove, who[1].id)
+        return {"ok": True}
+
+    @app.post("/v1/web/browsers/revoke")
+    async def web_browser_revoke(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        o = await _json(request)
+        return {"ok": await asyncio.to_thread(webauth.revoke_browser, who[1].id, str(o.get("id") or "")[:32])}
+
+    @app.post("/v1/web/signout-all")
+    async def web_signout_all(who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        await asyncio.to_thread(webauth.signout_all, who[1].id, "phone")
+        return {"ok": True}
+    app.state.ask_sessions = ask_sessions
+
+    @app.post("/v1/ask")
+    async def ask_ep(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        obj = await _json(request)
+        question = str(obj.get("question") or "").strip()[:1000]
+        if not question:
+            return _err(400, "bad_request", "question is empty")
+        conv = str(obj.get("conversation") or "") or uuid.uuid4().hex
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", conv):
+            return _err(400, "bad_request", "bad conversation id")
+        tz = obj.get("tz") if isinstance(obj.get("tz"), str) else None
+        status, body = await run_ask(who[1], question, conv, tz)
+        if status != 200:
+            return _err(status, body["error"], body.get("detail"))
+        return body
 
     @app.exception_handler(ArchiveError)
     async def _archive_err(_request: Request, exc: ArchiveError):

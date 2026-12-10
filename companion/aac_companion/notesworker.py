@@ -49,11 +49,12 @@ class NotesWorker:
 
     def writes_for(self, person_id: str) -> bool:
         """电脑替这个人写不写笔记(手机据此决定自己还写不写,NOTE-12)。"""
-        if not self.enabled:
+        if not self.enabled or not self.archives.exists(person_id):
             return False
-        if not self.remote:
-            return True
-        return bool(self.archives.get(person_id).settings().get("notesRemoteAllowed"))
+        settings = self.archives.get(person_id).settings()
+        if settings.get("archive") == "processing":      # 只处理不留(HH-12):电脑不再积累,手机自己写
+            return False
+        return not self.remote or bool(settings.get("notesRemoteAllowed"))
 
     def kick(self):
         """有新东西进来了:约一分钟后看一遍(这一批交完再写,不一条一条追)。"""

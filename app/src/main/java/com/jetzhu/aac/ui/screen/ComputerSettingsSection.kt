@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -16,6 +17,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,11 +35,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jetzhu.aac.R
 import com.jetzhu.aac.link.LinkCodeScan
 import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.sync.ArchiveLevel
 import com.jetzhu.aac.sync.ComputerCheck
 import com.jetzhu.aac.sync.NetKind
 import com.jetzhu.aac.sync.SyncRunner
@@ -172,7 +176,7 @@ fun ComputerSettingsSection() {
                 style = small, color = dim,
             )
         }
-        if (s.computer != null || identity != null) {
+        if ((s.computer != null || identity != null) && s.level == ArchiveLevel.FULL) {
             Text(stringResource(R.string.sync_pending, s.pendingCaptures, s.pendingAudio, s.pendingNotes), style = small, color = dim)
             if (s.audioHeld && s.pendingAudio > 0) {
                 Text(stringResource(R.string.sync_waiting_audio, Formatter.formatShortFileSize(context, s.pendingAudioBytes)), style = small, color = dim)
@@ -182,6 +186,58 @@ fun ComputerSettingsSection() {
             }
         }
         if (s.net == NetKind.METERED) Text(stringResource(R.string.sync_net_metered), style = small, color = dim)
+        when (s.pcKept) {
+            true -> s.pcStats?.let { Text(stringResource(R.string.pc_archive_has, it.captures, it.segments, it.notes), style = small, color = dim) }
+            false -> Text(stringResource(R.string.pc_archive_none), style = small, color = dim)
+            null -> {}
+        }
+    }
+
+    // ---- 家里共用的电脑(电脑上有不止一个成员时,先看过才交) ----
+    st?.takeIf { it.householdNeeded }?.let { s ->
+        Text(stringResource(R.string.household_waiting), style = small, color = err)
+        Text(stringResource(R.string.household_title), style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.household_body, s.computer.orEmpty(), s.members), style = small)
+        OutlinedButton(
+            onClick = {
+                SyncRunner.setHouseholdAccepted(context)
+                refresh++
+                scope.launch { SyncRunner.runNow(context); refresh++ }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("household_accept"),
+        ) { Text(stringResource(R.string.household_accept)) }
+    }
+
+    // ---- 给电脑多少(HH-12) ----
+    if (identity != null || st?.computer != null) {
+        var level by remember { mutableStateOf(SyncRunner.archiveLevel(context)) }
+        Text(stringResource(R.string.archive_level_title), style = MaterialTheme.typography.bodyMedium)
+        for ((value, title, desc) in listOf(
+            Triple(ArchiveLevel.FULL, R.string.archive_level_full, R.string.archive_level_full_desc),
+            Triple(ArchiveLevel.PROCESSING, R.string.archive_level_processing, R.string.archive_level_processing_desc),
+        )) {
+            Row(
+                Modifier.fillMaxWidth().selectable(selected = level == value, role = Role.RadioButton, onClick = {
+                    if (level != value) {
+                        level = value
+                        SyncRunner.setArchiveLevel(context, value)
+                        refresh++
+                    }
+                }).testTag("archive_level_$value"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = level == value, onClick = null)
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(title), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(desc), style = small, color = dim)
+                }
+            }
+        }
+        Text(stringResource(R.string.archive_level_note), style = small, color = dim)
+        if (level == ArchiveLevel.PROCESSING) {
+            Text(stringResource(R.string.sync_processing), style = small, color = dim)
+            Text(stringResource(R.string.archive_level_back), style = small, color = dim)
+        }
     }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -238,6 +294,9 @@ fun ComputerSettingsSection() {
             },
         )
     }
+
+    // ---- 网页访问(HH-15):认下电脑以后才有 ----
+    if (identity != null || st?.computer != null) WebAccessSection()
 }
 
 /** 同步结果码 → 给人看的一句话。 */
@@ -251,6 +310,7 @@ internal fun syncResultTextOf(context: android.content.Context, code: String?): 
         "other_computer" -> R.string.sync_r_other_computer
         "busy" -> R.string.sync_r_busy
         "no_consent" -> R.string.sync_r_no_consent
+        "household_consent" -> R.string.sync_r_household_consent
         else -> R.string.sync_r_error
     },
 )

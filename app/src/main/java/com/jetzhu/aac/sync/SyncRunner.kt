@@ -37,6 +37,14 @@ data class SyncStatus(
     /** 还没交的文字、音频大概多少字节(估算) */
     val pendingTextBytes: Long,
     val pendingAudioBytes: Long,
+    /** 给电脑多少(HH-12):[ArchiveLevel] */
+    val level: String = ArchiveLevel.FULL,
+    /** 上次 hello:电脑上有没有这个人的归档、有多少;没连上过为 null */
+    val pcKept: Boolean? = null,
+    val pcStats: PcArchiveStats? = null,
+    /** 这台电脑有几个成员;多于 1 个、又没看过"家里共用电脑"的说明时,[householdNeeded] 为 true,同步先停着 */
+    val members: Int = 1,
+    val householdNeeded: Boolean = false,
 )
 
 /** 认一台电脑(扫码 / 粘贴设备码之后)的结果。 */
@@ -69,6 +77,12 @@ object SyncRunner {
     private const val PREFS = "aac_sync"
     private const val AUTO_INTERVAL_MS = 15 * 60_000L
 
+    /**
+     * "家里共用电脑"的说明(HH-10 第 13 节;同意书的一节)的版本:电脑有不止一个成员时,要先在「我的电脑」里看过、同意过,
+     * 记录才交过去。内容有实质变化时 +1。只有自己一个人用的电脑不需要它(同意书第 5 版已经说了主人能打开归档)。
+     */
+    const val HOUSEHOLD_VERSION = 1
+
     private val busy = Mutex()
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running
@@ -83,7 +97,7 @@ object SyncRunner {
         val net = SyncPolicy.current(app)
         if (net == NetKind.NONE) return null
         val allow = SyncPolicy.allowance(net, ApiKeyStore.getSyncTextOnMobile(app))
-        if (!allow.text && !allow.audio) {
+        if ((!allow.text && !allow.audio) || archiveLevel(app) != ArchiveLevel.FULL) {
             val forgotten = withContext(Dispatchers.IO) { AacDatabase.get(app).syncDao().unsyncedForgotten(1) }
             if (forgotten.isEmpty()) return null
         }
@@ -101,7 +115,9 @@ object SyncRunner {
     /** 手机上还有没交给电脑的东西(文字、笔记、音频、忘掉的记号) */
     suspend fun hasPending(app: Context): Boolean = withContext(Dispatchers.IO) {
         val dao = AacDatabase.get(app).syncDao()
-        dao.countTextPending() > 0 || dao.countNotesPending() > 0 || dao.countAudioPending() > 0 ||
+        // 只处理不留时只有忘掉的记号要交
+        (archiveLevel(app) == ArchiveLevel.FULL &&
+            (dao.countTextPending() > 0 || dao.countNotesPending() > 0 || dao.countAudioPending() > 0)) ||
             dao.unsyncedForgotten(1).isNotEmpty()
     }
 
@@ -148,8 +164,13 @@ object SyncRunner {
                 currentCaptureId = { RecordingController.currentCaptureId() },
                 // 每一步(每一块音频)之前都按这一刻的网络再看一次
                 allowance = { SyncPolicy.allowance(SyncPolicy.current(app), textOnMobile || ApiKeyStore.getSyncTextOnMobile(app)) },
-                // HH-6:这个人的选择跟着人走,电脑照它决定替不替这个人写笔记
-                settings = { org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app)) },
+                // HH-6:这个人的选择跟着人走,电脑照它决定替不替这个人写笔记;HH-12:给电脑多少
+                settings = {
+                    org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app))
+                        .put("archive", archiveLevel(app))
+                },
+                level = { archiveLevel(app) },
+                householdOk = { members -> members <= 1 || householdAccepted(app) },
             )
             val hello = syncer.hello().getOrElse { e ->
                 lastError = (e as? SyncError)?.code ?: "error"
@@ -161,8 +182,7 @@ object SyncRunner {
                 Logger.w(TAG, "同步($reason):${t.label} 通到的是另一台电脑,不交")
                 continue
             }
-            prefs.edit().putString("computer_id", hello.computerId).putString("computer", hello.computer)
-                .putString("person", hello.person).putBoolean("pc_writes_notes", hello.pcWritesNotes).apply()
+            rememberHello(prefs, hello)
             val report = syncer.run(hello)
             val result = report.stoppedBy ?: "ok"
             prefs.edit().putString("last_result", result)
@@ -173,7 +193,8 @@ object SyncRunner {
                 }.apply()
             // 有东西因为网络留下了:排一个"连上不计费网络就跑"的一次性任务,App 不在前台、进程被杀了也能补交
             if (report.textHeld || report.audioHeld) SyncJob.scheduleWhenUnmetered(app)
-            Logger.i(TAG, "同步($reason,${t.label}):$result;忘掉 ${report.forgotten} 段、采集 ${report.captures} 条" +
+            Logger.i(TAG, "同步($reason,${t.label}):$result${if (report.notArchiving) "(只处理不留:只交忘掉的记号)" else ""};" +
+                "忘掉 ${report.forgotten} 段、采集 ${report.captures} 条" +
                 "(转写段 ${report.segments} 句)、笔记 ${report.notes}、页面 ${report.pages}、取回电脑写的笔记 ${report.pulledNotes}、" +
                 "页面 ${report.pulledPages}、音频 ${report.audio} 段 " +
                 "${report.audioBytes / 1024} KB${if (report.audioSkippedRelay) ",走中继没传音频" else ""}" +
@@ -184,6 +205,121 @@ object SyncRunner {
         return null
     }
 
+    private fun rememberHello(prefs: android.content.SharedPreferences, hello: SyncHello) {
+        prefs.edit().putString("computer_id", hello.computerId).putString("computer", hello.computer)
+            .putString("person", hello.person).putBoolean("pc_writes_notes", hello.pcWritesNotes)
+            .putBoolean("pc_kept", hello.kept).putInt("pc_members", hello.members)
+            .putString("pc_stats", hello.stats?.toJson()?.toString()).apply()
+    }
+
+    // ---- 给电脑多少(HH-12) ----
+
+    fun archiveLevel(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("archive_level", ArchiveLevel.FULL)
+            ?: ArchiveLevel.FULL
+
+    /** 换档只管以后:电脑上已有的归档原样留着。改回整份归档,手机上还有、还没交过的会交过去。 */
+    fun setArchiveLevel(context: Context, level: String) {
+        require(level == ArchiveLevel.FULL || level == ArchiveLevel.PROCESSING)
+        val app = context.applicationContext
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("archive_level", level)
+            .apply { if (level != ArchiveLevel.FULL) putBoolean("pc_writes_notes", false) }.apply()
+        nextAutoAt = 0L
+        Logger.i(TAG, "给电脑的档改成:$level")
+    }
+
+    fun householdAccepted(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("household_version", 0) >= HOUSEHOLD_VERSION
+
+    fun setHouseholdAccepted(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("household_version", HOUSEHOLD_VERSION).apply()
+        nextAutoAt = 0L
+    }
+
+    /** 连上认下的那台电脑问一次 hello(不交东西):抹掉之前给人看电脑上有多少。连不上 / 是另一台电脑时失败。 */
+    suspend fun pcArchiveInfo(context: Context): Result<SyncHello> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val pinned = prefs.getString("computer_id", null) ?: return@withContext Result.failure(SyncError("no_target"))
+        var last: Throwable = SyncError("no_target")
+        for (t in SyncTransports.candidates(app)) {
+            val syncer = syncerFor(app, t)
+            val hello = syncer.hello().getOrElse { last = it; null } ?: continue
+            if (hello.computerId != pinned) { last = SyncError("other_computer"); continue }
+            rememberHello(prefs, hello)
+            return@withContext Result.success(hello)
+        }
+        Result.failure(last)
+    }
+
+    /**
+     * HH-12「抹掉我在家里电脑上的归档」。连着电脑做、电脑答了才算;成功后这部手机的档改成"只处理不留"
+     * (不然下次同步又全交过去),交过了的记号作废。不和同步同时跑。
+     */
+    suspend fun erasePcArchive(context: Context): Result<PcEraseResult> {
+        val app = context.applicationContext
+        if (!busy.tryLock()) return Result.failure(SyncError("busy_here"))
+        _running.value = true
+        try {
+            return withContext(Dispatchers.IO) {
+                val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val pinned = prefs.getString("computer_id", null) ?: return@withContext Result.failure(SyncError("no_target"))
+                var last: Throwable = SyncError("no_target")
+                for (t in SyncTransports.candidates(app)) {
+                    val syncer = syncerFor(app, t)
+                    val hello = syncer.hello().getOrElse { last = it; null } ?: continue
+                    if (hello.computerId != pinned) { last = SyncError("other_computer"); continue }
+                    val r = syncer.erasePcArchive()
+                    r.onSuccess { res ->
+                        setArchiveLevel(app, ArchiveLevel.PROCESSING)
+                        syncer.resetAfterPcErase(pinned)
+                        prefs.edit().putBoolean("pc_kept", false).putBoolean("pc_writes_notes", false).remove("pc_stats").apply()
+                        Logger.i(TAG, "电脑上的归档抹掉了(${if (res.existed) "原来有" else "本来就没有"});档改成只处理不留")
+                    }.onFailure { last = it; Logger.w(TAG, "抹掉电脑上的归档没成:${(it as? SyncError)?.code}") }
+                    return@withContext r
+                }
+                Result.failure(last)
+            }
+        } finally {
+            _running.value = false
+            busy.unlock()
+        }
+    }
+
+    /** 这部手机上最早还有内容的录音从哪天起(抹掉电脑上的归档前给人看) */
+    suspend fun oldestLocalRecordStart(context: Context): Long? =
+        withContext(Dispatchers.IO) { AacDatabase.get(context.applicationContext).syncDao().oldestLocalRecordStart() }
+
+    /**
+     * 在认下的那台电脑上做一件事:按顺序试每条路,先 hello 核对是同一台,再把这条路交给 [block]。
+     * 网页访问的设置(HH-16,[com.jetzhu.aac.web.WebAccess])用它;它不占同步的锁,不改同步的状态。
+     */
+    suspend fun <T> onPinnedComputer(context: Context, block: suspend (SyncTransport) -> T): Result<T> = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val pinned = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("computer_id", null)
+            ?: return@withContext Result.failure(SyncError("no_target"))
+        var last: Throwable = SyncError("no_target")
+        for (t in SyncTransports.candidates(app)) {
+            val hello = syncerFor(app, t).hello().getOrElse { last = it; null } ?: continue
+            if (hello.computerId != pinned) { last = SyncError("other_computer"); continue }
+            return@withContext try {
+                Result.success(block(t))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+        Result.failure(last)
+    }
+
+    private fun syncerFor(app: Context, t: SyncTransport) = Syncer(
+        AacDatabase.get(app), t, readAudio = { null },
+        settings = {
+            org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app)).put("archive", archiveLevel(app))
+        },
+    )
+
     /**
      * 「我的电脑」替这个人写笔记(上次 hello 说的)时:电脑已经有了的转写到哪一刻为止,在这之前的段留给电脑写(NOTE-12);
      * 电脑不写笔记、或者还没认电脑时为 null。
@@ -192,6 +328,7 @@ object SyncRunner {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean("pc_writes_notes", false) || prefs.getString("computer_id", null) == null) return null
+        if (archiveLevel(app) != ArchiveLevel.FULL) return null
         if (SyncTransports.candidates(app).isEmpty()) return null
         return withContext(Dispatchers.IO) { AacDatabase.get(app).syncDao().oldestUnconfirmedStart() } ?: Long.MAX_VALUE
     }
@@ -220,6 +357,11 @@ object SyncRunner {
                 // 中文一个字 UTF-8 三个字节;每句、每条笔记再加上 JSON 的字段名和时间
                 pendingTextBytes = text.chars * 3 + text.segments * 150L + notes * 2_000L,
                 pendingAudioBytes = dao.pendingAudioBytes(),
+                level = archiveLevel(app),
+                pcKept = if (prefs.contains("pc_kept")) prefs.getBoolean("pc_kept", true) else null,
+                pcStats = prefs.getString("pc_stats", null)?.let { runCatching { PcArchiveStats.from(org.json.JSONObject(it)) }.getOrNull() },
+                members = prefs.getInt("pc_members", 1),
+                householdNeeded = prefs.getInt("pc_members", 1) > 1 && !householdAccepted(app),
             )
         }
     }

@@ -5,7 +5,7 @@
 > 状态:**v1 = 最小同步 POC**(配对 + 推音频切片 + 回写转写)。**v2(2026-12-10,构建顺序第 4 步第 1 段)**:几个人共用一台电脑 ——
 > 成员和设备、每台设备一把钥匙、前门(§3、§3a)、`whoami`、排队和 `429 busy`、模型请求经前门转。
 > **同步(2026-12-10,第 4 步第 2 段,§4a)**:手机把采集、转写、笔记、页面、忘掉的时间段交给本人在电脑上的归档。电脑往手机回送(改进的转写、电脑写的笔记)还没有。
-> **只读的记录工具(2026-12-10,第 4 步第 3 段,§4b)**:手机的问答引擎在电脑上本人的全部记录里检索。电脑上自己跑整个问答(`/v1/ask`)还没有。
+> **只读的记录工具(2026-12-10,第 4 步第 3 段,§4b)**:手机的问答引擎在电脑上本人的全部记录里检索。电脑上自己跑整个问答见 §4d(2026-12-10)。
 
 ## 0. 设计原则:镜像 `CloudSttProvider`
 
@@ -168,16 +168,40 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
 
 ### `POST /v1/sync/hello`
 ```json
-请求 → { "settings": { "notesRemoteAllowed": true } }          // 可以不带;带了电脑就记在这个人的归档里(HH-6)
+请求 → { "settings": { "notesRemoteAllowed": true, "archive": "full" } }   // 可以不带;带了电脑就记在这个人的归档里(HH-6)
 200 → { "archive": 1, "computer": "Jet-PC", "id": "<实例 id>", "person": "妈妈", "device_id": "<hex>",
-        "max_chunk": 1048576, "batch": 200, "stats": { "captures": 0, "segments": 0, "audio": 0, … },
-        "notes": { "pc": true } }
+        "max_chunk": 1048576, "batch": 200, "stats": { "captures": 0, "segments": 0, "audio": 0, … } | null,
+        "level": "full", "kept": true, "members": 1, "notes": { "pc": true } }
 ```
-- `settings` 是这个人的选择,只用于这个人的归档。现在只有 `notesRemoteAllowed`(电脑的模型是外面的服务时,允不允许它看这个人的转写写笔记)。
-  电脑没收到过就当不允许。
+- `settings` 是这个人的选择,只用于这个人的归档。`notesRemoteAllowed`:电脑的模型是外面的服务时,允不允许它看这个人的转写写笔记;
+  电脑没收到过就当不允许。`archive`:给这台电脑多少(HH-12)——`full` 整份归档(默认;没带的老版本 App 也按它),
+  `processing` 只处理不留。
+- **归档只由 hello 建,而且只在 `full` 时建。** `processing` 时电脑不替这个人建归档;已经有的原样留着(换档只管以后),
+  `kept` 说电脑上现在有没有这个人的归档,`stats` 是它的数量(没有归档为 `null`)。
+- `members` = 这台电脑上有几个成员。多于 1 个时,手机要先让人看过"家里共用的电脑"的说明(第 13 节)才交记录,
+  在那之前只交忘掉的记号。老版本的电脑不带这一项,手机当 1。
 - `notes.pc` = 电脑会替这个人写笔记:电脑配了模型、没关掉写笔记(`AAC_COMPANION_NOTES=0`),而且模型是本机 / 自己网里的
   (`AAC_COMPANION_MODEL_REMOTE` 不为 1),或者这个人允许了远程模型。手机据此只给电脑还没有的那段时间写临时稿(records.md §6)。
 旧版前门(没有归档)答 `404`:手机说"那台电脑上没有归档功能"。
+
+**只处理不留时手机交什么**:只交忘掉的记号(电脑上以前存着的那部分照着删);采集、笔记、音频都不交,也不取电脑写的。
+笔记由手机自己写(`notes.pc` 为 false)。
+
+**交记录的三个端点(captures、audio、records)在这个人没有归档时答 `409 no_archive`**,不替人建一个:
+归档被抹掉以后,半路上的同步不会把它建回来。`forget` 在没有归档时把记号都算照办了(没有要删的)。
+
+### `POST /v1/archive/erase` — 抹掉我在这台电脑上的归档(HH-12)
+```json
+请求 → { "confirm": "erase-my-archive" }
+200  → { "erased": true, "existed": true, "stats": { "captures": 12, "segments": 340, "notes": 5, "audio": 9, … } }   // 抹掉以前的数量
+200  → { "erased": false, "existed": false }                                                                  // 本来就没有
+400  → { "error": "confirm" }                                                                                 // 没带确认
+```
+- 只抹钥匙认出的这个人的。先删包着数据密钥的 `key.json`(之后剩下的文件谁也打不开),再删整个目录;内存里的索引一起丢掉。
+- 要连着电脑做,电脑答了才算;连不上就失败,**不排队等以后做**(悄悄排着的删除比做不了更糟)。
+- 手机收到 200 以后:这部手机的档改成"只处理不留"(不然下次同步又全交过去);手机上"交过了"的记号全部作废
+  (`textConfirmedAt`、`audioConfirmedAt`、`notes/pages.syncedAt`),取回的序号从头来(新的归档序号从头编)。
+  以后改回整份归档,手机上还有的会重新交。忘掉的记号不动。
 
 ### `POST /v1/sync/forget`
 ```json
@@ -259,6 +283,24 @@ body = 解密后的音频原样(`application/octet-stream`),一块不超过 `max
 **手机怎么用(`ask/HybridAskTools.kt`)**:时间轴在"电脑还没确认文字的采集里最早的开始时间"处切开,之前的问电脑(包括手机为了存储预算删掉的),
 之后的问手机(正在录的、还没同步的)。只问同步时认下的那台电脑。电脑连不上或中途断了,这次对话整段只问手机,回答上写明
 "只查了手机上有的"(STO-6)。出处来自电脑的,出处框向电脑要那一刻前后的原话。
+
+## 4d. 电脑自己回答;网页访问的设置(v2,2026-12-10)
+
+### `POST /v1/ask` — 在电脑上问(需钥匙)
+`{question, conversation?, tz?}` → `{answer, found, citations[{number, handle, kind, startMs, endMs, text, label, ref}], unknownHandles, uncited, toolCalls, elapsedMs, coverage: "pc", conversation}`。
+问答的循环、工具、提示词(`protocol/prompts/aac-ask-N.txt`)和手机上一样;追问带上回的 `conversation`(只在电脑内存里,30 分钟不用就丢,忘掉、抹掉时也丢)。
+没有归档 `409 no_archive`;没有模型 `503 no_model`;模型在外面、本人没允许 `503 no_model_allowed`(HH-6)。网页上的提问走同一个函数。
+
+### `/v1/web/*` — 网页访问的凭据(需钥匙,**只有种类为手机的设备**能调,浏览器调不了:`403`)
+- `POST /v1/web/status` → `{enabled, password, codesLeft, totp, browsers[{id, name, created, lastSeen}], log[{at, event, method, browser, source}]}`
+- `POST /v1/web/set` `{enabled?, password?: {salt, kdf: {name: "pbkdf2-sha256", iter}, verifier}, codes?: [10 个 sha256 hex]}` → 同 status。
+  `verifier` = SHA-256(HMAC-SHA256(PBKDF2(口令, salt, iter), "aac-web-login")),hex;口令本身不出手机。
+  抄写码:20 个 Crockford base32 字符(19 个随机 + 1 个校验:`Σ(i+1)·值 mod 32`),散列 = SHA-256("aac-web-code:" + 规整后的码)。新的一组替换旧的一组。
+- `POST /v1/web/totp/start` → `{secret, uri}`(RFC 6238,SHA-1,6 位,30 秒);`POST /v1/web/totp/confirm {code}` → `{ok}`;`POST /v1/web/totp/remove`
+- `POST /v1/web/browsers/revoke {id}` → `{ok}`;`POST /v1/web/signout-all`
+
+凭据存在 `data/web/<成员>.sealed`,用归档的主钥匙封着;日志里不出现口令、码、验证值和密钥。
+网页本身是另一个只听 `127.0.0.1` 的端口(`AAC_COMPANION_WEB_PORT`,默认 8770,0 = 关),不走前门的钥匙,规则见 docs/household-design.md 13.4。
 
 ## 5. 错误约定
 - `401` 鉴权失败(无/错 token;或 `/v1/pair` 错 PIN → `bad_pin`)。

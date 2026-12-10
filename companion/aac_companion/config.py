@@ -12,7 +12,8 @@ from pathlib import Path
 # data/ 在 companion/ 下(.gitignore 已忽略 companion/data/)
 _PKG_DIR = Path(__file__).resolve().parent
 COMPANION_DIR = _PKG_DIR.parent
-DATA_DIR = COMPANION_DIR / "data"
+# AAC_COMPANION_DATA_DIR:测试用(管理命令的测试在临时目录里跑);平时不设
+DATA_DIR = Path(os.environ["AAC_COMPANION_DATA_DIR"]) if os.environ.get("AAC_COMPANION_DATA_DIR") else COMPANION_DIR / "data"
 
 
 def _default_name() -> str:

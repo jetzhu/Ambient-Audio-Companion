@@ -194,7 +194,7 @@ cmd_build() {
 
 cmd_companion_test() {
   [ -x companion/.venv/bin/python ] || die "没有 companion 虚拟环境,先跑 'bash scripts/dev.sh setup'"
-  ( cd companion && .venv/bin/python -m tests.smoke_test && .venv/bin/python -m tests.link_test && .venv/bin/python -m tests.household_test && .venv/bin/python -m tests.archive_test && .venv/bin/python -m tests.recordtools_test && .venv/bin/python -m tests.notewriter_test )
+  ( cd companion && .venv/bin/python -m tests.smoke_test && .venv/bin/python -m tests.link_test && .venv/bin/python -m tests.household_test && .venv/bin/python -m tests.archive_test && .venv/bin/python -m tests.recordtools_test && .venv/bin/python -m tests.notewriter_test && .venv/bin/python -m tests.people_test && .venv/bin/python -m tests.timeresolve_test && .venv/bin/python -m tests.ask_test && .venv/bin/python -m tests.web_test )
   # 碰头点只依赖 aiohttp,借 companion 的虚拟环境跑它的自检;没装 aiohttp(没装直连的依赖)就跳过
   if companion/.venv/bin/python -c "import aiohttp" 2>/dev/null; then
     companion/.venv/bin/python meeting-point/selftest.py

@@ -22,7 +22,39 @@ data class SyncHello(
     val computerId: String, val computer: String, val person: String, val maxChunk: Int, val batch: Int,
     /** 电脑替这个人写笔记(NOTE-11):手机只给电脑还没有的那段时间写临时稿 */
     val pcWritesNotes: Boolean = false,
+    /** 电脑上有这个人的归档(HH-12:只处理不留、或者抹掉了以后为 false;老版本的电脑不说,算 true) */
+    val kept: Boolean = true,
+    /** 这台电脑上有几个成员(多于 1 个时先要看过"家里共用电脑"的说明);老版本的电脑不说,算 1 */
+    val members: Int = 1,
+    /** 电脑上这个人的归档有多少(只有数字);没有归档为 null */
+    val stats: PcArchiveStats? = null,
 )
+
+/** 电脑上一个人的归档有多少(hello 和抹掉的应答里带的,只有数字)。 */
+data class PcArchiveStats(
+    val captures: Int, val segments: Int, val notes: Int, val audio: Int, val audioBytes: Long,
+    val firstMs: Long?, val lastMs: Long?,
+) {
+    fun toJson(): JSONObject = JSONObject().put("captures", captures).put("segments", segments).put("notes", notes)
+        .put("audio", audio).put("audioBytes", audioBytes).put("firstMs", firstMs ?: JSONObject.NULL).put("lastMs", lastMs ?: JSONObject.NULL)
+
+    companion object {
+        fun from(o: JSONObject?): PcArchiveStats? = o?.let {
+            PcArchiveStats(
+                it.optInt("captures"), it.optInt("segments"), it.optInt("notes"), it.optInt("audio"), it.optLong("audioBytes"),
+                if (it.isNull("firstMs")) null else it.optLong("firstMs"), if (it.isNull("lastMs")) null else it.optLong("lastMs"),
+            )
+        }
+    }
+}
+
+/** 给这台电脑多少(HH-12)。不连电脑是第三档,不在这里。 */
+object ArchiveLevel {
+    /** 整份归档(默认):转写、笔记、音频都存在电脑上 */
+    const val FULL = "full"
+    /** 只处理不留:电脑替你转写、答问题,但不再存你新交的东西;已经存着的原样留着 */
+    const val PROCESSING = "processing"
+}
 
 /** 一次同步做了什么(只有数量,不含内容)。 */
 data class SyncReport(
@@ -44,9 +76,14 @@ data class SyncReport(
     /** 从电脑取回、收下的笔记和页面(电脑写的,§4c) */
     var pulledNotes: Int = 0,
     var pulledPages: Int = 0,
+    /** 这部手机选的是"只处理不留"(HH-12):只交了忘掉的记号 */
+    var notArchiving: Boolean = false,
     /** 中途出错停下的原因;null = 做完了 */
     var stoppedBy: String? = null,
 )
+
+/** 「抹掉我在电脑上的归档」的结果:电脑上本来有没有、抹掉以前有多少。 */
+data class PcEraseResult(val existed: Boolean, val stats: PcArchiveStats?)
 
 /**
  * 一次同步的步骤(protocol/sync-protocol.md §4a)。顺序有讲究:
@@ -75,9 +112,13 @@ class Syncer(
     private val settleMs: Long = SETTLE_MS,
     /** 这一刻允许交什么(看现在的网络和设置) */
     private val allowance: () -> SyncAllowance = { SyncAllowance.ALL },
-    /** 这个人的选择,在 hello 里交给电脑(HH-6),如 notesRemoteAllowed */
+    /** 这个人的选择,在 hello 里交给电脑(HH-6),如 notesRemoteAllowed、archive(HH-12 的档) */
     private val settings: () -> JSONObject? = { null },
     private val store: RecordStore = RecordStore(db),
+    /** 给电脑多少(HH-12):只处理不留时只交忘掉的记号 */
+    private val level: () -> String = { ArchiveLevel.FULL },
+    /** 这台电脑有几个成员时,还没看过"家里共用电脑"的说明([members] > 1 且返回 false):只交忘掉的记号 */
+    private val householdOk: (members: Int) -> Boolean = { true },
 ) {
     /** 最近一次应答是不是走的中继:是就不开始传音频(不然第一块已经从中继过去了) */
     private var lastRelayed = false
@@ -96,7 +137,9 @@ class Syncer(
                 else Result.success(
                     SyncHello(o.getString("id"), o.optString("computer"), o.optString("person"),
                         o.optInt("max_chunk", 1024 * 1024).coerceIn(64 * 1024, 1024 * 1024), o.optInt("batch", 200),
-                        pcWritesNotes = o.optJSONObject("notes")?.optBoolean("pc", false) == true),
+                        pcWritesNotes = o.optJSONObject("notes")?.optBoolean("pc", false) == true,
+                        kept = o.optBoolean("kept", true), members = o.optInt("members", 1).coerceAtLeast(1),
+                        stats = PcArchiveStats.from(o.optJSONObject("stats"))),
                 )
             }
             401 -> Result.failure(SyncError("unauthorized"))
@@ -115,6 +158,12 @@ class Syncer(
         lastRelayed = helloRelayed
         try {
             pushForgotten(report)
+            when {
+                level() != ArchiveLevel.FULL -> { report.notArchiving = true; return report }
+                !householdOk(hello.members) -> { report.stoppedBy = "household_consent"; return report }
+                // 电脑说它没有归档(比如刚抹掉、又没改回整份归档):不交,免得交到一半被拒
+                !hello.kept -> { report.stoppedBy = "no_archive"; return report }
+            }
             if (allowance().text) {
                 pushCaptures(report, hello.batch.coerceAtMost(50))
                 pushRecords(report, hello.batch.coerceAtMost(50))
@@ -139,6 +188,35 @@ class Syncer(
             report.stoppedBy = "error"
         }
         return report
+    }
+
+    /**
+     * HH-12「抹掉我在家里电脑上的归档」:要连着电脑才做,电脑答了才算 —— 连不上就失败,不排队等以后。
+     * 成功后由调用的人把档改成"只处理不留"、清掉同步的记号([resetAfterPcErase])。
+     */
+    suspend fun erasePcArchive(): Result<PcEraseResult> = try {
+        val r = transport.post("/v1/archive/erase", JSON, JSONObject().put("confirm", "erase-my-archive").toString().toByteArray(), 120_000)
+        when (r.status) {
+            200 -> JSONObject(r.text).let { Result.success(PcEraseResult(it.optBoolean("existed"), PcArchiveStats.from(it.optJSONObject("stats")))) }
+            401 -> Result.failure(SyncError("unauthorized"))
+            404 -> Result.failure(SyncError("old_computer"))          // 电脑上的前门是旧版,没有这一项
+            else -> Result.failure(SyncError("http_${r.status}"))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(SyncError("unreachable", e))
+    }
+
+    /**
+     * 电脑上的归档抹掉以后:手机上"交过了"的记号都作废(那份已经没了),取回的位置从头来(新的归档序号从头编)。
+     * 档已经是"只处理不留",所以不会马上又交过去;以后改回整份归档,手机上还有的会重新交。忘掉的记号不动。
+     */
+    suspend fun resetAfterPcErase(computerId: String) {
+        dao.clearCaptureConfirmations()
+        dao.clearNotesSynced()
+        dao.clearPagesSynced()
+        db.searchDao().deleteMeta(MetaKeys.pullCursor(computerId))
     }
 
     // ---- 1. 忘掉的时间段 ----
