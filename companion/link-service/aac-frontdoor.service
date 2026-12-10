@@ -1,0 +1,26 @@
+# AAC 前门(companion)的 systemd 用户服务(不需要 root)。install.sh 会把 @DEST@ / @DATA@ 换成实际的值。
+# 设备发来的一切都先进前门:按钥匙认出设备和成员,再转写(经排队)或转给本机的模型服务。
+# 默认只听本机(127.0.0.1:8765):设备从外面经直连服务进来;要让局域网里的手机直接连,在 frontdoor.env 里改 AAC_COMPANION_HOST。
+# 设置在 @DEST@/frontdoor.env 里,只有自己能读。
+[Unit]
+Description=AAC front door (who is this device; queue; model service behind it)
+After=network-online.target
+Wants=network-online.target
+Before=aac-link.service
+
+[Service]
+WorkingDirectory=@DEST@
+EnvironmentFile=@DEST@/frontdoor.env
+ExecStart=@DEST@/.venv/bin/python -m aac_companion
+Restart=always
+RestartSec=5
+Nice=5
+MemoryMax=600M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@DATA@
+
+[Install]
+WantedBy=default.target

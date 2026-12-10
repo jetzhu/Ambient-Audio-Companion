@@ -36,6 +36,10 @@ log = logging.getLogger("aac.link")
 
 ALLOWED_METHODS = {"GET", "POST"}
 FORWARD_REQUEST_HEADERS = {"authorization", "content-type", "accept"}
+# 转给前门时加上的两个头(server.py):手机带来的同名头一律去掉,只有这里填的算数
+LINK_AUTH_HEADER = "x-aac-link-auth"
+LINK_DEVICE_HEADER = "x-aac-device"
+REGISTRY_POLL_S = 2.0               # 多久看一次成员和设备名单变没变(作废一台设备几秒内生效)
 FORWARD_RESPONSE_HEADERS = {"content-type"}
 MAX_REQUEST_BODY = 2 * 1024 * 1024
 MAX_OPEN_REQUESTS = 8
@@ -54,8 +58,10 @@ DEFAULT_ICE_SKIP = "100.64.0.0/10,fd7a:115c:a1e0::/48"
 @dataclass(frozen=True)
 class LinkSettings:
     mailbox: str                    # 碰头点地址
-    secret: str                     # 配对密钥
-    upstream: str                   # 请求转给谁(本机的模型服务)
+    secret: str | None              # 升级前整台电脑共用的配对密钥(没有成员名单时才用;有名单时每台设备一把,见 household.py)
+    upstream: str                   # 请求直接转给谁(本机的模型服务)。设了前门就不用它
+    frontdoor: str | None = None    # 前门(companion)地址,如 https://127.0.0.1:8765。设了就转给前门,由前门认人、再转给模型
+    frontdoor_fp: str | None = None # 前门证书的 SHA-256 指纹(hex);连前门时钉住它
     stun_public: list[str] = field(default_factory=list)   # 先用的 STUN 服务器(公共的)
     stun_own: list[str] = field(default_factory=list)      # 公共的一个都问不到时才用的(自己的)
     allow: list[str] = field(default_factory=lambda: ["/v1/"])
@@ -66,6 +72,8 @@ class LinkSettings:
     invite: str | None = None       # 碰头点的邀请码(碰头点的主人发的);有它才能用中继
 
     def link_code(self) -> str:
+        if not self.secret:
+            raise ValueError("没有共用的配对密钥")
         return linkcode.make(self.mailbox, self.secret, self.stun_public, self.invite, self.stun_own)
 
 
@@ -91,10 +99,21 @@ def load_settings(data_dir: Path, env=os.environ) -> LinkSettings:
         raise ValueError("AAC_LINK_MAILBOX 要以 https:// 开头")
     port = (env.get("AAC_LINK_PORT") or "").strip()
     stun_public, stun_own = load_stun(env)
+    frontdoor = (env.get("AAC_LINK_FRONTDOOR") or "").strip().rstrip("/") or None
+    frontdoor_fp = None
+    if frontdoor:
+        if not frontdoor.startswith("https://"):
+            raise ValueError("AAC_LINK_FRONTDOOR 要以 https:// 开头(前门只开 HTTPS)")
+        frontdoor_fp = cert_fingerprint(data_dir)
+        if frontdoor_fp is None:
+            raise ValueError("找不到前门的证书(data/cert.pem):先启动一次前门(python -m aac_companion)")
+    secret_path = data_dir / "link_secret.txt"
     return LinkSettings(
         mailbox=mailbox,
-        secret=load_or_create_secret(data_dir),
+        secret=secret_path.read_text().strip() if secret_path.exists() else None,
         upstream=(env.get("AAC_LINK_UPSTREAM") or "http://127.0.0.1:11434").strip().rstrip("/"),
+        frontdoor=frontdoor,
+        frontdoor_fp=frontdoor_fp,
         stun_public=stun_public,
         stun_own=stun_own,
         link_port=int(port) if port else None,
@@ -103,6 +122,16 @@ def load_settings(data_dir: Path, env=os.environ) -> LinkSettings:
         gather_timeout=float(env.get("AAC_LINK_GATHER_TIMEOUT") or 2.0),
         invite=load_invite(data_dir, env),
     )
+
+
+def cert_fingerprint(data_dir: Path) -> str | None:
+    """前门的自签证书(data/cert.pem)的 SHA-256 指纹;没有返回 None。"""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    path = data_dir / "cert.pem"
+    if not path.exists():
+        return None
+    return x509.load_pem_x509_certificate(path.read_bytes()).fingerprint(hashes.SHA256()).hex()
 
 
 def load_stun(env=os.environ) -> tuple[list[str], list[str]]:
@@ -170,15 +199,16 @@ def check_path(path: str, prefixes: list[str]) -> str | None:
 class Forwarder:
     """一部手机发来的请求,不管它走的是哪条路(打洞直连的数据通道,或者中继通道):收齐、检查、转给上游、把应答送回去。"""
 
-    def __init__(self, service: "LinkService", sid: str):
+    def __init__(self, service: "LinkService", sid: str, link: "DeviceLink"):
         self.service = service
         self.sid = sid
+        self.link = link            # 这条连接是用哪台设备的钥匙通过验证的
         self.requests: dict[int, dict] = {}
         self.tasks: set[asyncio.Task] = set()
         self.t0 = time.monotonic()
 
     def tag(self) -> str:
-        return f"[{self.sid[:6]}]"
+        return f"[{self.sid[:6]} {self.link.device_id[:6]}]"
 
     def ms(self) -> int:
         return int((time.monotonic() - self.t0) * 1000)
@@ -229,11 +259,21 @@ class Forwarder:
             return await refuse(413, "request body too large")
         raw_headers = head.get("headers") if isinstance(head.get("headers"), dict) else {}
         headers = {str(k): str(v) for k, v in raw_headers.items() if str(k).lower() in FORWARD_REQUEST_HEADERS}
-        url = yarl.URL(self.service.settings.upstream + path, encoded=True)
+        s = self.service.settings
+        ssl = None
+        if s.frontdoor:
+            # 转给前门:"是谁"由这里按钥匙认出来的设备说了算,手机带来的 authorization 不往后传
+            headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+            headers[LINK_AUTH_HEADER] = self.service.link_auth
+            headers[LINK_DEVICE_HEADER] = self.link.device_id
+            url = yarl.URL(s.frontdoor + path, encoded=True)
+            ssl = aiohttp.Fingerprint(bytes.fromhex(s.frontdoor_fp)) if s.frontdoor_fp else False
+        else:
+            url = yarl.URL(s.upstream + path, encoded=True)
         sent = 0
         try:
             async with self.service.http.request(method, url, data=body if body else None, headers=headers,
-                                                 allow_redirects=False) as resp:
+                                                 allow_redirects=False, ssl=ssl) as resp:
                 out_headers = {k.lower(): v for k, v in resp.headers.items() if k.lower() in FORWARD_RESPONSE_HEADERS}
                 await send(P.frame_json(P.RES_HEAD, rid, {"status": resp.status, "headers": out_headers}))
                 async for data in resp.content.iter_any():  # 收到多少转多少(流式应答不会被攒着)
@@ -256,8 +296,8 @@ class Forwarder:
 class Session(Forwarder):
     """一条手机打洞连上来的连接,和在它的数据通道上跑着的请求。"""
 
-    def __init__(self, service: "LinkService", sid: str, stun: Choice):
-        super().__init__(service, sid)
+    def __init__(self, service: "LinkService", sid: str, stun: Choice, link: "DeviceLink"):
+        super().__init__(service, sid, link)
         self.stun = stun        # 这条连接问的是哪个 STUN、是哪一档
         # aioice 只用一个 STUN 服务器,所以给它的是挑好的那一个(stun.py)。
         # 不用 STUN 时也要给一个空列表:给 None 的话 aiortc 会自己去用它内置的默认服务器
@@ -311,13 +351,23 @@ class Session(Forwarder):
 class RelaySession(Forwarder):
     """一部经中继连进来的手机。碰头点只是搬运;密钥协商和加解密在 relay.py。"""
 
+    ws = None
+
+    async def close(self) -> None:
+        """设备作废时:断开这条中继连接(run 里的收消息循环随之结束,收尾在那边做)。"""
+        for t in list(self.tasks):
+            t.cancel()
+        if self.ws is not None:
+            await self.ws.close()
+
     async def run(self, ws, client_hello: bytes) -> None:
         service = self.service
+        self.ws = ws
         service.relay_sessions.add(self)          # 握手中的也算一条,免得一堆半开的连接挤进来
         stream = None
         try:
             try:
-                stream = await accept(ws, client_hello, service.pairing.relay_psk)
+                stream = await accept(ws, client_hello, self.link.pairing.relay_psk)
             except (SealError, asyncio.TimeoutError) as exc:
                 log.info("%s 中继:握手没通过(%s),关掉", self.tag(), exc or type(exc).__name__)
                 return
@@ -345,10 +395,29 @@ class RelaySession(Forwarder):
                 log.info("%s 中继:连接结束(+%d ms)", self.tag(), self.ms())
 
 
+class DeviceLink:
+    """一台设备在碰头点上的那一份:它的钥匙推出来的信箱名和密钥,和替它等着的任务。"""
+
+    def __init__(self, device_id: str, name: str, key: str):
+        self.device_id = device_id
+        self.name = name
+        self.key = key
+        self.pairing = Pairing(key)
+        self.tasks: list[asyncio.Task] = []
+
+
 class LinkService:
-    def __init__(self, settings: LinkSettings):
+    def __init__(self, settings: LinkSettings, registry=None):
+        """registry:成员和设备名单(household.Registry)。给了就替名单上每台有钥匙的设备在碰头点上等着;
+        没给(测试、升级前的用法)就只用 settings.secret 那一把。"""
         self.settings = settings
-        self.pairing = Pairing(settings.secret)
+        self.registry = registry
+        self.links: dict[str, DeviceLink] = {}
+        self.link_auth = ""
+        if settings.frontdoor:
+            from ..server import load_or_create_link_auth
+            from ..config import DATA_DIR
+            self.link_auth = load_or_create_link_auth(registry.dir if registry is not None else DATA_DIR)
         self.stun_chooser = StunChooser(settings.stun_public, settings.stun_own)
         self.sessions: dict[str, Session] = {}
         self.relay_sessions: set[RelaySession] = set()
@@ -399,11 +468,11 @@ class LinkService:
         timeout = aiohttp.ClientTimeout(total=UPSTREAM_TIMEOUT_S, connect=10)
         async with aiohttp.ClientSession(timeout=timeout) as self.http:
             box = MailboxClient(s.mailbox, self.http, s.invite)
-            topic = self.pairing.offer_topic
             if s.link_port and self.lan_ip:
                 pin_link_port(asyncio.get_running_loop(), self.lan_ip, s.link_port)
                 log.info("ICE 用 UDP %d 端口(路由器要把它转发到这台电脑)", s.link_port)
-            log.info("直连服务启动:请求转给 %s(只允许 %s),碰头点 %s", s.upstream, s.allow, urlsplit(s.mailbox).hostname)
+            target = f"前门 {s.frontdoor}(由前门认人,再转给模型)" if s.frontdoor else f"{s.upstream}(直接给模型,前面没有前门)"
+            log.info("直连服务启动:请求转给 %s(只允许 %s),碰头点 %s", target, s.allow, urlsplit(s.mailbox).hostname)
             if s.stun_public or s.stun_own:
                 log.info("STUN:公共的 %d 个(先用),自己的 %d 个(公共的一个都问不到时才用);每条连接建之前先问一遍",
                          len(self.stun_chooser.public), len(self.stun_chooser.own))
@@ -415,46 +484,82 @@ class LinkService:
             else:
                 log.warning("打洞直连的密钥交换:%s 太旧,做不了抗量子混合(要 4.1 以上:pip install -U cryptography pyopenssl);"
                             "连接照常能用,用的是经典的密钥交换", library)
-            relay_tasks = []
-            if s.invite:
-                relay_tasks = [asyncio.ensure_future(self.relay_listen(n)) for n in range(RELAY_LISTENERS)]
-            else:
+            if not s.invite:
                 log.info("没有配邀请码(AAC_LINK_INVITE):只有打洞这一条路,打不通时没有中继可用")
-            announced = False
             try:
                 while True:
-                    self.ready.set()
-                    try:
-                        # 刚启动(或刚连回来)时只等 1 秒:马上就能知道碰头点通不通,而不是 25 秒以后
-                        blob = await box.get(topic, wait=25 if announced else 1)
-                    except asyncio.CancelledError:
-                        raise
-                    except MailboxRefused as exc:
-                        why = "邀请码无效或已被作废(AAC_LINK_INVITE)" if exc.status == 401 else f"状态 {exc.status}"
-                        log.info("碰头点不让进:%s,30 秒后再试", why)
-                        announced = False
-                        await asyncio.sleep(30)
-                        continue
-                    except Exception as exc:
-                        log.info("碰头点连不上(%s),3 秒后再试", type(exc).__name__)
-                        announced = False
-                        await asyncio.sleep(3)
-                        continue
-                    if not announced:
-                        log.info("已经在碰头点上等着手机来连")
-                        announced = True
-                    if blob is not None:
-                        asyncio.ensure_future(self.answer(box, topic, blob))
+                    self.reconcile(box)
+                    await asyncio.sleep(REGISTRY_POLL_S)
             finally:
-                for task in relay_tasks:
-                    task.cancel()
-                for session in list(self.sessions.values()):
-                    await session.close()
+                for link in list(self.links.values()):
+                    await self.drop(link)
 
-    async def relay_listen(self, n: int) -> None:
+    def wanted(self) -> dict[str, tuple[str, str]]:
+        """现在该替哪些设备等着:设备 id → (名字, 钥匙)。"""
+        if self.registry is not None:
+            return {d.id: (d.name, d.key) for d in self.registry.link_devices()}
+        if self.settings.secret:
+            from ..household import device_id_of
+            return {device_id_of(self.settings.secret): ("直连码", self.settings.secret)}
+        return {}
+
+    def reconcile(self, box: MailboxClient) -> None:
+        """名单上新加的设备开始等;作废的、去掉的马上停,它正连着的也断开。"""
+        want = self.wanted()
+        for dev_id, link in list(self.links.items()):
+            if dev_id not in want or want[dev_id][1] != link.key:
+                log.info("设备 %s(%s)作废了或者换了钥匙:不再等它,它正连着的断开", dev_id[:6], link.name)
+                asyncio.ensure_future(self.drop(link))
+        per_device = RELAY_LISTENERS if len(want) <= 4 else 1   # 碰头点每个邀请码最多 8 条等着的中继连接
+        for dev_id, (name, key) in want.items():
+            if dev_id in self.links:
+                continue
+            link = self.links[dev_id] = DeviceLink(dev_id, name, key)
+            link.tasks.append(asyncio.ensure_future(self.offer_loop(box, link)))
+            if self.settings.invite:
+                link.tasks += [asyncio.ensure_future(self.relay_listen(link, n)) for n in range(per_device)]
+            log.info("在碰头点上替设备 %s(%s)等着", dev_id[:6], name)
+
+    async def drop(self, link: DeviceLink) -> None:
+        self.links.pop(link.device_id, None)
+        for t in link.tasks:
+            t.cancel()
+        for session in [x for x in self.sessions.values() if x.link is link]:
+            await session.close()
+        for session in [x for x in self.relay_sessions if x.link is link]:
+            await session.close()
+
+    async def offer_loop(self, box: MailboxClient, link: DeviceLink) -> None:
+        topic = link.pairing.offer_topic
+        announced = False
+        while True:
+            self.ready.set()
+            try:
+                # 刚启动(或刚连回来)时只等 1 秒:马上就能知道碰头点通不通,而不是 25 秒以后
+                blob = await box.get(topic, wait=25 if announced else 1)
+            except asyncio.CancelledError:
+                raise
+            except MailboxRefused as exc:
+                why = "邀请码无效或已被作废(AAC_LINK_INVITE)" if exc.status == 401 else f"状态 {exc.status}"
+                log.info("碰头点不让进:%s,30 秒后再试", why)
+                announced = False
+                await asyncio.sleep(30)
+                continue
+            except Exception as exc:
+                log.info("碰头点连不上(%s),3 秒后再试", type(exc).__name__)
+                announced = False
+                await asyncio.sleep(3)
+                continue
+            if not announced:
+                log.info("已经在碰头点上等着设备 %s 来连", link.device_id[:6])
+                announced = True
+            if blob is not None:
+                asyncio.ensure_future(self.answer(box, link, topic, blob))
+
+    async def relay_listen(self, link: DeviceLink, n: int) -> None:
         """中继这条路:保持一条 WebSocket 在碰头点的中继上等着;有手机被接过来就服务它,同时换一条新的继续等。只往外连。"""
         s = self.settings
-        url = relay_url(s.mailbox, self.pairing.relay_topic, "listen")
+        url = relay_url(s.mailbox, link.pairing.relay_topic, "listen")
         announced = False
         while True:
             try:
@@ -497,13 +602,13 @@ class LinkService:
                 await ws.close()
                 continue
             self.relay_count += 1
-            session = RelaySession(self, f"r{self.relay_count:05d}")
+            session = RelaySession(self, f"r{self.relay_count:05d}", link)
             asyncio.ensure_future(session.run(ws, msg.data))
 
-    async def answer(self, box: MailboxClient, topic: str, blob: bytes) -> None:
+    async def answer(self, box: MailboxClient, link: DeviceLink, topic: str, blob: bytes) -> None:
         t0 = time.monotonic()
         try:
-            offer = self.pairing.open("offer", topic, blob)
+            offer = link.pairing.open("offer", topic, blob)
             sid = str(offer["sid"])
             bytes.fromhex(sid)
             offer_sdp = str(offer["sdp"])
@@ -521,15 +626,15 @@ class LinkService:
             oldest = min(self.sessions.values(), key=lambda x: x.t0)
             log.info("%s 连接太多,最老的这条让位", oldest.tag())
             await oldest.close()
-        session = self.sessions[sid] = Session(self, sid, stun)
+        session = self.sessions[sid] = Session(self, sid, stun, link)
         log.info("%s 收到 offer(时钟差 %.3f 秒,对方的候选地址:%s)", session.tag(), offer["skew_s"],
                  candidate_summary(offer_sdp))
         try:
             await session.pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
             await session.pc.setLocalDescription(await session.pc.createAnswer())  # 这一步会把候选地址收齐
             sdp, public_note = await self.public_candidates(session.pc.localDescription.sdp, stun.url)
-            answer_topic = self.pairing.answer_topic(sid)
-            await box.post(answer_topic, self.pairing.seal("answer", answer_topic, sid, sdp))
+            answer_topic = link.pairing.answer_topic(sid)
+            await box.post(answer_topic, link.pairing.seal("answer", answer_topic, sid, sdp))
             log.info("%s answer 已放到碰头点(%d ms;STUN:%s;自己的候选地址:%s;公网地址:%s)", session.tag(),
                      (time.monotonic() - t0) * 1000, stun.describe(), candidate_summary(sdp), public_note)
         except Exception as exc:

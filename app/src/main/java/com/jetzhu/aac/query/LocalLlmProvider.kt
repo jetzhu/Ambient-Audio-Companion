@@ -230,9 +230,17 @@ class LocalLlmProvider(
             if (cfg.model.isBlank()) return emptyList()
             return cfg.addresses.mapNotNull { address ->
                 (LocalLlmEndpoint.parse(address) as? LocalLlmEndpoint.Parsed.Ok)
-                    ?.let { LocalLlmProvider(it.chatUrl, cfg.model.trim(), cfg.apiKey) }
+                    ?.let { LocalLlmProvider(it.chatUrl, cfg.model.trim(), bearerFor(cfg)) }
             }
         }
+
+        /**
+         * 走地址时带的 key:用户填了就用他填的;没填、但有设备码时,用从设备钥匙推出来的 token ——
+         * 地址指着家里电脑的前门时,前门靠它认出是哪台设备(household.py)。
+         */
+        internal fun bearerFor(cfg: LocalLlmConfig): String? =
+            cfg.apiKey?.takeIf { it.isNotBlank() }
+                ?: com.jetzhu.aac.link.LinkCode.parse(cfg.linkCode)?.takeIf { it.version == 2 }?.httpToken()
 
         /** 配置能用就造一个 provider(用第一个可用的地址,不探测);没有可用的地址或没填模型返回 null。 */
         fun from(cfg: LocalLlmConfig): LocalLlmProvider? = perAddress(cfg).firstOrNull()

@@ -109,17 +109,37 @@ export AAC_LINK_STUN_OWN=stun:example.org:3478              # 自己的 STUN(可
 export AAC_LINK_UPSTREAM=http://127.0.0.1:11434             # 请求转给谁(默认就是这个,Ollama 的地址)
 # 邀请码:写在 data/link_invite.txt 里(一行,只有自己能读),或者放在环境变量 AAC_LINK_INVITE 里
 .venv/bin/python -m aac_companion.link run                  # 启动(前台)
-.venv/bin/python -m aac_companion.link code --qr            # 把直连码显示成二维码,手机上点「扫码填入直连码」
-.venv/bin/python -m aac_companion.link code --qr-png f.png  # …或者存成图片(扫完就删)
-.venv/bin/python -m aac_companion.link code                 # …或者写到 data/link-code.txt(不显示),自己复制过去
-.venv/bin/python -m aac_companion.link code --print         # …或者直接显示那一串字
-.venv/bin/python -m aac_companion.link new-secret           # 换配对密钥(原来的直连码全部作废)
+.venv/bin/python -m aac_companion devices add <成员> --qr   # 给一台新设备发设备码(见下一节),手机上点「扫码填入直连码」
 .venv/bin/python -m aac_companion.link stun                 # 把配好的 STUN 都问一遍:哪些答了、多快,这会儿会用哪一档
 ```
 
-**常驻运行**(开机自己起来,不用开着终端):`bash link-service/install.sh install`(systemd 用户服务 `aac-link.service`,
-装到 `~/srv/aac-link`;设置写在那里的 `link.env` 里,只有自己能读,不进仓库;配对密钥和邀请码仍用这里的 `data/`)。
-`install.sh status | restart | stop | logs | uninstall`。改了 `aac_companion/link/` 的代码要再跑一次 `install`。
+`link code` 只再给出**升级前那把整台电脑共用的密钥**的直连码(还没作废时);`link new-secret` 不再用了,换钥匙就是作废旧设备、发新设备码。
+
+### 几个人共用一台电脑:成员和设备(2026-12-10)
+
+电脑上有一份**成员**名单,每个成员有自己的**设备**,每台设备一把钥匙。设备从哪条路进来都先到**前门**(就是上面的 companion),
+前门按钥匙认出是哪台设备、算在谁名下。设计见 [`../docs/household-design.md`](../docs/household-design.md),协议见 `protocol/sync-protocol.md` §3、§3a。
+
+```bash
+.venv/bin/python -m aac_companion people add 妈妈            # 加成员(只要一个名字,没有账号和口令)
+.venv/bin/python -m aac_companion devices add 妈妈 --name "Pixel 4"   # 发设备码,默认写到 data/device-code.txt(只有自己能读,用完删)
+.venv/bin/python -m aac_companion devices add 妈妈 --qr       # …或者显示成二维码(和直连码一样是钥匙)
+.venv/bin/python -m aac_companion devices list               # 谁有几台设备、最后什么时候连上;提醒还在用旧式共用密钥的
+.venv/bin/python -m aac_companion devices revoke "Pixel 4"   # 作废:前门马上不认,直连服务几秒内断开它
+.venv/bin/python -m aac_companion people remove 妈妈          # 先作废这个成员的全部设备,再从名单里去掉
+.venv/bin/python -m aac_companion --pair 妈妈                 # 局域网 PIN 配对:窗口为这个成员开
+```
+
+- 手机填了设备码后,设置 →「测试 · 自己的模型」会写出"已连到「电脑名」,身份:成员名"。
+- 直连服务要转给前门:`AAC_LINK_FRONTDOOR=https://127.0.0.1:8765`(前门的自签证书按指纹钉住)。不设就照旧直接转给模型服务,那时认不出是谁。
+- 前门把模型请求转给 `AAC_COMPANION_MODEL_UPSTREAM`(如 `http://127.0.0.1:11434`),设备的钥匙不往后传。
+- 转写和模型请求经排队:有人在等的先做,同一档里按成员轮流;排满了答 `429 busy`,手机过会儿再来。
+- **从旧版升级**:第一次启动时自动建一个成员(名字取电脑的名字),原来 PIN 配对的手机和用共用直连码的手机都挂在它名下,不用重新配对。
+
+**常驻运行**(开机自己起来,不用开着终端):`bash link-service/install.sh install` 装两个 systemd 用户服务:
+直连服务 `aac-link.service` 和前门 `aac-frontdoor.service`(只听本机),都装到 `~/srv/aac-link`;
+设置写在那里的 `link.env` 和 `frontdoor.env` 里,只有自己能读,不进仓库;成员和设备名单、邀请码仍用这里的 `data/`。
+`install.sh status | admin <people|devices …> | restart | stop | logs [行数] [frontdoor] | uninstall`。改了代码要再跑一次 `install`。
 
 其它环境变量见 `aac_companion/link/__main__.py`(路由器做了端口转发时填 `AAC_LINK_PORT`,有公网域名时填 `AAC_LINK_PUBLIC_NAME`)。
 

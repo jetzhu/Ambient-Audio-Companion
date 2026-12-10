@@ -35,19 +35,18 @@ class Config:
     cert_file: str       # 自签 TLS 证书路径(slice 4)
     key_file: str        # 私钥路径
     cert_fp: str         # 证书 SHA-256 指纹(hex);配对时回带,手机 pin(§5.2)
-
-    @property
-    def data_dir(self) -> Path:
-        return DATA_DIR
+    data_dir: Path = DATA_DIR   # 测试用临时目录;平时就是 companion/data
 
 
-def load() -> Config:
+def load(data_dir: Path | None = None) -> Config:
+    """data_dir:测试用临时目录(不碰 companion/data 里真的配对和设备)。"""
     from .cert import generate_or_load_cert
     from .identity import load_or_create_instance_id  # 局部 import,避免循环
 
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    instance_id = load_or_create_instance_id(DATA_DIR)
-    cert_file, key_file, cert_fp = generate_or_load_cert(DATA_DIR, instance_id)
+    data_dir = data_dir or DATA_DIR
+    data_dir.mkdir(parents=True, exist_ok=True)
+    instance_id = load_or_create_instance_id(data_dir)
+    cert_file, key_file, cert_fp = generate_or_load_cert(data_dir, instance_id)
     return Config(
         host=os.environ.get("AAC_COMPANION_HOST", "0.0.0.0"),
         port=int(os.environ.get("AAC_COMPANION_PORT", "8765")),
@@ -60,4 +59,5 @@ def load() -> Config:
         cert_file=cert_file,
         key_file=key_file,
         cert_fp=cert_fp,
+        data_dir=data_dir,
     )

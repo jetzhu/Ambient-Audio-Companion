@@ -528,4 +528,6 @@
     <string name="set_calls_task_translate">翻译</string>
     <string name="set_calls_task_test">连通测试</string>
     <string name="set_calls_task_other">其他</string>
+    <string name="set_local_llm_whoami">已连到「%1$s」,身份:%2$s</string>
+    <string name="set_local_llm_whoami_unknown">这台电脑没有说你是谁(它的前门没开,或者这个设备码已经作废)</string>
 </resources>

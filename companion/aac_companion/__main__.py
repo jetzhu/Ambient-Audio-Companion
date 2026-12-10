@@ -8,6 +8,10 @@
   AAC_COMPANION_MODEL    faster-whisper 模型尺寸(默认 base)
   AAC_COMPANION_COMPUTE  faster-whisper 精度(默认 int8)
   AAC_COMPANION_PIN      固定配对 PIN(默认每次启动随机)
+  AAC_COMPANION_MODEL_UPSTREAM  本机的模型服务(OpenAI 兼容),如 http://127.0.0.1:11434;前门把设备的模型请求转给它
+  AAC_COMPANION_MODEL_KEY       模型服务要的 key(没有就不填)
+
+管理命令(people / devices / usage)见 admin.py:python -m aac_companion help
 """
 from __future__ import annotations
 
@@ -32,10 +36,18 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+    if len(sys.argv) > 1 and sys.argv[1] in ("people", "devices", "usage", "help", "-h", "--help"):
+        from .admin import main as admin_main
+        sys.exit(admin_main(sys.argv[1:]))
     cfg = load()
-    # --pair:强制开配对窗口(即使已有配对设备)。默认仅首启(无设备)自动开窗。
+    # --pair [成员]:强制开配对窗口(即使已有设备),配上的设备归这个成员。默认仅首启(还没有任何设备)自动开窗。
     force_pair = "--pair" in sys.argv
-    app = create_app(cfg, force_pair_window=force_pair)
+    pair_person = None
+    if force_pair:
+        at = sys.argv.index("--pair")
+        if at + 1 < len(sys.argv) and not sys.argv[at + 1].startswith("--"):
+            pair_person = sys.argv[at + 1]
+    app = create_app(cfg, force_pair_window=force_pair, pair_person=pair_person)
     # uvicorn 自己装 SIGINT/SIGTERM;lifespan 负责起停 mDNS。
     # slice 4:自签 HTTPS(手机按指纹 pin,见 §5.2)
     uvicorn.run(

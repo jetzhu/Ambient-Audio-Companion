@@ -959,6 +959,16 @@ fun SettingsScreen() {
                                 ?.takeIf { ok && paths > 1 }
                             testMessage = if (used != null) context.getString(R.string.set_local_llm_used, msg, used) else msg
                             testing = false
+                            // 设备码:再问一句前门"我是谁",写明连到了哪台电脑、算在谁名下
+                            val code = LinkCode.parse(cfg.linkCode)
+                            if (ok && code?.version == 2) {
+                                scope.launch {
+                                    val who = com.jetzhu.aac.query.Whoami.overLink(context, code)
+                                    testMessage = (testMessage ?: "") + "\n" + if (who != null)
+                                        context.getString(R.string.set_local_llm_whoami, who.computer, who.person)
+                                    else context.getString(R.string.set_local_llm_whoami_unknown)
+                                }
+                            }
                         })
                 }
             }

@@ -36,6 +36,32 @@ class LinkProtocolTest {
         assertEquals("example.org", back.mailboxHost)
     }
 
+    /**
+     * 设备码(aaclink2.,每台设备一把钥匙):电脑端 linkcode.make_device_code 生成的样本;
+     * 设备 id 和 token 的推导和电脑端 household.py 用同一组样本(companion/tests/household_test.py)。
+     */
+    @Test
+    fun deviceCode_fromTheComputer_andWhatItsKeyDerives() {
+        val c = LinkCode.parse(DEVICE_CODE)!!
+        assertEquals(2, c.version)
+        assertEquals("https://example.org/aac-mailbox", c.mailbox)
+        assertEquals(SECRET, c.secret)
+        assertEquals("aacinv1.TTTTTTTTTTTTTTTTTTTTTTTT", c.invite)
+        assertEquals("0123456789abcdef0123456789abcdef", c.computerId)
+        assertEquals("测试电脑", c.computerName)
+        assertEquals("d553386e1af0100fd3200b5617100552", c.deviceId())
+        assertEquals("v36Ma36TYt8ilWiyx_gcKf-mnCjAkwry8m4LV_TP_3M", c.httpToken())
+        // 编回去还是设备码;旧的直连码照旧是 1,也不会多出电脑的 id
+        assertEquals(2, LinkCode.parse(c.encode())!!.version)
+        val old = LinkCode.parse(LinkCode("https://example.org/x", SECRET, emptyList()).encode())!!
+        assertEquals(1, old.version)
+        assertNull(old.computerId)
+        // 设备码里电脑 id 不像样就不认那一项(码本身照样能用)
+        val odd = LinkCode.PREFIX_V2 + Base64.getUrlEncoder().withoutPadding().encodeToString(
+            """{"m":"https://example.org/x","s":"$SECRET","t":[],"c":"not an id"}""".toByteArray())
+        assertNull(LinkCode.parse(odd)!!.computerId)
+    }
+
     @Test
     fun linkCode_carriesTheInvitationCode() {
         val c = LinkCode("https://example.org/aac-mailbox", SECRET, emptyList(), "aacinv1.TTTTTTTTTTTTTTTTTTTTTTTT")
@@ -287,6 +313,7 @@ class LinkProtocolTest {
 
     private companion object {
         /** 测试密钥:字节 0..31 */
+        const val DEVICE_CODE = "aaclink2.eyJtIjoiaHR0cHM6Ly9leGFtcGxlLm9yZy9hYWMtbWFpbGJveCIsInMiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4IiwidCI6WyJzdHVuOnN0dW4uZXhhbXBsZS5vcmc6MzQ3OCJdLCJjIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJuIjoi5rWL6K-V55S16ISRIiwiaSI6ImFhY2ludjEuVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUIn0"
         const val SECRET = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
         const val OFFER_TOPIC = "86fa1aa7f1d909956680a1b492650d8cf8428ba5"
         const val SID = "00112233445566778899aabbccddeeff"

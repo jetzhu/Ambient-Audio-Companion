@@ -19,6 +19,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
+# 成员和设备名单在 data/ 里(第一次启动时要迁移、要加锁),只有这一处可写
+ReadWritePaths=@DATA@
 
 [Install]
 WantedBy=default.target

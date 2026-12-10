@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# AAC 直连服务:装成开机自启的常驻服务(systemd 用户服务,不需要 root)。
-# 手机经直连(打洞或中继)连到这台电脑,这台电脑把 /v1/ 下的模型请求转给自己的模型服务(AAC_LINK_UPSTREAM)。
+# AAC 直连服务和前门:装成开机自启的常驻服务(systemd 用户服务,不需要 root)。
+# 手机经直连(打洞或中继)连到这台电脑;直连服务按钥匙认出是哪台设备,转给前门(aac-frontdoor.service,只听本机);
+# 前门认出成员,再把模型请求转给本机的模型服务(AAC_COMPANION_MODEL_UPSTREAM)。
 #
-#   bash companion/link-service/install.sh install   装或更新:拷一份代码到 $AAC_LINK_DEST,建虚拟环境,启用并(重新)启动
+#   bash companion/link-service/install.sh install   装或更新:拷一份代码到 $AAC_LINK_DEST,建虚拟环境,启用并(重新)启动两个服务
 #   bash companion/link-service/install.sh status    在不在跑、开机会不会自己起来、最近连上的手机
-#   bash companion/link-service/install.sh restart | stop | logs [行数] | uninstall
+#   bash companion/link-service/install.sh admin people|devices|usage …   管理成员和设备(读 link.env 里的碰头点设置,好生成设备码)
+#   bash companion/link-service/install.sh restart | stop | logs [行数] [frontdoor] | uninstall
 #
-# 第一次 install 之前,把设置写进 $AAC_LINK_DEST/link.env(install 会建一个只有自己能读的空模板):
-#   AAC_LINK_MAILBOX=https://<你的域名>/aac-mailbox
-#   AAC_LINK_UPSTREAM=http://127.0.0.1:11434          (请求转给谁;局域网里的模型服务也行)
+# 第一次 install 之前,把设置写进 $AAC_LINK_DEST/link.env 和 frontdoor.env(install 会建只有自己能读的模板):
+#   link.env:      AAC_LINK_MAILBOX=https://<你的域名>/aac-mailbox
+#                  AAC_LINK_FRONTDOOR=https://127.0.0.1:8765      (转给前门;不设就照旧直接转给 AAC_LINK_UPSTREAM)
+#   frontdoor.env: AAC_COMPANION_MODEL_UPSTREAM=http://127.0.0.1:11434   (模型服务;局域网里的也行)
+#                  AAC_COMPANION_HOST=127.0.0.1                    (只听本机;设备从外面经直连服务进来)
 #   AAC_LINK_STUN_OWN / AAC_LINK_PORT / AAC_LINK_PUBLIC_NAME …(含义见 python -m aac_companion.link 的说明)
 # 这个文件不在仓库里:里面有自己的域名,不要提交。
 #
-# 配对密钥和邀请码不拷:$AAC_LINK_DEST/data 是指向仓库里 companion/data 的链接,
-# 这样在仓库里换密钥(new-secret)以后服务用的也是新的,手机上的直连码只有一份对得上的。
+# 成员和设备名单、钥匙、邀请码不拷:$AAC_LINK_DEST/data 是指向仓库里 companion/data 的链接,
+# 两个服务和管理命令看的是同一份名单(作废一台设备几秒内两个服务都不认它)。
 # 服务跑的是装过去的那份代码:改了仓库里的代码,要再跑一次 install 才生效。
 #
 #   AAC_LINK_DEST   装到哪里,默认 ~/srv/aac-link
@@ -22,6 +26,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPANION="$(cd "$HERE/.." && pwd)"
 DEST="${AAC_LINK_DEST:-$HOME/srv/aac-link}"
 UNIT="aac-link.service"
+FRONT="aac-frontdoor.service"
 UNIT_DIR="$HOME/.config/systemd/user"
 # systemctl --user 要找到"这个用户自己的"会话(见 meeting-point/install.sh 同样的处理)
 if [ -d "/run/user/$(id -u)" ]; then
@@ -32,13 +37,12 @@ say() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 sc()  { systemctl --user "$@"; }
 
-# 直连服务只用到这几个包(不装 faster-whisper 那些重的);版本跟仓库里 companion/.venv 的一致
-DEPS="aiortc aioice aiohttp yarl cryptography pyOpenSSL segno"
+# 直连服务和前门用到的包(不装 faster-whisper 那些重的:前门默认用 stub 转写);版本跟仓库里 companion/.venv 的一致
+DEPS="aiortc aioice aiohttp yarl cryptography pyOpenSSL segno fastapi uvicorn zeroconf"
 
 cmd_install() {
   command -v systemctl >/dev/null || die "这台机器没有 systemd,请用别的办法常驻运行 python -m aac_companion.link run"
-  [ -f "$COMPANION/data/link_secret.txt" ] || die "还没有配对密钥:先在仓库里跑一次 bash scripts/dev.sh companion-link code"
-  mkdir -p "$DEST" "$UNIT_DIR"
+  mkdir -p "$DEST" "$UNIT_DIR" "$COMPANION/data"
   if [ ! -f "$DEST/link.env" ]; then
     umask 077
     printf '%s\n' "# AAC 直连服务的设置(见 companion/link-service/install.sh 开头)。只有自己能读。" \
@@ -46,13 +50,19 @@ cmd_install() {
     die "建好了 $DEST/link.env 模板:填好 AAC_LINK_MAILBOX 等设置后再跑一次 install"
   fi
   chmod 600 "$DEST/link.env"
+  if [ ! -f "$DEST/frontdoor.env" ]; then
+    ( umask 077
+      printf '%s\n' "# AAC 前门的设置(见 companion/link-service/install.sh 开头)。只有自己能读。" \
+        "AAC_COMPANION_HOST=127.0.0.1" "AAC_COMPANION_PORT=8765" "AAC_COMPANION_MODEL_UPSTREAM=http://127.0.0.1:11434" > "$DEST/frontdoor.env" )
+    say "建好了 $DEST/frontdoor.env(只听本机,模型服务默认 http://127.0.0.1:11434;要改就改它再 restart)"
+  fi
+  chmod 600 "$DEST/frontdoor.env"
   grep -qE '^AAC_LINK_MAILBOX=https://' "$DEST/link.env" || die "$DEST/link.env 里还没填 AAC_LINK_MAILBOX(要以 https:// 开头)"
 
   say "==> 拷代码"
   rm -rf "$DEST/aac_companion.new"
   mkdir -p "$DEST/aac_companion.new"
-  install -m 644 "$COMPANION/aac_companion/__init__.py" "$COMPANION/aac_companion/config.py" "$DEST/aac_companion.new/"
-  cp -r "$COMPANION/aac_companion/link" "$DEST/aac_companion.new/link"
+  cp -r "$COMPANION/aac_companion/." "$DEST/aac_companion.new/"
   find "$DEST/aac_companion.new" -name __pycache__ -prune -exec rm -rf {} +
   rm -rf "$DEST/aac_companion"
   mv "$DEST/aac_companion.new" "$DEST/aac_companion"
@@ -73,40 +83,56 @@ cmd_install() {
     "$DEST/.venv/bin/python" -m pip install -q -r "$pins"
   fi
   # config.py 把 data/ 放在包的上一级:aac_companion 在 $DEST 下,data 就是 $DEST/data(上面那个链接)
-  ( cd "$DEST" && .venv/bin/python -c "import aac_companion.link.service, aac_companion.config as c; assert str(c.DATA_DIR) == '$DEST/data', c.DATA_DIR" ) \
+  ( cd "$DEST" && .venv/bin/python -c "import aac_companion.link.service, aac_companion.server, aac_companion.config as c; assert str(c.DATA_DIR) == '$DEST/data', c.DATA_DIR" ) \
     || die "装好的代码导入失败"
 
-  sed -e "s|@DEST@|$DEST|g" "$HERE/$UNIT" > "$UNIT_DIR/$UNIT"
-  # ProtectHome=read-only 下服务只读;配对密钥在仓库里,也只读就够了
+  # ProtectHome=read-only 下服务只读,只有名单所在的 data/(仓库里那个真目录)可写
+  local data; data="$(readlink -f "$COMPANION/data")"
+  for u in "$FRONT" "$UNIT"; do
+    sed -e "s|@DEST@|$DEST|g" -e "s|@DATA@|$data|g" "$HERE/$u" > "$UNIT_DIR/$u"
+  done
   sc daemon-reload
-  sc enable "$UNIT" >/dev/null 2>&1
+  sc enable "$FRONT" "$UNIT" >/dev/null 2>&1
+  sc restart "$FRONT"
+  local port; port="$(grep -E '^AAC_COMPANION_PORT=' "$DEST/frontdoor.env" | cut -d= -f2- || true)"
+  for _ in $(seq 1 30); do
+    ( exec 3<>"/dev/tcp/127.0.0.1/${port:-8765}" ) 2>/dev/null && break
+    sleep 0.5
+  done
   sc restart "$UNIT"
   for _ in $(seq 1 20); do
-    journalctl --user -u "$UNIT" -n 30 --no-pager 2>/dev/null | grep -q "已经在碰头点上等着手机来连" && break
+    journalctl --user -u "$UNIT" -n 30 --no-pager 2>/dev/null | grep -q "已经在碰头点上等着" && break
     sleep 0.5
   done
   cmd_status
 }
 
 cmd_status() {
-  say "服务:        $(sc is-active "$UNIT" 2>/dev/null || true)"
-  say "开机自启:    $(sc is-enabled "$UNIT" 2>/dev/null || true)"
+  say "直连服务:    $(sc is-active "$UNIT" 2>/dev/null || true)(开机自启:$(sc is-enabled "$UNIT" 2>/dev/null || true))"
+  say "前门:        $(sc is-active "$FRONT" 2>/dev/null || true)(开机自启:$(sc is-enabled "$FRONT" 2>/dev/null || true))"
   local linger; linger="$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || true)"
   if [ "$linger" = yes ]; then say "不登录也启动: 是(linger 已开)"
   else say "不登录也启动: 否 —— 要开机就自己起来,跑一次: loginctl enable-linger \"$USER\""; fi
-  # 只报"转给哪里"的协议和端口,不报域名
-  local up; up="$(grep -E '^AAC_LINK_UPSTREAM=' "$DEST/link.env" 2>/dev/null | cut -d= -f2- || true)"
-  say "请求转给:    ${up:-(默认 http://127.0.0.1:11434)}"
-  say "等手机来连:  $(journalctl --user -u "$UNIT" -n 200 --no-pager 2>/dev/null | grep -c '已经在碰头点上等着手机来连' || true) 次(最近 200 行日志里)"
+  # 只报"转给哪里",不报域名
+  local fd up; fd="$(grep -E '^AAC_LINK_FRONTDOOR=' "$DEST/link.env" 2>/dev/null | cut -d= -f2- || true)"
+  up="$(grep -E '^AAC_LINK_UPSTREAM=' "$DEST/link.env" 2>/dev/null | cut -d= -f2- || true)"
+  if [ -n "$fd" ]; then say "直连转给:    前门 $fd"
+  else say "直连转给:    ${up:-http://127.0.0.1:11434}(直接给模型,前面没有前门 —— 在 link.env 里设 AAC_LINK_FRONTDOOR)"; fi
+  say "模型服务:    $(grep -E '^AAC_COMPANION_MODEL_UPSTREAM=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || echo '(没配)')"
+  say "在碰头点上替设备等着: 最近一次启动以来开始等了 $(journalctl --user -u "$UNIT" -n 300 --no-pager 2>/dev/null | grep -c '在碰头点上替设备' || true) 台"
 }
 
 case "${1:-status}" in
   install)   cmd_install ;;
   status)    cmd_status ;;
-  restart)   sc restart "$UNIT"; sleep 2; cmd_status ;;
-  stop)      sc stop "$UNIT"; cmd_status ;;
-  logs)      journalctl --user -u "$UNIT" -n "${2:-50}" --no-pager ;;
-  uninstall) sc disable --now "$UNIT" 2>/dev/null || true; rm -f "$UNIT_DIR/$UNIT"; sc daemon-reload
+  restart)   sc restart "$FRONT"; sleep 2; sc restart "$UNIT"; sleep 2; cmd_status ;;
+  stop)      sc stop "$UNIT" "$FRONT"; cmd_status ;;
+  logs)      if [ "${3:-}" = frontdoor ]; then journalctl --user -u "$FRONT" -n "${2:-50}" --no-pager
+             else journalctl --user -u "$UNIT" -n "${2:-50}" --no-pager; fi ;;
+  admin)     shift
+             # 设备码要碰头点的设置:从 link.env 读(不显示)
+             ( set -a; . "$DEST/link.env"; set +a; cd "$DEST" && .venv/bin/python -m aac_companion "$@" ) ;;
+  uninstall) sc disable --now "$UNIT" "$FRONT" 2>/dev/null || true; rm -f "$UNIT_DIR/$UNIT" "$UNIT_DIR/$FRONT"; sc daemon-reload
              say "服务已去掉。装的那份在 $DEST(里面的 link.env 有自己的设置),不要了可以自己删。" ;;
-  *) die "用法: install.sh install|status|restart|stop|logs|uninstall" ;;
+  *) die "用法: install.sh install|status|admin …|restart|stop|logs [行数] [frontdoor]|uninstall" ;;
 esac

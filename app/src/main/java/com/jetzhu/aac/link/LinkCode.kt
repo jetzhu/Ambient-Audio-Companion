@@ -22,6 +22,10 @@ import java.util.Base64
  * 格式:`aaclink1.` + base64url(JSON `{"m": 碰头点, "s": 密钥, "t": [公共的 stun…], "i": 邀请码, "f": [自己的 stun…]}`)。
  * `i` 和 `f` 没有就不写。早先的直连码没有 `f`,`t` 里是什么就先用什么。
  *
+ * **设备码**(`aaclink2.`,2026-12-09 起;几个人共用一台电脑,docs/household-design.md 第 5 节):字段一样,
+ * `s` 是电脑给**这台设备**发的钥匙(不再是整台电脑共用的),另加 `c`(电脑的实例 id)和 `n`(电脑的名字)。
+ * 设备 id 和 HTTPS 上的 token 都从这把钥匙推出来([deviceId]、[httpToken]),和电脑端 household.py 同一套。
+ *
  * **直连码就是钥匙**:拿到它的人能冒充手机去连那台电脑。不写日志,界面上不显示全文。
  */
 class LinkCode(
@@ -35,12 +39,27 @@ class LinkCode(
     val invite: String? = null,
     /** 自己的 STUN 服务器:[stun] 里的一个都问不到时才用 */
     val stunOwn: List<String> = emptyList(),
+    /** 1 = 整台电脑共用一把密钥的直连码;2 = 每台设备一把钥匙的设备码 */
+    val version: Int = 1,
+    /** 设备码里写着的电脑实例 id 和名字(直连码里没有) */
+    val computerId: String? = null,
+    val computerName: String? = null,
 ) {
+    /** 设备 id:两头各自从钥匙算出来(household.device_id_of) */
+    fun deviceId(): String = Sealing.hex(derive("device/id")).take(32)
+
+    /** 这台设备在 HTTPS 上用的 bearer token(household.http_token_of)。**是钥匙**,不写日志。 */
+    fun httpToken(): String = B64_ENCODE.encodeToString(derive("http/token"))
+
+    private fun derive(label: String): ByteArray =
+        Sealing.hkdf(decodeBase64Url(secret), "p2plink-proto/v1".toByteArray(), label.toByteArray())
+
     /** 界面上给用户看的:碰头点的主机名 */
     val mailboxHost: String get() = mailbox.toHttpUrlOrNull()?.host ?: mailbox
 
     fun encode(): String =
-        PREFIX + B64_ENCODE.encodeToString(JSON.encodeToString(Wire(mailbox, secret, stun, invite, stunOwn)).toByteArray())
+        (if (version == 2) PREFIX_V2 else PREFIX) +
+            B64_ENCODE.encodeToString(JSON.encodeToString(Wire(mailbox, secret, stun, invite, stunOwn, computerId, computerName)).toByteArray())
 
     @Serializable
     private class Wire(
@@ -49,10 +68,13 @@ class LinkCode(
         @SerialName("t") val stun: List<String> = emptyList(),
         @SerialName("i") val invite: String? = null,
         @SerialName("f") val stunOwn: List<String> = emptyList(),
+        @SerialName("c") val computerId: String? = null,
+        @SerialName("n") val computerName: String? = null,
     )
 
     companion object {
         const val PREFIX = "aaclink1."
+        const val PREFIX_V2 = "aaclink2."
 
         /** 最多认几个 STUN 服务器:公共的,自己的 */
         private const val MAX_STUN = 4
@@ -72,16 +94,22 @@ class LinkCode(
          */
         fun parse(text: String?): LinkCode? {
             val raw = text?.trim().orEmpty()
-            if (!raw.startsWith(PREFIX)) return null
+            val version = when {
+                raw.startsWith(PREFIX) -> 1
+                raw.startsWith(PREFIX_V2) -> 2
+                else -> return null
+            }
             return try {
-                val wire = JSON.decodeFromString<Wire>(String(decodeBase64Url(raw.removePrefix(PREFIX))))
+                val wire = JSON.decodeFromString<Wire>(String(decodeBase64Url(raw.substring(PREFIX.length))))
                 val url = wire.mailbox.trim().trimEnd('/').toHttpUrlOrNull() ?: return null
                 if (!url.isHttps && !LocalLlmEndpoint.isPrivateHost(url.host)) return null
                 if (decodeBase64Url(wire.secret).size < 32) return null
                 val stun = wire.stun.map { it.trim() }.filter { STUN_URL.matches(it) }.distinct().take(MAX_STUN)
                 val stunOwn = wire.stunOwn.map { it.trim() }.filter { STUN_URL.matches(it) && it !in stun }.distinct().take(MAX_STUN_OWN)
                 val invite = wire.invite?.trim()?.takeIf { INVITE.matches(it) }
-                LinkCode(url.toString().trimEnd('/'), wire.secret, stun, invite, stunOwn)
+                val computerId = wire.computerId?.trim()?.takeIf { version == 2 && it.matches(Regex("[0-9a-f]{8,64}")) }
+                val computerName = wire.computerName?.trim()?.take(60)?.takeIf { version == 2 && it.isNotEmpty() }
+                LinkCode(url.toString().trimEnd('/'), wire.secret, stun, invite, stunOwn, version, computerId, computerName)
             } catch (e: Exception) { // 不是 base64 / 不是 JSON
                 null
             }

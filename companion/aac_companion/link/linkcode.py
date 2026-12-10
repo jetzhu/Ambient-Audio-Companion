@@ -1,4 +1,8 @@
-"""直连码:手机 App 需要的全部东西,打包成一串字,用户复制到 App 的设置里。
+"""直连码 / 设备码:手机 App 需要的全部东西,打包成一串字,用户复制(或扫码)到 App 的设置里。
+
+    aaclink2.<base64url(JSON {"m", "s", "t", "i", "f", 再加 "c": 这台电脑的实例 id, "n": 这台电脑的名字})>
+        设备码(2026-12-09 起):`devices add` 给每台设备发一个,"s" 是**这台设备自己的钥匙**(household.py)。
+        设备 id 和 HTTPS 上的 token 都从这把钥匙推出来,不另外写进码里。
 
     aaclink1.<base64url(JSON {"m": 碰头点地址, "s": 配对密钥, "t": [公共的 STUN…], "i": 碰头点的邀请码, "f": [自己的 STUN…]})>
 
@@ -16,6 +20,7 @@ import json
 from .sealing import decode_secret
 
 PREFIX = "aaclink1."
+PREFIX_V2 = "aaclink2."
 
 
 def make(mailbox: str, secret: str, stun: list[str], invite: str | None = None, stun_own: list[str] | None = None) -> str:
@@ -29,12 +34,26 @@ def make(mailbox: str, secret: str, stun: list[str], invite: str | None = None, 
     return PREFIX + base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
 
 
+def make_device_code(mailbox: str, key: str, stun: list[str], invite: str | None, stun_own: list[str] | None,
+                     instance_id: str, computer_name: str) -> str:
+    """一台设备的设备码。和直连码一样**是钥匙**。"""
+    decode_secret(key)
+    fields = {"m": mailbox.rstrip("/"), "s": key.rstrip("="), "t": list(stun), "c": instance_id, "n": computer_name}
+    if invite:
+        fields["i"] = invite
+    if stun_own:
+        fields["f"] = list(stun_own)
+    body = json.dumps(fields, separators=(",", ":"), ensure_ascii=False)
+    return PREFIX_V2 + base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
+
+
 def parse(code: str) -> dict:
     """返回 {"m", "s", "t", "f"},有邀请码时还有 "i";不是直连码抛 ValueError。"""
     code = code.strip()
-    if not code.startswith(PREFIX):
+    prefix = next((p for p in (PREFIX, PREFIX_V2) if code.startswith(p)), None)
+    if prefix is None:
         raise ValueError("不是直连码")
-    b = code[len(PREFIX):]
+    b = code[len(prefix):]
     obj = json.loads(base64.urlsafe_b64decode(b + "=" * (-len(b) % 4)))
     if not isinstance(obj, dict) or not obj.get("m") or not obj.get("s"):
         raise ValueError("直连码里缺东西")

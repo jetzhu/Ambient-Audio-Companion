@@ -25,6 +25,11 @@ except (AttributeError, ValueError):
     pass
 
 
+# 配对和设备写在临时目录里:不碰 companion/data(那里是这台电脑真的配对和设备,常驻的直连服务也在用)
+import tempfile
+DATA = Path(tempfile.mkdtemp(prefix="aac-smoke-"))
+
+
 def make_sine_wav(seconds: float = 1.0, freq: float = 440.0, rate: int = 16_000) -> bytes:
     """生成 16k mono PCM16 的 WAV(对齐手机端 WavEncoder)。"""
     buf = io.BytesIO()
@@ -51,7 +56,7 @@ def main() -> int:
     from aac_companion.config import load
     from aac_companion.server import create_app
 
-    app = create_app(load(), force_pair_window=True)  # 强制开配对窗口(否则已有配对设备时窗口默认关)
+    app = create_app(load(DATA), force_pair_window=True)  # 强制开配对窗口(否则已有配对设备时窗口默认关)
     client = TestClient(app)  # 不用 with → 跳过 lifespan(不起 mDNS)
 
     wav = make_sine_wav(seconds=2.0)
@@ -104,7 +109,7 @@ def main() -> int:
     check("坏 WAV → 415", r.status_code == 415, str(r.json()))
 
     # 8) 暴力锁定:新窗口,连错 5 次 → 第 6 次 429 locked
-    app2 = create_app(load(), force_pair_window=True)
+    app2 = create_app(load(DATA), force_pair_window=True)
     c2 = TestClient(app2)
     codes = [c2.post("/v1/pair", json={"device_name": "x", "pin": "111111"}).status_code for _ in range(5)]
     check("连错 5 次均 401", all(s == 401 for s in codes), str(codes))
@@ -112,7 +117,7 @@ def main() -> int:
     check("第 6 次 → 429 locked", r.status_code == 429, str(r.json()))
 
     # 9) 配对窗口关闭(force=False 且已有配对设备)→ 403 pairing_closed
-    app3 = create_app(load(), force_pair_window=False)
+    app3 = create_app(load(DATA), force_pair_window=False)
     c3 = TestClient(app3)
     r = c3.post("/v1/pair", json={"device_name": "x", "pin": "000000"})
     check("窗口关 → 403 pairing_closed", r.status_code == 403, str(r.json()))

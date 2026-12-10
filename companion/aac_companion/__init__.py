@@ -5,4 +5,4 @@ v1 = 最小同步 POC,见 ../protocol/sync-protocol.md。
 """
 
 __version__ = "0.1.0"
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2

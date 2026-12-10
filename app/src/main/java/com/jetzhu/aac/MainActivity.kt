@@ -312,6 +312,11 @@ class MainActivity : ComponentActivity() {
                         t0 = System.currentTimeMillis()
                         val routed = com.jetzhu.aac.query.LlmRouter.ask(applicationContext, "你是连通性测试。", "请用一个字回复:好", tag = com.jetzhu.aac.query.CallTag(com.jetzhu.aac.query.CallTag.TEST))
                         Logger.i(TAG, "llm_local 经路由(${System.currentTimeMillis() - t0} ms): $routed")
+                        // 设备码:问前门"我是谁"(只写电脑和成员的名字,不写钥匙)
+                        com.jetzhu.aac.link.LinkCode.parse(cfg.linkCode)?.takeIf { it.version == 2 }?.let { code ->
+                            val who = com.jetzhu.aac.query.Whoami.overLink(applicationContext, code)
+                            Logger.i(TAG, "llm_local whoami: " + (who?.let { "电脑「${it.computer}」成员「${it.person}」设备「${it.device}」旧钥匙=${it.legacyKey}" } ?: "没认出"))
+                        }
                     } catch (e: Exception) {
                         Logger.e(TAG, "llm_local 失败: ${e.message}", e)
                     }

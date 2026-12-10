@@ -528,4 +528,6 @@
     <string name="set_calls_task_translate">translation</string>
     <string name="set_calls_task_test">connection test</string>
     <string name="set_calls_task_other">other</string>
+    <string name="set_local_llm_whoami">Connected to "%1$s" as %2$s</string>
+    <string name="set_local_llm_whoami_unknown">The computer did not say who you are (its front door is not running, or this device code was revoked)</string>
 </resources>

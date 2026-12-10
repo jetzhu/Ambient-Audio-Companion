@@ -7,7 +7,15 @@ CN/OU 内嵌实例 id 便于识别。手机端按指纹校验(不靠公共 CA / 
 from __future__ import annotations
 
 import datetime
+import os
 from pathlib import Path
+
+
+def _private(path: Path) -> None:
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def generate_or_load_cert(data_dir: Path, instance_id: str) -> tuple[str, str, str]:
@@ -21,6 +29,7 @@ def generate_or_load_cert(data_dir: Path, instance_id: str) -> tuple[str, str, s
     from cryptography.x509.oid import NameOID
 
     if cert_path.exists() and key_path.exists():
+        _private(key_path)  # 早先的版本建的私钥谁都能读:收紧
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
         return str(cert_path), str(key_path), cert.fingerprint(hashes.SHA256()).hex()
 
@@ -48,11 +57,12 @@ def generate_or_load_cert(data_dir: Path, instance_id: str) -> tuple[str, str, s
         .sign(key, hashes.SHA256())
     )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(
-        key.private_bytes(
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # 私钥只有自己能读
+    with os.fdopen(fd, "wb") as f:
+        f.write(key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.TraditionalOpenSSL,
             serialization.NoEncryption(),
-        )
-    )
+        ))
+    _private(key_path)
     return str(cert_path), str(key_path), cert.fingerprint(hashes.SHA256()).hex()
