@@ -1,0 +1,256 @@
+package com.jetzhu.aac.ui.screen
+
+import android.text.format.DateUtils
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.jetzhu.aac.R
+import com.jetzhu.aac.link.LinkCodeScan
+import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.sync.ComputerCheck
+import com.jetzhu.aac.sync.NetKind
+import com.jetzhu.aac.sync.SyncRunner
+import com.jetzhu.aac.sync.SyncStatus
+import com.journeyapps.barcodescanner.ScanContract
+import kotlinx.coroutines.launch
+
+/**
+ * 设置 →「我的电脑」(2026-12-10):用设备码认下自己的电脑(扫码或粘贴),之后同步和问答都经直连走,不用在同一个局域网里;
+ * 同步现状、"用移动数据同步文字"、立即同步(按流量计费的网络上先问一句,说要用多少)。
+ *
+ * 设备码就是钥匙:输入框默认遮住,扫到的内容不显示、不进日志;认之前先连过去问清楚是哪台电脑、算在谁名下。
+ */
+@Composable
+fun ComputerSettingsSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var refresh by remember { mutableIntStateOf(0) }
+    val small = MaterialTheme.typography.bodySmall
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val err = MaterialTheme.colorScheme.error
+
+    Text(stringResource(R.string.computer_title), style = MaterialTheme.typography.titleSmall)
+
+    // ---- 认电脑 ----
+    var identity by remember { mutableStateOf(SyncRunner.codeIdentity(context)) }
+    var editing by remember { mutableStateOf(identity == null) }
+    var code by remember { mutableStateOf("") }
+    var showCode by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scanPrompt = stringResource(R.string.computer_scan_prompt)
+
+    fun check(candidate: String) {
+        if (candidate.isBlank() || checking) return
+        checking = true
+        problem = null
+        scope.launch {
+            when (val r = SyncRunner.checkComputer(context, candidate)) {
+                is ComputerCheck.Ok -> {
+                    SyncRunner.saveComputer(context, candidate, r)
+                    identity = r.computer to r.person
+                    editing = false
+                    code = ""
+                    refresh++
+                    // 认下之后马上交一次(按现在的网络:移动数据上只交忘掉的记号,文字看设置)
+                    SyncRunner.runNow(context)
+                    refresh++
+                }
+                is ComputerCheck.OtherComputer -> problem = context.getString(R.string.computer_other, r.current)
+                ComputerCheck.NotDeviceCode -> problem = context.getString(R.string.computer_not_device_code)
+                is ComputerCheck.Failed -> problem = context.getString(R.string.computer_failed, syncResultTextOf(context, r.code))
+            }
+            checking = false
+        }
+    }
+
+    val scanner = androidx.activity.compose.rememberLauncherForActivityResult(ScanContract()) { result ->
+        val scanned = result.contents ?: return@rememberLauncherForActivityResult
+        val accepted = LinkCodeScan.accept(scanned)
+        if (accepted == null) problem = context.getString(R.string.computer_not_device_code) else check(accepted)
+    }
+
+    val id = identity
+    if (id != null && !editing) {
+        Text(stringResource(R.string.computer_ok, id.first, id.second), style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth()) {
+            TextButton(onClick = { editing = true; problem = null }) { Text(stringResource(R.string.computer_change)) }
+            TextButton(onClick = { SyncRunner.removeComputer(context); identity = null; editing = true; refresh++ }) {
+                Text(stringResource(R.string.computer_remove))
+            }
+        }
+    } else {
+        Text(stringResource(R.string.computer_desc), style = small, color = dim)
+        OutlinedButton(
+            onClick = { problem = null; scanner.launch(LinkCodeScan.options(scanPrompt)) },
+            enabled = !checking,
+            modifier = Modifier.fillMaxWidth().testTag("computer_scan"),
+        ) { Text(stringResource(R.string.computer_scan)) }
+        OutlinedTextField(
+            value = code,
+            onValueChange = { code = it.trim(); problem = null },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.computer_paste_label)) },
+            singleLine = true,
+            visualTransformation = if (showCode) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showCode = !showCode }) {
+                    Icon(if (showCode) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                }
+            },
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { check(code) }, enabled = code.isNotBlank() && !checking) {
+                Text(stringResource(if (checking) R.string.computer_checking else R.string.computer_check))
+            }
+            if (id != null) {
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = { editing = false; problem = null; code = "" }) { Text(stringResource(android.R.string.cancel)) }
+            }
+        }
+    }
+    problem?.let { Text(it, style = small, color = err) }
+
+    // ---- 同步现状 ----
+    val syncing by SyncRunner.running.collectAsState()
+    var st by remember { mutableStateOf<SyncStatus?>(null) }
+    LaunchedEffect(refresh, syncing) { st = try { SyncRunner.status(context) } catch (e: Throwable) { null } }
+    var textOnMobile by remember { mutableStateOf(ApiKeyStore.getSyncTextOnMobile(context)) }
+    var confirm by remember { mutableStateOf<SyncStatus?>(null) }
+
+    st?.let { s ->
+        Text(
+            if (s.computer != null) stringResource(R.string.sync_to, s.computer, s.person.orEmpty()) else stringResource(R.string.sync_none),
+            style = small, color = dim,
+        )
+        if (s.lastAttemptAt > 0) {
+            val whenOk = if (s.lastSuccessAt > 0) {
+                DateUtils.formatDateTime(context, s.lastSuccessAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
+            } else stringResource(R.string.sync_never)
+            Text(stringResource(R.string.sync_last, whenOk, syncResultTextOf(context, s.lastResult)), style = small, color = dim)
+        }
+        s.lastRoute?.let { route ->
+            Text(
+                stringResource(
+                    when (route) {
+                        "lan" -> R.string.sync_route_lan
+                        "relay" -> R.string.sync_route_relay
+                        else -> R.string.sync_route_link
+                    },
+                ),
+                style = small, color = dim,
+            )
+        }
+        if (s.computer != null || identity != null) {
+            Text(stringResource(R.string.sync_pending, s.pendingCaptures, s.pendingAudio, s.pendingNotes), style = small, color = dim)
+            if (s.audioHeld && s.pendingAudio > 0) {
+                Text(stringResource(R.string.sync_waiting_audio, Formatter.formatShortFileSize(context, s.pendingAudioBytes)), style = small, color = dim)
+            }
+            if (s.textHeld && s.pendingCaptures + s.pendingNotes > 0 && !s.textOnMobile) {
+                Text(stringResource(R.string.sync_waiting_text), style = small, color = dim)
+            }
+        }
+        if (s.net == NetKind.METERED) Text(stringResource(R.string.sync_net_metered), style = small, color = dim)
+    }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.sync_text_mobile), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.sync_text_mobile_desc), style = small, color = dim)
+        }
+        Switch(
+            checked = textOnMobile,
+            onCheckedChange = { on -> textOnMobile = on; ApiKeyStore.setSyncTextOnMobile(context, on); refresh++ },
+            modifier = Modifier.testTag("sync_text_mobile"),
+        )
+    }
+
+    OutlinedButton(
+        enabled = !syncing,
+        onClick = {
+            val s = st
+            // 按流量计费的网络上、又没打开"用移动数据同步文字":先说要用多少,问一句
+            if (s != null && s.net == NetKind.METERED && !s.textOnMobile && s.pendingCaptures + s.pendingNotes > 0) {
+                confirm = s
+            } else {
+                scope.launch { SyncRunner.runNow(context); refresh++ }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().testTag("settings_sync_now"),
+    ) { Text(stringResource(if (syncing) R.string.sync_running else R.string.sync_now)) }
+
+    confirm?.let { s ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(stringResource(R.string.sync_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.sync_confirm_body,
+                        Formatter.formatShortFileSize(context, s.pendingTextBytes),
+                        Formatter.formatShortFileSize(context, s.pendingAudioBytes),
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    scope.launch { SyncRunner.runNow(context, textOnMobile = true); refresh++ }
+                }) { Text(stringResource(R.string.sync_confirm_ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    // 只交忘掉的记号(很小),文字和音频等 Wi-Fi
+                    scope.launch { SyncRunner.runNow(context); refresh++ }
+                }) { Text(stringResource(R.string.sync_confirm_wait)) }
+            },
+        )
+    }
+}
+
+/** 同步结果码 → 给人看的一句话。 */
+internal fun syncResultTextOf(context: android.content.Context, code: String?): String = context.getString(
+    when (code) {
+        "ok" -> R.string.sync_r_ok
+        "no_target" -> R.string.sync_r_no_target
+        "no_archive" -> R.string.sync_r_no_archive
+        "unauthorized" -> R.string.sync_r_unauthorized
+        "unreachable" -> R.string.sync_r_unreachable
+        "other_computer" -> R.string.sync_r_other_computer
+        "busy" -> R.string.sync_r_busy
+        "no_consent" -> R.string.sync_r_no_consent
+        else -> R.string.sync_r_error
+    },
+)

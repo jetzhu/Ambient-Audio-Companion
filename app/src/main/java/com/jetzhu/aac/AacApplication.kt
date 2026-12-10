@@ -30,6 +30,8 @@ class AacApplication : Application() {
                 Logger.e(TAG, "Native check 失败", e)
             }
         }
+        // 不录音时也在 Wi-Fi 上同步到自己的电脑(SyncJob 自己判断有没有电脑、同没同意)
+        com.jetzhu.aac.sync.SyncJob.schedule(this)
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
             val db = AacDatabase.get(this@AacApplication)

@@ -74,8 +74,9 @@ object SyncTransports {
         if (ApiKeyStore.getCompanion(context) != null) {
             CompanionConnector.current(context)?.takeIf { it.certFp.isNotBlank() }?.let { out += LanTransport(it) }
         }
-        val codes = listOf(ApiKeyStore.LlmProviderId.LOCAL, ApiKeyStore.LlmProviderId.LOCAL_2)
-            .mapNotNull { ApiKeyStore.getLocalLlm(context, it)?.linkCode }
+        // 「我的电脑」的设备码排在自己的模型设置里的直连码前面(后者是早先的做法,Pixel 上还在用)
+        val codes = (listOfNotNull(ApiKeyStore.getComputerLink(context)) +
+            listOf(ApiKeyStore.LlmProviderId.LOCAL, ApiKeyStore.LlmProviderId.LOCAL_2).mapNotNull { ApiKeyStore.getLocalLlm(context, it)?.linkCode })
             .mapNotNull { LinkCode.parse(it) }
             .distinctBy { it.secret }
         codes.forEach { out += LinkTransport(context, it) }

@@ -131,6 +131,8 @@ fun SettingsScreen() {
     var companionCfg by remember { mutableStateOf(ApiKeyStore.getCompanion(context)) }
     var companionOn by remember { mutableStateOf(ApiKeyStore.isCompanionEnabled(context)) }
     var showPairDialog by remember { mutableStateOf(false) }
+    // 局域网配对(旧):家里的电脑现在用设备码认(「我的电脑」);只有已经配过的,或者点了"局域网配对(旧)"才显示
+    var showLanPairing by remember { mutableStateOf(false) }
     var companionHealth by remember { mutableStateOf<String?>(null) }
 
     // B-ui 速率限制(RPM,空=自动)
@@ -1203,6 +1205,15 @@ fun SettingsScreen() {
         }
 
         Spacer(Modifier.height(16.dp))
+        // --- 我的电脑:设备码认电脑,同步和问答都经直连走(2026-12-10)---
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ComputerSettingsSection()
+        }
+
+        Spacer(Modifier.height(16.dp))
+        if (companionCfg == null && !showLanPairing) {
+            TextButton(onClick = { showLanPairing = true }) { Text(stringResource(R.string.companion_lan_show)) }
+        } else
         // --- 近端 PC companion(ADR-018,slice 2):mDNS 发现 + 一次性配对 ---
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.set_companion), style = MaterialTheme.typography.titleSmall)
@@ -1454,8 +1465,16 @@ private fun OwnModelFields(
             }
         },
     )
-    TextButton(onClick = { scanProblem = false; scanner.launch(LinkCodeScan.options(scanPrompt)) }) {
-        Text(stringResource(R.string.set_local_llm_link_scan))
+    Row {
+        TextButton(onClick = { scanProblem = false; scanner.launch(LinkCodeScan.options(scanPrompt)) }) {
+            Text(stringResource(R.string.set_local_llm_link_scan))
+        }
+        // 已经认下了「我的电脑」:同一个设备码也能经电脑的前门用它的模型,不用再扫一次
+        val ctx = LocalContext.current
+        val computerCode = remember { ApiKeyStore.getComputerLink(ctx) }
+        if (computerCode != null && computerCode != link) {
+            TextButton(onClick = { onLink(computerCode) }) { Text(stringResource(R.string.set_local_llm_use_computer)) }
+        }
     }
     if (scanProblem) {
         Text(

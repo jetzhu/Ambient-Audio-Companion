@@ -75,6 +75,8 @@ object ApiKeyStore {
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
     private const val KEY_COMPANION_HOST = "companion_host"
+    private const val KEY_COMPUTER_LINK = "computer_link_code"
+    private const val KEY_SYNC_TEXT_ON_MOBILE = "sync_text_on_mobile"
     private const val KEY_COMPANION_PORT = "companion_port"
     private const val KEY_COMPANION_TOKEN = "companion_token"
     private const val KEY_COMPANION_ENABLED = "companion_enabled"
@@ -817,6 +819,25 @@ object ApiKeyStore {
                 CloudSttProviderId.DASHSCOPE -> getDashScopeKey(context) != null
             }
         }
+
+    // --- 我的电脑(2026-12-10):用设备码(aaclink2.)认下的那台电脑,同步和问答都经直连走,不用在同一个局域网里 ---
+
+    /** "我的电脑"的设备码。它就是钥匙:只在加密的设置里,不显示、不进日志。 */
+    fun getComputerLink(context: Context): String? =
+        getPrefs(context).getString(KEY_COMPUTER_LINK, null)?.takeIf { it.isNotBlank() }
+
+    fun setComputerLink(context: Context, code: String?) {
+        getPrefs(context).edit().apply {
+            if (code.isNullOrBlank()) remove(KEY_COMPUTER_LINK) else putString(KEY_COMPUTER_LINK, code.trim())
+        }.apply()
+    }
+
+    /** 按流量计费的网络(移动数据、热点)上也同步文字;默认不(音频无论如何都等 Wi-Fi)。 */
+    fun getSyncTextOnMobile(context: Context): Boolean = getPrefs(context).getBoolean(KEY_SYNC_TEXT_ON_MOBILE, false)
+
+    fun setSyncTextOnMobile(context: Context, on: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_SYNC_TEXT_ON_MOBILE, on).apply()
+    }
 
     // --- 近端 PC companion(ADR-018,slice 2)---
     // companion 不进 CloudSttProviderId 枚举;它是「免费 + 本地」的优先档,由 CloudSttRouter 在云端链之前先试。

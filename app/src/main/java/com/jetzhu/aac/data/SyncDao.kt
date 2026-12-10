@@ -73,6 +73,20 @@ interface SyncDao {
     )
     suspend fun countAudioPending(): Int
 
+    /** 还没交的文字有多少字、多少句(估算移动数据用量用) */
+    @Query(
+        """
+        SELECT COALESCE(SUM(LENGTH(COALESCE(s.qwenText, s.text))), 0) AS chars, COUNT(s.id) AS segments
+        FROM transcript_segments s JOIN recordings r ON r.id = s.recordingId
+        LEFT JOIN capture_archive a ON a.captureId = r.id
+        WHERE a.textConfirmedAt IS NULL OR s.qwenAt > a.textConfirmedAt
+        """
+    )
+    suspend fun pendingTextSize(): PendingText
+
+    @Query("SELECT COALESCE(SUM(fileSizeBytes), 0) FROM recordings r JOIN capture_archive a ON a.captureId = r.id WHERE r.filePath != '' AND a.audioConfirmedAt IS NULL")
+    suspend fun pendingAudioBytes(): Long
+
     // ---- 忘掉的时间段 ----
 
     @Query("SELECT * FROM forgotten_spans WHERE syncedAt IS NULL ORDER BY createdAt ASC LIMIT :limit")
@@ -105,3 +119,5 @@ interface SyncDao {
     @Query("SELECT COUNT(*) FROM notes WHERE syncedAt IS NULL OR syncedAt < updatedAt")
     suspend fun countNotesPending(): Int
 }
+
+data class PendingText(val chars: Long, val segments: Int)

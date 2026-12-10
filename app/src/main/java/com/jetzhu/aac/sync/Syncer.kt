@@ -27,6 +27,12 @@ data class SyncReport(
     var audioBytes: Long = 0,
     /** 这次走的是中继:音频不传(中继每天有限额,文字很小照传) */
     var audioSkippedRelay: Boolean = false,
+    /** 文字有没交的,因为现在是按流量计费的网络(设置里没打开"用移动数据同步文字") */
+    var textHeld: Boolean = false,
+    /** 音频有没交的,等不按流量计费的网络(Wi-Fi) */
+    var audioHeld: Boolean = false,
+    /** 这次的应答里有走中继的 */
+    var relayed: Boolean = false,
     /** 中途出错停下的原因;null = 做完了 */
     var stoppedBy: String? = null,
 )
@@ -37,6 +43,9 @@ data class SyncReport(
  * 2. 采集和转写段(文字小,先交;电脑回执后手机记 `textConfirmedAt` = 读出这一版**之前**的时刻,之后再重转的下次重交);
  * 3. 笔记、页面、链接(按 updatedAt 记"同步到了哪一版");
  * 4. 音频,一块一块传,断了从电脑说的位置接着传。走中继时不传。
+ *
+ * 能交什么由 [allowance] 说了算([SyncPolicy]:按流量计费的网络上不交音频,文字看设置);忘掉的时间段总是交。
+ * 每传一块音频之前都再问一次:中途从 Wi-Fi 换到移动数据,就停在这一块,下次接着传。
  *
  * 不碰 Android:路由、音频怎么读、现在几点都由外面给,好在 JVM 上测。
  */
@@ -52,12 +61,18 @@ class Syncer(
     private val audioBudgetBytes: Long = 200L * 1024 * 1024,
     /** 刚结束这么久之内的采集先不交:迟到的实时段还会写进来 */
     private val settleMs: Long = 2 * 60_000L,
+    /** 这一刻允许交什么(看现在的网络和设置) */
+    private val allowance: () -> SyncAllowance = { SyncAllowance.ALL },
 ) {
+    /** 最近一次应答是不是走的中继:是就不开始传音频(不然第一块已经从中继过去了) */
+    private var lastRelayed = false
+    private var helloRelayed = false
     private val dao = db.syncDao()
     private val retention = db.retentionDao()
 
     suspend fun hello(): Result<SyncHello> = try {
         val r = transport.post("/v1/sync/hello", JSON, "{}".toByteArray(), 30_000)
+        helloRelayed = r.relayed
         when (r.status) {
             200 -> {
                 val o = JSONObject(r.text)
@@ -79,11 +94,22 @@ class Syncer(
 
     suspend fun run(hello: SyncHello): SyncReport {
         val report = SyncReport()
+        this.report = report
+        lastRelayed = helloRelayed
         try {
             pushForgotten(report)
-            pushCaptures(report, hello.batch.coerceAtMost(50))
-            pushRecords(report, hello.batch.coerceAtMost(50))
-            pushAudio(report, hello.maxChunk)
+            if (allowance().text) {
+                pushCaptures(report, hello.batch.coerceAtMost(50))
+                pushRecords(report, hello.batch.coerceAtMost(50))
+            } else if (dao.countTextPending() > 0 || dao.countNotesPending() > 0) {
+                report.textHeld = true
+            }
+            when {
+                dao.countAudioPending() == 0 -> {}
+                !allowance().audio -> report.audioHeld = true
+                lastRelayed -> report.audioSkippedRelay = true
+                else -> pushAudio(report, hello.maxChunk)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: SyncError) {
@@ -199,6 +225,7 @@ class Syncer(
                         progressed = true
                     }
                     Upload.RELAYED -> { report.audioSkippedRelay = true; return }
+                    Upload.HELD -> { report.audioHeld = true; return }
                     Upload.UNKNOWN -> {
                         // 电脑上没有这条采集了(比如它那边的归档被重建):下一轮先重交文字
                         retention.clearTextConfirmed(c.id)
@@ -211,16 +238,18 @@ class Syncer(
         }
     }
 
-    private enum class Upload { DONE, FORGOTTEN, RELAYED, UNKNOWN }
+    private enum class Upload { DONE, FORGOTTEN, RELAYED, UNKNOWN, HELD }
 
     private suspend fun uploadAudio(id: String, audio: ByteArray, maxChunk: Int): Upload {
         val sha = MessageDigest.getInstance("SHA-256").digest(audio).joinToString("") { "%02x".format(it) }
         var offset = 0
         var restarts = 0
         while (true) {
+            if (!allowance().audio) return Upload.HELD          // 换到了按流量计费的网络:停在这一块
             val end = minOf(audio.size, offset + maxChunk)
             val q = "/v1/sync/audio?capture=$id&offset=$offset&total=${audio.size}&sha256=$sha"
             val r = transport.post(q, OCTET, audio.copyOfRange(offset, end), 120_000)
+            note(r)
             if (r.relayed) return Upload.RELAYED
             when (r.status) {
                 200 -> {
@@ -243,10 +272,18 @@ class Syncer(
         }
     }
 
+    private var report: SyncReport? = null
+
+    private fun note(r: SyncReply) {
+        lastRelayed = r.relayed
+        if (r.relayed) report?.relayed = true
+    }
+
     // ---- JSON ----
 
     private suspend fun postJson(path: String, body: JSONObject): JSONObject {
         val r = transport.post(path, JSON, body.toString().toByteArray(), 120_000)
+        note(r)
         return when (r.status) {
             200 -> JSONObject(r.text)
             401 -> throw SyncError("unauthorized")

@@ -55,9 +55,9 @@ class SyncerTest {
     @After
     fun tearDown() = db.close()
 
-    private fun syncer(current: String? = null, budget: Long = Long.MAX_VALUE) =
+    private fun syncer(current: String? = null, budget: Long = Long.MAX_VALUE, allowance: () -> SyncAllowance = { SyncAllowance.ALL }) =
         Syncer(db, pc, readAudio = { audioFiles[it.filePath] }, now = { clock }, currentCaptureId = { current },
-            audioBudgetBytes = budget)
+            audioBudgetBytes = budget, allowance = allowance)
 
     private suspend fun capture(id: String, start: Long, audio: ByteArray?, vararg texts: String) {
         val path = if (audio != null) "recordings/$id.opus.enc" else ""
@@ -152,9 +152,47 @@ class SyncerTest {
         pc.relayed = true
         val r = runSync()
         assertTrue(r.audioSkippedRelay)
+        assertTrue(r.relayed)
         assertNotNull(db.retentionDao().getMark("c1")!!.textConfirmedAt)
         assertNull(db.retentionDao().getMark("c1")!!.audioConfirmedAt)
         assertTrue(pc.audioDone.isEmpty())
+        assertEquals("连第一块都不从中继过", 0, pc.calls.count { it == "audio" })
+    }
+
+    @Test
+    fun meteredNetwork_textOffByDefault_nothingButHelloGoes() = runBlocking {
+        capture("c1", clock - 3_600_000, ByteArray(10_000), "话")
+        val r = runSync(syncer(allowance = { SyncAllowance(text = false, audio = false) }))
+        assertTrue(r.textHeld)
+        assertTrue(pc.captures.isEmpty())
+        assertEquals(listOf("hello"), pc.calls)
+        assertNull(db.retentionDao().getMark("c1")?.textConfirmedAt)
+    }
+
+    @Test
+    fun meteredNetwork_withTextAllowed_textGoesAudioWaits() = runBlocking {
+        capture("c1", clock - 3_600_000, ByteArray(10_000), "话")
+        val r = runSync(syncer(allowance = { SyncAllowance(text = true, audio = false) }))
+        assertFalse(r.textHeld)
+        assertTrue(r.audioHeld)
+        assertEquals(setOf("c1"), pc.captures.keys)
+        assertEquals(0, pc.calls.count { it == "audio" })
+    }
+
+    @Test
+    fun leavingWifiMidUpload_stopsAfterThatPiece_andResumesLater() = runBlocking {
+        val audio = ByteArray(2_200_000) { (it % 5).toByte() }
+        capture("c1", clock - 3_600_000, audio, "话")
+        // 传完第一块就"离开了 Wi-Fi"
+        val r = runSync(syncer(allowance = { SyncAllowance(text = true, audio = pc.calls.count { it == "audio" } < 1) }))
+        assertTrue(r.audioHeld)
+        assertNull(r.stoppedBy)
+        assertEquals(1, pc.calls.count { it == "audio" })
+        assertNull(db.retentionDao().getMark("c1")!!.audioConfirmedAt)
+        // 回到 Wi-Fi:从电脑说的位置接着传
+        runSync()
+        assertTrue(pc.audioDone["c1"]!!.contentEquals(audio))
+        assertNotNull(db.retentionDao().getMark("c1")!!.audioConfirmedAt)
     }
 
     @Test

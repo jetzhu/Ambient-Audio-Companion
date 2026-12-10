@@ -90,7 +90,10 @@ def devices(reg: Registry, argv: list[str]) -> int:
         device, key = reg.add_device(person.id, name)
         code = linkcode.make_device_code(settings.mailbox, key, settings.stun_public, settings.invite,
                                          settings.stun_own, cfg.instance_id, cfg.name)
-        print(f"给「{person.name}」加了设备「{device.name}」(编号 {device.id[:8]})。", file=sys.stderr)
+        print(f"给「{person.name}」加了设备「{device.name}」(编号 {device.id[:8]})。"
+              f"用这个码的手机,记录交给这台电脑「{cfg.name}」,算在「{person.name}」名下;手机上会先显示这两个名字让人确认。",
+              file=sys.stderr)
+        print("在手机上:设置 →「我的电脑」→ 扫码添加电脑(或粘贴设备码)。", file=sys.stderr)
         if qr_png:
             qr.save_png(code, qr_png)
             print(f"设备码的二维码存到了 {qr_png}(只有你能读)。它是钥匙:扫完就删。", file=sys.stderr)
@@ -101,7 +104,7 @@ def devices(reg: Registry, argv: list[str]) -> int:
         else:
             out = DATA_DIR / "device-code.txt"
             _write_private(out, code + "\n")
-            print(f"设备码已写到 {out}(只有你能读)。填到手机 App 的设置 → 自己的模型 →「直连码」,填完把文件删掉。",
+            print(f"设备码已写到 {out}(只有你能读)。粘贴到手机 App 的设置 →「我的电脑」,填完把文件删掉。",
                   file=sys.stderr)
         return 0
     if cmd == "list":

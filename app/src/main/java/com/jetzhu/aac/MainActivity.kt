@@ -469,6 +469,39 @@ class MainActivity : ComponentActivity() {
                     Logger.i(TAG, "sync_now: ${r ?: "没同步(${st.lastResult})"};还没交的:采集 ${st.pendingCaptures}、音频 ${st.pendingAudio}、笔记 ${st.pendingNotes};电脑「${st.computer}」成员「${st.person}」")
                 }
             }
+            "sync_auto" -> {
+                // 自动同步那条路(按现在的网络决定交什么;不等 15 分钟):--ez text_mobile true|false 先改设置
+                if (intent.hasExtra("text_mobile")) ApiKeyStore.setSyncTextOnMobile(applicationContext, intent.getBooleanExtra("text_mobile", false))
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val net = com.jetzhu.aac.sync.SyncPolicy.current(applicationContext)
+                    val r = com.jetzhu.aac.sync.SyncRunner.runNow(applicationContext)
+                    val st = com.jetzhu.aac.sync.SyncRunner.status(applicationContext)
+                    Logger.i(TAG, "sync_auto: 网络=$net 用移动数据交文字=${st.textOnMobile}; ${r ?: "没同步(${st.lastResult})"};" +
+                        "路=${st.lastRoute};还没交的:采集 ${st.pendingCaptures}、音频 ${st.pendingAudio}(约 ${st.pendingAudioBytes / 1024} KB)、笔记 ${st.pendingNotes}")
+                }
+            }
+            "computer_add" -> {
+                // 只在模拟器上:认一台电脑。设备码是钥匙,放在 App 自己的 files 目录下的文件里(--es code_file 文件名),读完删掉
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) {
+                    Logger.w(TAG, "computer_add: 不是模拟器,什么都没做(真机上在设置 →「我的电脑」里扫码)")
+                } else {
+                    val f = intent.getStringExtra("code_file")?.let { java.io.File(filesDir, java.io.File(it).name) }
+                    val code = f?.takeIf { it.isFile }?.readText()?.trim()
+                    f?.delete()
+                    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                    kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        if (code == null) { Logger.w(TAG, "computer_add: 要给 --es code_file <files 目录下的文件名>"); return@launch }
+                        when (val r = com.jetzhu.aac.sync.SyncRunner.checkComputer(applicationContext, code)) {
+                            is com.jetzhu.aac.sync.ComputerCheck.Ok -> {
+                                com.jetzhu.aac.sync.SyncRunner.saveComputer(applicationContext, code, r)
+                                Logger.i(TAG, "computer_add: 认下了「${r.computer}」,算在「${r.person}」名下")
+                            }
+                            else -> Logger.w(TAG, "computer_add: 没认成:$r")
+                        }
+                    }
+                }
+            }
             "clip_play" -> {
                 // 点出处听原声的自测:放某一刻前后的录音。--el at_ms <epoch ms> 或 --ei ago_s <几秒前>
                 val at = intent.getLongExtra("at_ms", 0L).takeIf { it > 0 }
