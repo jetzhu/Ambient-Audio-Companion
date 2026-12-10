@@ -194,6 +194,14 @@ class Archive:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN origin TEXT")
         # 检索索引只在内存里(recordsearch.py 说为什么);第一次查询时建,之后随写入更新,忘掉一段后作废重建
         self._index: RecordIndex | None = None
+        # 第 4 步第 3 段以前同步进来的转写没有记"哪天要看":升级后第一次打开时,把已有的每一天都记上,电脑才会替它们写笔记
+        if self.db.execute("SELECT 1 FROM meta WHERE k='days_backfilled'").fetchone() is None:
+            with self.lock:
+                self.db.execute("BEGIN")
+                for (cid,) in self.db.execute("SELECT id FROM captures").fetchall():
+                    self._mark_days_of_capture(cid)
+                self.db.execute("INSERT INTO meta(k, v) VALUES('days_backfilled', '1')")
+                self.db.execute("COMMIT")
 
     def _data_key(self, data_dir: Path) -> bytes:
         master = _master_key(data_dir)

@@ -158,6 +158,21 @@ def test_respects_user_and_phone() -> None:
           and m.calls.count("note") == 0)
 
 
+def test_backfill() -> None:
+    print("升级前同步进来的:升级后第一次打开时把那些天记上")
+    d = Path(tempfile.mkdtemp(prefix="aac-notes-bf-"))
+    a = Archive(d, "p1")
+    a.put_captures("dev1", [capture("c1", T0, MEETING)])
+    a.db.execute("DELETE FROM dirty_days")              # 模拟老归档:有转写,没有"哪天要看"的记号
+    a.db.execute("DELETE FROM meta WHERE k='days_backfilled'")
+    a.db.close()
+    b = Archive(d, "p1")
+    check("重新打开:有转写的那天记上了", [x for x, _ in b.dirty_days()] == [DAY])
+    b.clear_dirty(DAY, b.dirty_days()[0][1])
+    b.db.close()
+    check("只补一次", Archive(d, "p1").dirty_days() == [])
+
+
 def test_failures() -> None:
     print("没写成、不值得记")
     late = T0 + 3 * 3600_000
@@ -229,6 +244,7 @@ if __name__ == "__main__":
     test_rules()
     test_day()
     test_respects_user_and_phone()
+    test_backfill()
     test_failures()
     test_endpoints()
     print(f"✅ 电脑写笔记测试全部通过({passed} 项)")
