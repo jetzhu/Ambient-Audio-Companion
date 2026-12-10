@@ -44,7 +44,8 @@ object RetentionRunner {
         audioMinDays = ApiKeyStore.getAudioRetention(context).days,
         audioMaxDays = ApiKeyStore.getAudioMaxKeep(context).days,
         textBudgetBytes = ApiKeyStore.getTextBudget(context).bytes,
-        hasPc = ApiKeyStore.getCompanion(context) != null,
+        // 有电脑替这部手机存记录:局域网配对过,或者同步成功过(电脑确认之前不删,STO-2)
+        hasPc = ApiKeyStore.getCompanion(context) != null || com.jetzhu.aac.sync.SyncRunner.hasArchive(context),
         waitForBestTranscript = ApiKeyStore.getOfflineSttModel(context) != ApiKeyStore.OfflineSttModel.NONE,
         audioGraceUntilMs = ApiKeyStore.getRetentionActiveSince(context) + GRACE_MS,
     )

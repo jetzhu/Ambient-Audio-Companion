@@ -58,8 +58,13 @@ def people(reg: Registry, argv: list[str]) -> int:
         if p is None:
             print("没有这个成员(用名字,或者 people list 里的编号)", file=sys.stderr)
             return 2
+        if (DATA_DIR / "people" / p.id).exists():
+            # 导出和删除归档是第 4 步第 4 段(要先问要不要导出,再删目录和密钥);在那之前不让名单和归档对不上
+            print(f"「{p.name}」在这台电脑上有归档(data/people/{p.id[:8]}…),现在还不能连归档一起去掉。\n"
+                  f"要先停掉这个成员的设备:devices revoke <设备>。", file=sys.stderr)
+            return 2
         p, n = reg.remove_person(p.id)
-        print(f"去掉了成员「{p.name}」,作废了这个成员的 {n} 台设备。(电脑上还没有归档,所以没有别的要删的。)")
+        print(f"去掉了成员「{p.name}」,作废了这个成员的 {n} 台设备。(这个成员在电脑上没有归档,没有别的要删的。)")
         return 0
     print(__doc__)
     return 2

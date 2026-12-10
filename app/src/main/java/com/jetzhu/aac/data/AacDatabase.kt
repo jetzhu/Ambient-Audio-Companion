@@ -51,6 +51,8 @@ abstract class AacDatabase : RoomDatabase() {
 
     abstract fun modelCallDao(): ModelCallDao
 
+    abstract fun syncDao(): SyncDao
+
     companion object {
         private const val DB_NAME = "aac.db"
 

@@ -119,7 +119,10 @@ cmd_status() {
   if [ -n "$fd" ]; then say "直连转给:    前门 $fd"
   else say "直连转给:    ${up:-http://127.0.0.1:11434}(直接给模型,前面没有前门 —— 在 link.env 里设 AAC_LINK_FRONTDOOR)"; fi
   say "模型服务:    $(grep -E '^AAC_COMPANION_MODEL_UPSTREAM=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || echo '(没配)')"
-  say "在碰头点上替设备等着: 最近一次启动以来开始等了 $(journalctl --user -u "$UNIT" -n 300 --no-pager 2>/dev/null | grep -c '在碰头点上替设备' || true) 台"
+  # 只数最近一次启动以来的(刚启动时日志可能还没写到,稍后再看一次 status)
+  local waiting; waiting="$(journalctl --user -u "$UNIT" -n 500 --no-pager -o cat 2>/dev/null \
+    | awk '/直连服务启动/ {n=0} /在碰头点上替设备/ {n++} END {print n+0}')"
+  say "在碰头点上替设备等着: 最近一次启动以来 $waiting 台"
 }
 
 case "${1:-status}" in

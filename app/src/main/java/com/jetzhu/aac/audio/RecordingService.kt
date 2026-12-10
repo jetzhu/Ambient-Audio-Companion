@@ -141,6 +141,7 @@ class RecordingService : Service() {
                     maybeRunRepass("power-connected")
                     maybeRunRetention("power-connected")
                     maybeRunNotes("power-connected")
+                    maybeRunSync("power-connected")
                 }
                 Intent.ACTION_SCREEN_OFF -> com.jetzhu.aac.stt.ScreenStateMonitor.onScreenOff()
             }
@@ -186,6 +187,7 @@ class RecordingService : Service() {
                 maybeRunRepass("tick")
                 maybeRunRetention("tick")
                 maybeRunNotes("tick")
+                maybeRunSync("tick")
             }
         }
         Logger.i(TAG, "RecordingService onCreate")
@@ -260,6 +262,13 @@ class RecordingService : Service() {
     private fun maybeRunNotes(reason: String) {
         serviceScope.launch {
             com.jetzhu.aac.notes.NotesRunner.maybeRun(applicationContext, isCharging(), isUnmeteredWifi(), reason)
+        }
+    }
+
+    /** 同步到自己的电脑(STO-4):什么时候可以跑、多久跑一次,SyncRunner 自己把关。 */
+    private fun maybeRunSync(reason: String) {
+        serviceScope.launch {
+            com.jetzhu.aac.sync.SyncRunner.maybeRun(applicationContext, isCharging(), isUnmeteredWifi(), reason)
         }
     }
 

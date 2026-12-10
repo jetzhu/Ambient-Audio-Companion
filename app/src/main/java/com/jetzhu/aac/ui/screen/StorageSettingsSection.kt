@@ -271,6 +271,41 @@ fun StorageSettingsSection() {
         }
     }
 
+    // --- 同步到自己的电脑(STO-4):交给了哪台电脑、算谁的、还有多少没交 ---
+    Spacer(Modifier.height(16.dp))
+    Text(stringResource(R.string.sync_title), style = MaterialTheme.typography.titleSmall)
+    val syncing by com.jetzhu.aac.sync.SyncRunner.running.collectAsState()
+    var sync by remember { mutableStateOf<com.jetzhu.aac.sync.SyncStatus?>(null) }
+    LaunchedEffect(refresh, syncing) {
+        sync = try { com.jetzhu.aac.sync.SyncRunner.status(context) } catch (e: Throwable) { null }
+    }
+    sync?.let { st ->
+        val small = MaterialTheme.typography.bodySmall
+        val dim = MaterialTheme.colorScheme.onSurfaceVariant
+        Text(
+            if (st.computer != null) stringResource(R.string.sync_to, st.computer, st.person.orEmpty())
+            else stringResource(R.string.sync_none),
+            style = small, color = dim,
+        )
+        if (st.lastAttemptAt > 0) {
+            val whenOk = if (st.lastSuccessAt > 0) {
+                android.text.format.DateUtils.formatDateTime(
+                    context, st.lastSuccessAt,
+                    android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME,
+                )
+            } else stringResource(R.string.sync_never)
+            Text(stringResource(R.string.sync_last, whenOk, syncResultText(st.lastResult)), style = small, color = dim)
+        }
+        if (st.computer != null) {
+            Text(stringResource(R.string.sync_pending, st.pendingCaptures, st.pendingAudio, st.pendingNotes), style = small, color = dim)
+        }
+    }
+    OutlinedButton(
+        enabled = !syncing,
+        onClick = { scope.launch { com.jetzhu.aac.sync.SyncRunner.runNow(context); refresh++ } },
+        modifier = Modifier.fillMaxWidth().testTag("settings_sync_now"),
+    ) { Text(stringResource(if (syncing) R.string.sync_running else R.string.sync_now)) }
+
     // --- 删除记录:四种删法各是什么(FGT-3),和其中两种的入口 ---
     Spacer(Modifier.height(16.dp))
     Text(stringResource(R.string.removal_title), style = MaterialTheme.typography.titleSmall)
@@ -355,3 +390,18 @@ fun StorageSettingsSection() {
         )
     }
 }
+
+@Composable
+private fun syncResultText(code: String?): String = stringResource(
+    when (code) {
+        "ok" -> R.string.sync_r_ok
+        "no_target" -> R.string.sync_r_no_target
+        "no_archive" -> R.string.sync_r_no_archive
+        "unauthorized" -> R.string.sync_r_unauthorized
+        "unreachable" -> R.string.sync_r_unreachable
+        "other_computer" -> R.string.sync_r_other_computer
+        "busy" -> R.string.sync_r_busy
+        "no_consent" -> R.string.sync_r_no_consent
+        else -> R.string.sync_r_error
+    }
+)

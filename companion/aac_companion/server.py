@@ -5,6 +5,7 @@
     /v1/whoami                  这台电脑叫什么、你是谁(手机设置页上写明"已连到 X,身份:Y")
     /v1/transcribe(-translate)  转写,经排队(workqueue.py)
     /v1/chat/completions 等     转给本机的模型服务(AAC_COMPANION_MODEL_UPSTREAM);模型服务只听本机,前面站着前门
+    /v1/sync/…                  手机把记录交给这个成员的归档(archive.py;协议见 protocol/sync-protocol.md §4a)
 
 **"是谁"只从钥匙来(HH-3)**,两种认法,结果一样:
 - HTTPS 上的 bearer token(从设备钥匙推出来的,household.http_token_of);
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import json
 import ipaddress
 import logging
 import os
@@ -31,6 +33,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import PROTOCOL_VERSION, __version__
+from .archive import ArchiveError, Archives
 from .config import Config
 from .discovery import Advertiser
 from .engine import BadWav, build_engine
@@ -49,6 +52,9 @@ MODEL_RESPONSE_HEADERS = {"content-type"}
 MODEL_TIMEOUT_S = 330
 MAX_MODEL_BODY = 2 * 1024 * 1024
 PRIORITY_PARAM = {"live": LIVE, "fresh": FRESH, "bulk": BULK}
+MAX_SYNC_JSON = 4 * 1024 * 1024           # 一批记录(手机一批不到 1 MB;直连那条路本身限 2 MB)
+MAX_AUDIO_CHUNK = 2 * 1024 * 1024
+SYNC_BATCH = 200                          # 一批最多几条
 
 
 class _Unauthorized(Exception):
@@ -101,6 +107,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     engine = build_engine(cfg.engine, cfg.model, cfg.compute_type)
     advertiser = Advertiser(cfg.name, cfg.port, engine.id, cfg.instance_id)
     queue = WorkQueue()
+    archives = Archives(cfg.data_dir)
     model_upstream = (os.environ.get("AAC_COMPANION_MODEL_UPSTREAM") or "").strip().rstrip("/") or None
     model_key = (os.environ.get("AAC_COMPANION_MODEL_KEY") or "").strip() or None
     http: dict[str, aiohttp.ClientSession] = {}
@@ -138,6 +145,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             if announce:
                 await advertiser.stop()
             await queue.close()
+            archives.close()
             if "s" in http:
                 await http["s"].close()
 
@@ -245,6 +253,84 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     async def _bad_wav(_request: Request, exc: BadWav):
         return _err(415, "bad_wav", str(exc))
 
+    # ---- 同步:手机把记录交给自己的归档(只能交给钥匙认出的那个成员的,请求里没有"交给谁") ----
+
+    async def _json(request: Request) -> dict:
+        body = await request.body()
+        if len(body) > MAX_SYNC_JSON:
+            raise ArchiveError("too large")
+        try:
+            obj = json.loads(body or b"{}")
+        except ValueError:
+            raise ArchiveError("not json")
+        if not isinstance(obj, dict):
+            raise ArchiveError("not an object")
+        return obj
+
+    def _list(obj: dict, key: str) -> list:
+        v = obj.get(key) or []
+        if not isinstance(v, list) or len(v) > SYNC_BATCH:
+            raise ArchiveError(f"{key}: not a list or more than {SYNC_BATCH}")
+        if not all(isinstance(x, dict) for x in v):
+            raise ArchiveError(f"{key}: items must be objects")
+        return v
+
+    @app.post("/v1/sync/hello")
+    async def sync_hello(who: tuple[Device, Person] = Depends(caller)):
+        device, person = who
+        stats = await asyncio.to_thread(lambda: archives.get(person.id).stats())
+        return {"archive": 1, "computer": cfg.name, "id": cfg.instance_id, "person": person.name,
+                "device_id": device.id, "max_chunk": 1024 * 1024, "batch": SYNC_BATCH, "stats": stats}
+
+    @app.post("/v1/sync/forget")
+    async def sync_forget(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        spans = _list(await _json(request), "spans")
+        done = await asyncio.to_thread(archives.get(who[1].id).forget, spans)
+        log.info("同步:忘掉 %d 段(%s)", len(done), who[0].name)
+        return {"applied": done}
+
+    @app.post("/v1/sync/captures")
+    async def sync_captures(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        caps = _list(await _json(request), "captures")
+        res = await asyncio.to_thread(archives.get(who[1].id).put_captures, who[0].id, caps)
+        log.info("同步:采集 %d 条、转写段 %d 句(%s)", len(caps), sum(len(c.get("segments") or []) for c in caps), who[0].name)
+        return {"results": [{"id": r.id, "text": r.text, "audio": r.audio} for r in res]}
+
+    @app.post("/v1/sync/audio")
+    async def sync_audio(request: Request, capture: str, offset: int, total: int, sha256: str,
+                         who: tuple[Device, Person] = Depends(caller)):
+        chunk = await request.body()
+        if len(chunk) > MAX_AUDIO_CHUNK:
+            return _err(413, "too_large")
+        r = await asyncio.to_thread(archives.get(who[1].id).put_audio_chunk, capture, offset, total, sha256, chunk)
+        if r.get("error") == "offset":
+            return JSONResponse(status_code=409, content=r)
+        if r.get("error") == "unknown_capture":
+            return _err(404, "unknown_capture", "send the capture before its audio")
+        if r.get("error") in ("forgotten", "checksum"):
+            return JSONResponse(status_code=409 if r["error"] == "checksum" else 410, content=r)
+        if r.get("done"):
+            log.info("同步:一段音频收齐,%d 字节(%s)", total, who[0].name)
+        return r
+
+    @app.post("/v1/sync/records")
+    async def sync_records(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        obj = await _json(request)
+        notes, pages, links = _list(obj, "notes"), _list(obj, "pages"), obj.get("links") or []
+        if not isinstance(links, list) or len(links) > 20 * SYNC_BATCH:
+            raise ArchiveError("links")
+        r = await asyncio.to_thread(archives.get(who[1].id).put_records, notes, pages, links)
+        log.info("同步:笔记 %d 条、页面 %d 页(%s)", len(notes), len(pages), who[0].name)
+        return r
+
+    @app.exception_handler(ArchiveError)
+    async def _archive_err(_request: Request, exc: ArchiveError):
+        return _err(400, "bad_request", str(exc))
+
+    @app.exception_handler(KeyError)
+    async def _missing_field(_request: Request, exc: KeyError):
+        return _err(400, "bad_request", f"missing field {exc}")
+
     @app.api_route("/v1/{rest:path}", methods=["GET", "POST"])
     async def model_proxy(request: Request, rest: str, who: tuple[Device, Person] = Depends(caller)):
         """转给本机的模型服务。设备带来的 Authorization 不往后传(那是设备的钥匙,不是模型的 key)。"""
@@ -287,4 +373,5 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     app.state.registry = registry
     app.state.queue = queue
     app.state.pairing = pairing
+    app.state.archives = archives
     return app

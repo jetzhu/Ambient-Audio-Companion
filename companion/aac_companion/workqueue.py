@@ -102,6 +102,12 @@ class WorkQueue:
         return None
 
     def _ensure_worker(self) -> None:
+        # 跟着当前的事件循环走(服务里只有一个;测试里不开 lifespan 的 TestClient 每个请求一个新循环)
+        loop = asyncio.get_running_loop()
+        if getattr(self, "_loop", None) is not loop:
+            self._loop = loop
+            self._wake = asyncio.Event()
+            self._worker = None
         if self._wake is None:
             self._wake = asyncio.Event()
         if self._worker is None or self._worker.done():

@@ -338,7 +338,7 @@
     <string name="consent_data_2">⚠ Asking — the transcript text of the chosen period is sent to the AI you configured: a cloud provider (Anthropic Claude / Google Gemini / OpenRouter), or your own model at the address you entered. If you gave your own model a link code: when the address cannot be reached the app connects straight to your computer; on a network that does not allow that, the traffic is relayed through the meeting point (a machine in between), encrypted end to end so the meeting point cannot read it</string>
     <string name="consent_data_3">⚠ Cloud transcription (the “Best quality” profile, or re-pass set to cloud) — audio is sent to Google Gemini or Alibaba Cloud DashScope</string>
     <string name="consent_data_4">⚠ Cloud translation (the “Fastest” and “Best quality” profiles, or translation backend set to cloud) — transcript text is sent to the AI you configured, as above</string>
-    <string name="consent_data_5">⚠ Your own PC — once paired, audio is sent over an encrypted connection to the computer you paired</string>
+    <string name="consent_data_5">⚠ Your own computer — once connected (paired on the local network, or with a link code), audio, transcripts, notes and daily digests go over an encrypted connection to that computer and are kept in your archive there (stored encrypted, but the computer\'s owner can open it). Forgotten spans go too, and the computer deletes them. Sync follows the “when to run” setting, or you can run it from Settings</string>
     <string name="consent_data_6">• Transcripts sit in the app\'s private database and are not separately encrypted (they rely on the Android sandbox and device encryption)</string>
     <string name="consent_data_7">✗ Not included in Google Backup; uninstalling = key destroyed = data on this phone permanently unrecoverable</string>
     <string name="consent_ethics_title">Important ethics + legal note</string>
@@ -530,4 +530,21 @@
     <string name="set_calls_task_other">other</string>
     <string name="set_local_llm_whoami">Connected to "%1$s" as %2$s</string>
     <string name="set_local_llm_whoami_unknown">The computer did not say who you are (its front door is not running, or this device code was revoked)</string>
+    <string name="sync_title">Sync to your own computer</string>
+    <string name="sync_to">Records go to “%1$s”, as %2$s</string>
+    <string name="sync_none">Not synced yet. Once you connect your own computer (paired on the local network, or a link code under “Own model”), sync runs on the “when to run” setting.</string>
+    <string name="sync_last">Last success: %1$s. Latest attempt: %2$s</string>
+    <string name="sync_never">never</string>
+    <string name="sync_pending">Not yet handed over: %1$d captures, %2$d audio pieces, %3$d notes</string>
+    <string name="sync_now">Sync now</string>
+    <string name="sync_running">Syncing…</string>
+    <string name="sync_r_ok">done</string>
+    <string name="sync_r_no_target">no way to reach a computer (local pairing or link code)</string>
+    <string name="sync_r_no_archive">that computer has no archive (update its companion; the link must forward to the front door)</string>
+    <string name="sync_r_unauthorized">the computer does not accept this phone\'s key (it may have been revoked)</string>
+    <string name="sync_r_unreachable">could not reach the computer</string>
+    <string name="sync_r_other_computer">reached a different computer; nothing handed over (records go only to the first one)</string>
+    <string name="sync_r_busy">the computer is busy; will retry</string>
+    <string name="sync_r_no_consent">the current notice has not been accepted</string>
+    <string name="sync_r_error">stopped part way; will continue next time</string>
 </resources>

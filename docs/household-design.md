@@ -1,7 +1,9 @@
 # 几个人共用一台电脑:设计
 
 > **状态(2026-12-10)**:jet 2026-12-09 定了方向和九个决定(`requirements.md` 的 D17 到 D25)。
-> 2026-12-10 做了第一段(构建顺序第 4 步 a):成员和设备、每台设备一把钥匙、前门、排队、旧配置的迁移(`companion/aac_companion/household.py`、`workqueue.py`、`server.py`、`admin.py`;协议见 `protocol/sync-protocol.md` §3、§3a)。**各人的归档、同步、加密、`/v1/ask` 都还没有。**
+> 2026-12-10 做了第一段(构建顺序第 4 步 a):成员和设备、每台设备一把钥匙、前门、排队、旧配置的迁移(`companion/aac_companion/household.py`、`workqueue.py`、`server.py`、`admin.py`;协议见 `protocol/sync-protocol.md` §3、§3a)。
+> 同一天做了第二段(第 4 步 b):每人一份加密的归档和手机往电脑的同步(`archive.py`,协议 §4a)。外面那一层先是文件(file-v1),不是系统密钥库。
+> **电脑上的笔记、索引、`/v1/ask`(第 3 段),导出和删除一个成员(第 4 段)都还没有。**
 > 需求在 [`requirements.md`](./requirements.md) 第 5.5 节(HH-1 到 HH-14)和 QA-9;这份文档讲怎么做、为什么这样做。
 > 做的时候,两端的契约部分要写进 [`../protocol/`](../protocol/)(第 15 节列了要动哪些),这份文档留作设计背景。
 > 标着"草案"的是我(Claude)的设计,细节到动手时再和 jet 定;第 18 节是还没定的问题。

@@ -338,7 +338,7 @@
     <string name="consent_data_2">⚠ 提问 — 所选时段的转写文本会发给你配置的 AI:云端服务商(Anthropic Claude / Google Gemini / OpenRouter),或你自己填了地址的模型。给自己的模型填了直连码时:连不上地址就直接连到你的电脑;所在的网络不让直接连时,经碰头点(一台中转的机器)转发,内容端到端加密,碰头点看不到</string>
     <string name="consent_data_3">⚠ 云端转写(「最高质量」预设,或把高质量重转设为云端)— 录音音频会发给 Google Gemini 或阿里云 DashScope</string>
     <string name="consent_data_4">⚠ 云端翻译(「极速」「最高质量」预设,或把翻译后端设为云端)— 转写文本会发给上面你配置的 AI</string>
-    <string name="consent_data_5">⚠ 近端电脑 — 配对后,录音音频会经加密连接发到你配对的那台电脑</string>
+    <string name="consent_data_5">⚠ 自己的电脑 — 连上之后(局域网配对,或者填了直连码),录音音频、转写、笔记和每日摘要会经加密连接交给那台电脑,存进你在那台电脑上的归档(加密存放,但那台电脑的主人能打开)。忘掉的时间段也会传过去,电脑照着删。什么时候同步跟「触发时机」设置走,也可以在设置里立即同步</string>
     <string name="consent_data_6">• 转写文本存在 App 私有数据库,没有单独加密(依赖系统沙箱和整机加密)</string>
     <string name="consent_data_7">✗ 不进 Google 备份;卸载 App = 加密密钥销毁 = 本机数据永久无法恢复</string>
     <string name="consent_ethics_title">重要伦理 + 法律提醒</string>
@@ -530,4 +530,21 @@
     <string name="set_calls_task_other">其他</string>
     <string name="set_local_llm_whoami">已连到「%1$s」,身份:%2$s</string>
     <string name="set_local_llm_whoami_unknown">这台电脑没有说你是谁(它的前门没开,或者这个设备码已经作废)</string>
+    <string name="sync_title">同步到自己的电脑</string>
+    <string name="sync_to">记录交给「%1$s」,算在「%2$s」名下</string>
+    <string name="sync_none">还没有同步过。连上自己的电脑(局域网配对,或者在「自己的模型」里填直连码)以后,按「触发时机」自动同步。</string>
+    <string name="sync_last">上次成功:%1$s。最近一次:%2$s</string>
+    <string name="sync_never">从没成功过</string>
+    <string name="sync_pending">还没交的:采集 %1$d 段,音频 %2$d 段,笔记 %3$d 条</string>
+    <string name="sync_now">立即同步</string>
+    <string name="sync_running">正在同步…</string>
+    <string name="sync_r_ok">成功</string>
+    <string name="sync_r_no_target">没有通到电脑的路(局域网配对或直连码)</string>
+    <string name="sync_r_no_archive">那台电脑上没有归档功能(要更新电脑上的 companion,直连要转给前门)</string>
+    <string name="sync_r_unauthorized">电脑不认这部手机的钥匙(可能已经作废)</string>
+    <string name="sync_r_unreachable">连不上电脑</string>
+    <string name="sync_r_other_computer">通到的是另一台电脑,没有交(记录只交给第一次同步的那一台)</string>
+    <string name="sync_r_busy">电脑正忙,过会儿再来</string>
+    <string name="sync_r_no_consent">还没同意当前版本的告知内容</string>
+    <string name="sync_r_error">中途出错,下次接着来</string>
 </resources>

@@ -67,6 +67,10 @@ abstract class RetentionDao {
         setTextConfirmed(captureId, at)
     }
 
+    /** 电脑上已经没有这条采集了(它那边的归档重建过):文字要重交。 */
+    @Query("UPDATE capture_archive SET textConfirmedAt = NULL, audioConfirmedAt = NULL WHERE captureId = :captureId")
+    abstract suspend fun clearTextConfirmed(captureId: String)
+
     @Query("DELETE FROM capture_archive WHERE captureId = :captureId")
     abstract suspend fun deleteMark(captureId: String)
 

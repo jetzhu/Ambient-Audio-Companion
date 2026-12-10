@@ -434,6 +434,41 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "companion_pair" -> {
+                // 只在模拟器上:PIN 配对局域网里的电脑(真机上会顶掉已有的配对,要人在设置里自己做)
+                //   --es host 127.0.0.1 --ei port 8766 --es pin 123456(配合 adb reverse)
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) {
+                    Logger.w(TAG, "companion_pair: 不是模拟器,什么都没做")
+                } else {
+                    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                    kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val r = com.jetzhu.aac.companion.CompanionClient.pair(
+                            intent.getStringExtra("host") ?: "10.0.2.2", intent.getIntExtra("port", 8765), intent.getStringExtra("pin").orEmpty(),
+                        )
+                        if (r is com.jetzhu.aac.core.AacResult.Success) ApiKeyStore.setCompanion(applicationContext, r.value)
+                        Logger.i(TAG, "companion_pair: " + if (r is com.jetzhu.aac.core.AacResult.Success) "配上了「${r.value.name}」" else "没配上:$r")
+                    }
+                }
+            }
+            "consent_accept" -> {
+                // 只在模拟器上:替测试点「同意」(真机上要人自己读、自己点)
+                if (com.jetzhu.aac.notes.NotesDebug.isEmulator()) {
+                    ApiKeyStore.setConsented(applicationContext, true)
+                    Logger.i(TAG, "consent_accept: 模拟器上记为已同意第 ${ApiKeyStore.CONSENT_VERSION} 版")
+                    recreate()
+                } else {
+                    Logger.w(TAG, "consent_accept: 不是模拟器,什么都没做")
+                }
+            }
+            "sync_now" -> {
+                // 同步自测:立即同步一次(不看触发时机),日志里只有数量
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val r = com.jetzhu.aac.sync.SyncRunner.runNow(applicationContext)
+                    val st = com.jetzhu.aac.sync.SyncRunner.status(applicationContext)
+                    Logger.i(TAG, "sync_now: ${r ?: "没同步(${st.lastResult})"};还没交的:采集 ${st.pendingCaptures}、音频 ${st.pendingAudio}、笔记 ${st.pendingNotes};电脑「${st.computer}」成员「${st.person}」")
+                }
+            }
             "clip_play" -> {
                 // 点出处听原声的自测:放某一刻前后的录音。--el at_ms <epoch ms> 或 --ei ago_s <几秒前>
                 val at = intent.getLongExtra("at_ms", 0L).takeIf { it > 0 }

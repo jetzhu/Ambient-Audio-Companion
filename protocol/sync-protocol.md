@@ -3,7 +3,8 @@
 > 单一真相源。手机端(Kotlin)与 PC companion(Python)照同一份实现。
 > 改契约 = 改这里 + 一次原子提交同时改两端(ADR-014)。
 > 状态:**v1 = 最小同步 POC**(配对 + 推音频切片 + 回写转写)。**v2(2026-12-10,构建顺序第 4 步第 1 段)**:几个人共用一台电脑 ——
-> 成员和设备、每台设备一把钥匙、前门(§3、§3a)、`whoami`、排队和 `429 busy`、模型请求经前门转。归档和同步还没有(第 4 步后几段)。
+> 成员和设备、每台设备一把钥匙、前门(§3、§3a)、`whoami`、排队和 `429 busy`、模型请求经前门转。
+> **同步(2026-12-10,第 4 步第 2 段,§4a)**:手机把采集、转写、笔记、页面、忘掉的时间段交给本人在电脑上的归档。电脑往手机回送(改进的转写、电脑写的笔记)在第 3 段。
 
 ## 0. 设计原则:镜像 `CloudSttProvider`
 
@@ -126,6 +127,71 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
 OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`(可带 `AAC_COMPANION_MODEL_KEY`),应答流式传回。
 设备的 `Authorization` 和身份头**不往模型服务传**。名单外的 `/v1/` 路径答 `404`;没配模型服务答 `503 no_model`。
 
+## 4a. 同步:手机把记录交给本人的归档(v2,2026-12-10)
+
+全是 `POST`(直连那条路只支持 POST),都要设备钥匙;**交给谁不由请求说**:前门认出成员,写进这个成员的归档(`data/people/<personId>/`,
+格式见 `companion/aac_companion/archive.py`)。一批最多 200 条;手机一批 JSON 不到 1 MB。手机这一侧在 `app/…/sync/`。
+
+**手机这边的规矩**
+
+- **只交给一台电脑。** 第一次同步成功时记下 hello 回的实例 `id`,之后别的路通到另一台电脑就不交(记录不散到两台电脑上)。
+  局域网配对和直连码都试,先近后远。
+- **什么时候**:和重转、写笔记同一个「触发时机」(尽快 / Wi-Fi 加充电 / 手动),自动的最多 15 分钟一次;设置 → 存储 里有「立即同步」。
+  要先同意过当前版本的告知内容(第 5 版起写明了同步)。
+- **顺序**:忘掉的时间段 → 采集和转写段 → 笔记、页面、链接 → 音频。正在录的那一片、结束不到 2 分钟的先不交(迟到的实时段还会写进来)。
+- **走中继时不传音频**(中继每天有流量限额);文字照传。音频等下次打通直连或在局域网里再传。
+- **回执记在手机上**:`capture_archive.textConfirmedAt` = 读出这一版**之前**的时刻(之后又重转的,下次重交);`audioConfirmedAt`;
+  `forgotten_spans.syncedAt`;`notes/pages.syncedAt` = 交出去的那一版的 `updatedAt`(交出去以后又改了的,下次再交)。
+  保留与清理靠这些回执决定能不能删手机上的那份(STO-2、STO-3、STO-3a)。
+
+### `POST /v1/sync/hello`
+```json
+200 → { "archive": 1, "computer": "Jet-PC", "id": "<实例 id>", "person": "妈妈", "device_id": "<hex>",
+        "max_chunk": 1048576, "batch": 200, "stats": { "captures": 0, "segments": 0, "audio": 0, … } }
+```
+旧版前门(没有归档)答 `404`:手机说"那台电脑上没有归档功能"。
+
+### `POST /v1/sync/forget`
+```json
+请求 → { "spans": [ { "id": "<uuid>", "startMs": …, "endMs": …, "createdAt": … } ] }
+200  → { "applied": ["<uuid>", …] }      // 照办了(已经有的也算);手机记 syncedAt
+```
+电脑照 [`records.md`](records.md) §5a 的判定表删自己那一份(转写段、笔记、页面、整片音频、空了的采集),之后落在这些时间段里的东西都不收。
+
+### `POST /v1/sync/captures`
+```json
+请求 → { "captures": [ { "id": "<uuid>", "startTime": …, "endTime": …, "durationMs": …, "timeZone": "Asia/Shanghai",
+                          "sampleRate": 16000, "bitrateBps": 24000, "hasAudio": true,
+                          "segments": [ { "startMs": 0, "endMs": 8000, "text": "…", "qwenText": null, "qwenAt": null,
+                                          "language": "zh", "engine": "sherpa", "qwenEngine": null, "confidence": 0.0, "needsQwen": null } ] } ] }
+200  → { "results": [ { "id": "<uuid>", "text": "ok" | "forgotten", "audio": "need" | "have" | "none" | "forgotten" } ] }
+```
+- 转写段的时间相对采集开始;电脑另存绝对时间。转写段在两端没有共用的 id,认的是 `(采集 id, startMs)`。
+- 同一条采集再交一次 = 整份替换(电脑自己还不转写)。电脑记下是哪台设备交的(`device_id`,从钥匙来)。
+
+### `POST /v1/sync/audio?capture=<id>&offset=<n>&total=<字节数>&sha256=<hex>`
+body = 解密后的音频原样(`application/octet-stream`),一块不超过 `max_chunk`。
+```json
+200 → { "received": 1048576, "done": false }     // 收下,接着传
+200 → { "received": <total>, "done": true }       // 收齐、校验和对上,手机记 audioConfirmedAt
+409 → { "error": "offset", "received": <n> }      // 位置不对(断了以后从头重发):从 n 接着传
+409 → { "error": "checksum", "received": 0 }      // 收齐了但校验和不对:扔掉,从头再来
+410 → { "error": "forgotten" }                    // 这片碰到了忘掉的时间段:不要了
+404 → { "error": "unknown_capture" }              // 电脑上没有这条采集:先交采集(手机清掉文字回执,下次重交)
+```
+没传完的那些块在电脑上也是加密存的(`incoming/`),断了几天再接着传也行;总数或校验和变了就从头来。
+
+### `POST /v1/sync/records`
+```json
+请求 → { "notes": [ {整条笔记连同 items;墓碑只有 id、startMs、endMs、updatedAt、deletedAt} ],
+         "pages": [ {整页;墓碑同上} ],
+         "links": [ { "fromKind": "page", "fromId": "…", "relation": "contains", "toKind": "note", "toId": "…" } ] }
+200  → { "notes": [ { "id": "…", "result": "ok" | "stale" | "forgotten", "updatedAt": … } ], "pages": [ … ] }
+```
+- `updatedAt` 新的为准(`stale` = 电脑上的更新,手机这一版不用了);墓碑也是一个版本。
+- 收到一条笔记:和它严格重叠的、生成的、不是墓碑的旧笔记删掉(规则 6;手机上的生成器换切法时就是这样删的,不留墓碑)。
+- 自然键 `(kind, key)` 相同而 id 不同的页面:旧的那页拿掉。交上来的记录发出的链接整组替换。
+
 ## 5. 错误约定
 - `401` 鉴权失败(无/错 token;或 `/v1/pair` 错 PIN → `bad_pin`)。
 - `403` `pairing_closed`:配对窗口未开(slice 3d-i;PC 端 `--pair` 重开)。
@@ -145,12 +211,12 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
 - **已落地的还有**:3c PC_ONLY 档、3d-i 配对窗口/锁定、3d-ii 重转触发时机。
 - **引擎/RAG 质量增量(ADR-019,未做)**:`/v1/transcribe` 加可选 `?quality=fast|accurate`(由手机 `RepassTrigger` 派生;PC 据此 × 语言 × 自身算力选引擎/模型档);
   配对或推送时手机下发 **hotword/context 列表**(用户人名/项目/术语,提实体准确度);回写携 **N-best**(供 GER)+ **说话人标签**(diarization 元数据,供 RAG)。引擎选择恒在 **PC 侧**(`lang` 仅作偏置,不硬切)。
-- **几个人共用一台电脑(2026-12-09 定了方向;2026-12-10 做了第 1 段:成员、设备、钥匙、前门、whoami、排队,见 §3、§3a;归档、`/v1/ask` 未做)**:现在的 token 只带一个设备名,不知道是谁的;直连那边全机共用一把配对密钥。
+- **几个人共用一台电脑(2026-12-09 定了方向;2026-12-10 做了第 1、2 段:成员、设备、钥匙、前门、whoami、排队,见 §3、§3a;每人的归档和同步,见 §4a;`/v1/ask` 未做)**:现在的 token 只带一个设备名,不知道是谁的;直连那边全机共用一把配对密钥。
   要改成:电脑上登记**成员**和**设备**,**每台设备一把钥匙**(局域网 / Tailscale / 公网 HTTPS 的 token 和直连的密钥都从它推出来),
   companion 是唯一的前门,从钥匙认出成员,只打开他的归档;开配对窗口时指定成员;加 `GET /v1/whoami`;
   电脑正忙时答 `429` + `Retry-After`(手机当作"过会儿再来",不算失败);各人直接问电脑 `POST /v1/ask`。
   到时候协议版本升到 2。设计和理由见 [`../docs/household-design.md`](../docs/household-design.md);需求是 `requirements.md` 的 HH-1 到 HH-11、QA-9。
-- **忘掉的时间段要传到电脑(FGT-2,未做;等电脑有了归档)**:手机上已经有记号表 `forgotten_spans`(只有起止时间,见 [`records.md`](records.md) §5a)。
+- **忘掉的时间段要传到电脑(FGT-2,2026-12-10 做了,见 §4a `/v1/sync/forget`)**:手机上已经有记号表 `forgotten_spans`(只有起止时间,见 [`records.md`](records.md) §5a)。
   同步时手机把还没确认的记号发给电脑,电脑照同一张判定表删自己那份(音频、转写、笔记、索引,含备份里的,也含手机上已经没有的音频),
   之后不再接受落在这些时间段里的记录,删完回执,手机记 `syncedAt`。端点和回执的格式到做归档同步时一起定。
 - **后续(未做)**:Opus 上传(省带宽)、增量/断点续传、批量结果拉取;回写 canonical 转写段(对齐 `TranscriptSegmentEntity`)+ 落盘文本 JSONL;撤销/重配对端点;`REMOTE_CA`/`TUNNEL` 异地端点(internet HTTPS / 隧道,见 §5.2)。
