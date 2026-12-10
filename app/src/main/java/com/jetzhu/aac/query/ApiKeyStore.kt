@@ -1053,7 +1053,18 @@ object ApiKeyStore {
         getPrefs(context).edit().putString(KEY_OFFLINE_STT, model.key).apply()
     }
 
-    fun clearAll(context: Context) {
-        getPrefs(context).edit().clear().apply()
+    /**
+     * 只清 API 凭据:云端模型和云端转写的 key、两个"自己的模型"的 key 和直连码(地址和模型名留着)。
+     * 别的设置、认下的电脑、知情同意都不动(2026-12-10 改:原来的"清除 API 凭据"把整个设置文件都清了)。
+     */
+    fun clearCredentials(context: Context) {
+        setApiKey(context, "")
+        setGeminiKey(context, "")
+        setOpenRouterKey(context, "")
+        setDashScopeKey(context, "")
+        for (id in listOf(LlmProviderId.LOCAL, LlmProviderId.LOCAL_2)) {
+            val d = getLocalLlmDraft(context, id)
+            setLocalLlm(context, d.url, d.model, "", id, d.moreUrls, "")
+        }
     }
 }

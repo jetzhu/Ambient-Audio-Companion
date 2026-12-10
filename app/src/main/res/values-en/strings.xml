@@ -417,7 +417,7 @@
     <string name="notes_none_yet">No notes for this day yet.</string>
     <string name="notes_nothing_to_note">What was recorded on this day is too fragmentary to make a note of.</string>
     <string name="notes_blocker_no_model">No AI is set up to write notes. In Settings, enter an AI key or your own model.</string>
-    <string name="notes_blocker_remote_off">Notes are not being written: "Allow cloud models to write notes" is off and no model of your own is set up. Turn it on in Settings → Notes, or set up your own model.</string>
+    <string name="notes_blocker_remote_off">Notes are not being written: "Allow cloud models to write notes" is off and no model of your own is set up. Turn it on in Settings → Notes and answers and answers, or set up your own model.</string>
     <string name="notes_trigger_manual">Automatic notes are off (the schedule is set to Manual). Tap "Write now" to write them.</string>
     <string name="notes_trigger_wifi">Notes are written automatically while charging on Wi-Fi; you can also tap "Write now".</string>
     <string name="notes_pending">Sections waiting for a note: %1$d</string>
@@ -464,7 +464,7 @@
     <string name="set_notes_remote">Allow cloud models to write notes</string>
     <string name="set_notes_remote_desc">On: the transcript text of everything said is sent to the AI you configured, including cloud providers. Off: only your own model writes notes; without one, no notes are written. Asking questions is not affected by this switch.</string>
     <string name="set_notes_will_use">Notes will be written by, in order: %1$s</string>
-    <string name="consent_data_notes">⚠ Notes — all recorded transcript text is sent, section by section, to the AI you configured (the same set as for asking: a cloud provider, or your own model). This happens automatically, without you tapping anything. With "Allow cloud models to write notes" turned off in Settings → Notes, only your own model is used, and without one no notes are written; the Privacy profile has it off by default</string>
+    <string name="consent_data_notes">⚠ Notes — all recorded transcript text is sent, section by section, to the AI you configured (the same set as for asking: a cloud provider, or your own model). This happens automatically, without you tapping anything. With "Allow cloud models to write notes" turned off in Settings → Notes and answers and answers, only your own model is used, and without one no notes are written; the Privacy profile has it off by default</string>
 
     <!-- Forgetting a span (FGT-1) and erasing the records on this phone (HH-12) -->
     <string name="notif_forget">Forget…</string>
@@ -670,4 +670,38 @@
     <string name="web_ev_code">Used a written-down code</string>
     <string name="web_ev_paused">Paused after failures</string>
     <string name="web_ev_other">Other</string>
+    <string name="set_back">Back</string>
+    <string name="grp_recording">Recording</string>
+    <string name="grp_transcription">Transcription</string>
+    <string name="grp_notes">Notes and answers</string>
+    <string name="grp_privacy">Privacy and data</string>
+    <string name="grp_models">Models and services</string>
+    <string name="grp_general">General</string>
+    <string name="set_autosave_note">Changes take effect at once; there is nothing to save.</string>
+    <string name="sum_no_computer">No computer added</string>
+    <string name="sum_last_sync">synced %1$s</string>
+    <string name="sum_autostart">records when opened</string>
+    <string name="sum_slice">%1$d-min slices</string>
+    <string name="sum_pause">pause %1$d min</string>
+    <string name="sum_keep_audio">keeps audio</string>
+    <string name="sum_text_only">text only</string>
+    <string name="sum_live_cloud">live: cloud</string>
+    <string name="sum_live_local">live: on phone</string>
+    <string name="sum_notes_remote_on">cloud models may write notes</string>
+    <string name="sum_notes_remote_off">notes by own models only</string>
+    <string name="sum_trans_on">translation on</string>
+    <string name="sum_trans_off">translation off</string>
+    <string name="sum_audio_keep">audio kept %1$s</string>
+    <string name="sum_privacy_items">forget a span · erase · calls sent to models</string>
+    <string name="sum_models_none">No model set up</string>
+    <string name="sum_models_first">first: %1$s</string>
+    <string name="set_version">Version %1$s</string>
+    <string name="set_about">About</string>
+    <string name="set_advanced">Advanced</string>
+    <string name="set_cloud_stt_order">Order of cloud transcription</string>
+    <string name="other_connections">Other ways to connect</string>
+    <string name="web_row_desc">Ask and read notes in a browser on the computer when your phone is not with you</string>
+    <string name="web_row_need_computer">Add a computer above first</string>
+    <string name="set_clear_desc">Removes the API keys stored on this phone: cloud model and cloud transcription keys, and the keys and link codes of your own models (addresses and model names stay). Other settings, the added computer and your recordings are not touched.</string>
+    <string name="repass_now_failed">Re-transcription failed: %1$s</string>
 </resources>

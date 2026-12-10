@@ -60,7 +60,7 @@ import kotlinx.coroutines.withContext
  * 抄写码只在生成时显示一次;日志里没有这些东西。
  */
 @Composable
-fun WebAccessSection() {
+fun WebAccessSection(showTitle: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val small = MaterialTheme.typography.bodySmall
@@ -98,7 +98,7 @@ fun WebAccessSection() {
             .onFailure { if (st == null) problem = reasonOf(it) }
     }
 
-    Text(stringResource(R.string.web_title), style = MaterialTheme.typography.titleSmall)
+    if (showTitle) Text(stringResource(R.string.web_title), style = MaterialTheme.typography.titleSmall)
     Text(stringResource(R.string.web_desc), style = small, color = dim)
     problem?.let { Text(it, style = small, color = err) }
     val s = st ?: return

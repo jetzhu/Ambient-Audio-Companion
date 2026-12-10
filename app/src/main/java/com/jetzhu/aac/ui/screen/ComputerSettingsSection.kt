@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
  * 设备码就是钥匙:输入框默认遮住,扫到的内容不显示、不进日志;认之前先连过去问清楚是哪台电脑、算在谁名下。
  */
 @Composable
-fun ComputerSettingsSection() {
+fun ComputerSettingsSection(showTitle: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
@@ -64,7 +64,7 @@ fun ComputerSettingsSection() {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val err = MaterialTheme.colorScheme.error
 
-    Text(stringResource(R.string.computer_title), style = MaterialTheme.typography.titleSmall)
+    if (showTitle) Text(stringResource(R.string.computer_title), style = MaterialTheme.typography.titleSmall)
 
     // ---- 认电脑 ----
     var identity by remember { mutableStateOf(SyncRunner.codeIdentity(context)) }
@@ -294,9 +294,6 @@ fun ComputerSettingsSection() {
             },
         )
     }
-
-    // ---- 网页访问(HH-15):认下电脑以后才有 ----
-    if (identity != null || st?.computer != null) WebAccessSection()
 }
 
 /** 同步结果码 → 给人看的一句话。 */
