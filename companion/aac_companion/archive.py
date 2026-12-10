@@ -38,6 +38,8 @@ from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .recordsearch import RecordIndex
+
 
 FORMAT = 1
 WRAP_FILE = "file-v1"
@@ -173,6 +175,8 @@ class Archive:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")       # 删掉的页写零
         self.db.executescript(SCHEMA)
+        # 检索索引只在内存里(recordsearch.py 说为什么);第一次查询时建,之后随写入更新,忘掉一段后作废重建
+        self._index: RecordIndex | None = None
 
     def _data_key(self, data_dir: Path) -> bytes:
         master = _master_key(data_dir)
@@ -189,6 +193,7 @@ class Archive:
 
     def close(self):
         with self.lock:
+            self._drop_index()
             self.db.close()
 
     # ---- 小工具 ----
@@ -213,6 +218,9 @@ class Archive:
             forgotten = self._forgotten()
             for c in captures:
                 out.append(self._put_capture(device_id, c, forgotten))
+            if self._index is not None:
+                for r in out:
+                    self._index_capture(r.id)
         return out
 
     def _put_capture(self, device_id, c: dict, forgotten) -> CaptureResult:
@@ -258,6 +266,8 @@ class Archive:
         self.db.execute("DELETE FROM segments WHERE capture_id=?", (cid,))
         self.db.execute("DELETE FROM captures WHERE id=?", (cid,))
         self._drop_upload(cid)
+        if self._index is not None:
+            self._index.remove_prefix("segment", cid + ":")
 
     def segments(self, capture_id: str) -> list[dict]:
         """给测试和以后(第 4 步第 3 段)用:解密后的转写段。"""
@@ -359,6 +369,9 @@ class Archive:
             for l in links:
                 self.db.execute("INSERT OR IGNORE INTO links VALUES(?,?,?,?,?)",
                                 (str(l["fromKind"]), _id(l["fromId"]), str(l["relation"]), str(l["toKind"]), _id(l["toId"])))
+            if self._index is not None:
+                # 规则 6 可能顺带删了别的笔记、自然键替换可能删了别的页面:简单起见,笔记和页面整组重建(数量少)
+                self._index_notes_and_pages()
         return out
 
     def _put_note(self, n: dict, forgotten) -> dict:
@@ -426,6 +439,7 @@ class Archive:
                     continue
                 self._apply_forget(f0, f1)
                 self.db.execute("INSERT INTO forgotten VALUES(?,?,?,?,?)", (sid, f0, f1, s.get("createdAt"), _now()))
+                self._drop_index()          # 内存里的分词文本也要扔掉;下次查询时重建
                 done.append(sid)
         with self.lock:
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")   # 日志里的旧内容一起清掉
@@ -477,6 +491,100 @@ class Archive:
     def _tz_at(self, ms: int) -> str | None:
         row = self.db.execute("SELECT time_zone FROM captures WHERE start_ms<=? ORDER BY start_ms DESC LIMIT 1", (ms,)).fetchone()
         return row[0] if row else None
+
+    # ---- 检索索引(内存里) ----
+
+    def _drop_index(self):
+        if self._index is not None:
+            self._index.close()
+            self._index = None
+
+    def _ensure_index(self) -> RecordIndex:
+        """在 self.lock 里调用。"""
+        if self._index is None:
+            self._index = RecordIndex()
+            for (cid,) in self.db.execute("SELECT id FROM captures").fetchall():
+                self._index_capture(cid)
+            self._index_notes_and_pages()
+        return self._index
+
+    def _index_capture(self, cid: str):
+        idx = self._index
+        idx.remove_prefix("segment", cid + ":")
+        for a, abs0, body in self.db.execute(
+                "SELECT start_ms, abs_start_ms, body FROM segments WHERE capture_id=?", (cid,)).fetchall():
+            idx.put("segment", f"{cid}:{a}", abs0, _best(self._dec(body, f"seg/{cid}/{a}")))
+
+    def _index_notes_and_pages(self):
+        idx = self._index
+        for kind in ("note", "item", "page"):
+            idx.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM docs WHERE kind=?)", (kind,))
+            idx.db.execute("DELETE FROM docs WHERE kind=?", (kind,))
+        for nid, start, body in self.db.execute(
+                "SELECT id, start_ms, body FROM notes WHERE deleted_at IS NULL AND body IS NOT NULL").fetchall():
+            n = self._dec(body, f"note/{nid}")
+            items = _live_items(n)
+            text = "\n".join([n.get("title") or "", n.get("summary") or ""] +
+                             [(i.get("text") or "") + (" " + i["owner"] if i.get("owner") else "") for i in items])
+            idx.put("note", nid, start, text)
+            for i in items:
+                # 条目单独一条(手机端 2026-12-09 起也这样):时间是说这句话的那一刻
+                idx.put("item", f"{nid}/{i['id']}", i.get("atMs") or start,
+                        (i.get("text") or "") + (" " + i["owner"] if i.get("owner") else ""))
+        for pid, start, updated, body in self.db.execute(
+                "SELECT id, start_ms, updated_at, body FROM pages WHERE deleted_at IS NULL AND body IS NOT NULL").fetchall():
+            pg = self._dec(body, f"page/{pid}")
+            idx.put("page", pid, start if start is not None else updated, (pg.get("title") or "") + "\n" + (pg.get("body") or ""))
+
+    def search(self, query: str, mode: str, kinds: list[str], from_ms: int, to_ms: int, limit: int) -> list[dict]:
+        with self.lock:
+            hits, _ = self._ensure_index().search(query, mode, kinds, from_ms, to_ms, limit)
+            return hits
+
+    # ---- 读(解密后的;给记录工具用) ----
+
+    def sentences_between(self, from_ms: int, to_ms: int, limit: int = 2000) -> list[dict]:
+        """开始时刻在 [from_ms, to_ms] 里的转写段,按时间先后;空白的不要。"""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT capture_id, start_ms, abs_start_ms, abs_end_ms, body FROM segments "
+                "WHERE abs_start_ms BETWEEN ? AND ? ORDER BY abs_start_ms LIMIT ?", (from_ms, to_ms, limit)).fetchall()
+            out = []
+            for cid, a, abs0, abs1, body in rows:
+                text = _best(self._dec(body, f"seg/{cid}/{a}")).strip()
+                if text:
+                    out.append({"ref": f"{cid}:{a}", "startMs": abs0, "endMs": abs1, "text": text})
+            return out
+
+    def sentence(self, ref: str) -> dict | None:
+        cid, _, a = ref.rpartition(":")
+        if not cid or not a.lstrip("-").isdigit():
+            return None
+        with self.lock:
+            row = self.db.execute("SELECT abs_start_ms, abs_end_ms, body FROM segments WHERE capture_id=? AND start_ms=?",
+                                  (cid, int(a))).fetchone()
+            if row is None:
+                return None
+            return {"ref": ref, "startMs": row[0], "endMs": row[1], "text": _best(self._dec(row[2], f"seg/{cid}/{a}")).strip()}
+
+    def notes_overlapping(self, from_ms: int, to_ms: int) -> list[dict]:
+        """和 [from_ms, to_ms] 有交集的笔记(不含墓碑),按开始时间。"""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT id, body FROM notes WHERE deleted_at IS NULL AND body IS NOT NULL AND start_ms<=? AND end_ms>=? "
+                "ORDER BY start_ms", (to_ms, from_ms)).fetchall()
+            return [self._dec(b, f"note/{nid}") for nid, b in rows]
+
+    def page(self, kind: str, key: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT id, body FROM pages WHERE kind=? AND page_key=? AND deleted_at IS NULL AND body IS NOT NULL",
+                                  (kind, key)).fetchone()
+            return self._dec(row[1], f"page/{row[0]}") if row else None
+
+    def page_by_id(self, pid: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT body FROM pages WHERE id=? AND deleted_at IS NULL AND body IS NOT NULL", (pid,)).fetchone()
+            return self._dec(row[0], f"page/{pid}") if row else None
 
     # ---- 概况(只有数量) ----
 
@@ -548,6 +656,17 @@ def _tz(v) -> str | None:
         return s
     except Exception:
         return None
+
+
+def _best(seg: dict) -> str:
+    """一句话的最好版本:重转过的(qwenText)不空就用它。"""
+    q = seg.get("qwenText")
+    return q if q and q.strip() else (seg.get("text") or "")
+
+
+def _live_items(note: dict) -> list[dict]:
+    """用户删掉的条目不算,按位置排。"""
+    return sorted((i for i in note.get("items") or [] if not i.get("dismissed")), key=lambda i: i.get("position") or 0)
 
 
 def _now() -> int:

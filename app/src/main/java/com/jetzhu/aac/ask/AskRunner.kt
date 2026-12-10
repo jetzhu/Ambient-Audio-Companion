@@ -5,6 +5,7 @@ import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.query.LlmRouter
 import com.jetzhu.aac.records.RecordStore
+import com.jetzhu.aac.sync.SyncRunner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,9 +33,16 @@ object AskRunner {
     private val _running = MutableStateFlow<Running?>(null)
     val running: StateFlow<Running?> = _running.asStateFlow()
 
-    fun engine(context: Context, model: AskModel? = null): AskEngine {
+    /**
+     * 回答一个问题用的引擎。同步过一台电脑的,先问电脑、再问自己([HybridAskTools],QA-9);没有电脑就只查手机。
+     * 分界线每个问题重新算(这期间可能刚同步过)。
+     */
+    suspend fun engine(context: Context, model: AskModel? = null): AskEngine {
         val app = context.applicationContext
-        val tools = AskTools(AacDatabase.get(app), RecordStore.get(app))
+        val db = AacDatabase.get(app)
+        val store = RecordStore.get(app)
+        val tools = if (!SyncRunner.hasArchive(app)) AskTools(db, store)
+            else HybridAskTools(db, store, PcRecords.get(app), db.syncDao().oldestUnconfirmedStart() ?: Long.MAX_VALUE)
         return AskEngine(tools, model ?: AskModel { s, u, tag -> LlmRouter.ask(app, s, u, bulk = false, tag = tag) })
     }
 

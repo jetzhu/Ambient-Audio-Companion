@@ -298,6 +298,9 @@
     <string name="query_source_day">%1$s 的日摘要</string>
     <string name="query_source_context">前后的原话</string>
     <string name="query_source_gone">这段记录已经不在手机上了(被忘掉、清理或抹掉)。</string>
+    <string name="query_coverage_pc">查了电脑上的全部记录,加上手机上最近还没交给电脑的。</string>
+    <string name="query_coverage_phone_only">这次连不上电脑,只查了手机上有的;手机为了省空间删掉的老记录没查到。</string>
+    <string name="query_source_gone_pc">这段记录已经不在电脑上了(被忘掉了)。</string>
     <string name="query_source_close">关闭</string>
     <string name="query_audio_play">▶ 听这一刻(前后约 20 秒)</string>
     <string name="query_audio_stop">■ 停止</string>

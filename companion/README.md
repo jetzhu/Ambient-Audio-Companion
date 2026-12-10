@@ -156,6 +156,12 @@ data/people/<成员编号>/
 - 有归档的成员现在还不能 `people remove`(导出和删除归档是下一段);先 `devices revoke` 停掉设备。
 - 协议见 `protocol/sync-protocol.md` §4a;测试是 `tests/archive_test.py`。
 
+### 问答时在电脑上找材料(2026-12-10)
+
+手机的问答引擎通过 `/v1/records/search` 等只读端点(`recordtools.py`,协议 §4b)在这个成员的全部记录里检索,包括手机为了省空间删掉的老记录。
+检索索引只在内存里(`recordsearch.py`):前门启动后第一次被问到时从归档解密建起来,之后随同步更新。写回答的还是手机(用它设置的模型)。
+测试是 `tests/recordtools_test.py`。
+
 **常驻运行**(开机自己起来,不用开着终端):`bash link-service/install.sh install` 装两个 systemd 用户服务:
 直连服务 `aac-link.service` 和前门 `aac-frontdoor.service`(只听本机),都装到 `~/srv/aac-link`;
 设置写在那里的 `link.env` 和 `frontdoor.env` 里,只有自己能读,不进仓库;成员和设备名单、邀请码仍用这里的 `data/`。

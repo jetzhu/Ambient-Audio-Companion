@@ -38,6 +38,18 @@ interface SyncDao {
     )
     suspend fun capturesNeedingText(settledBefore: Long, currentId: String, limit: Int): List<SyncCapture>
 
+    /**
+     * 问答分界(QA-9):电脑还没确认收下文字的采集里,最早的开始时间。在它之前的,电脑都有(手机为了存储预算删掉的也在);
+     * 从它起问手机自己。null = 全都确认过了。
+     */
+    @Query(
+        """
+        SELECT MIN(r.startTime) FROM recordings r LEFT JOIN capture_archive a ON a.captureId = r.id
+        WHERE a.textConfirmedAt IS NULL
+        """
+    )
+    suspend fun oldestUnconfirmedStart(): Long?
+
     /** 文字已经交了、音频还在手机上、电脑还没确认收齐音频的采集,从旧到新。 */
     @Query(
         """

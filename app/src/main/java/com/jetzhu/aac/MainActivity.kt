@@ -509,6 +509,7 @@ class MainActivity : ComponentActivity() {
                             put("uncited", r.uncited)
                             put("looseFormat", r.looseFormat)
                             put("elapsedMs", r.elapsedMs)
+                            put("coverage", r.coverage.name)
                             put("citations", org.json.JSONArray(r.citations.map { c ->
                                 org.json.JSONObject().apply {
                                     put("n", c.number); put("handle", c.excerpt.handle); put("kind", c.excerpt.kind.name)

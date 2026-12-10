@@ -54,6 +54,8 @@ data class AskResult(
     val zh: Boolean,
     /** 出错了(模型连不上等);这时 [answer] 为空 */
     val error: String? = null,
+    /** 查了哪些记录(电脑上的全部 / 只有手机上的) */
+    val coverage: AskTools.Coverage = AskTools.Coverage.PHONE,
 )
 
 /**
@@ -291,6 +293,7 @@ class AskEngine(
             excerptsShown = shown.size,
             elapsedMs = now() - t0,
             zh = zh,
+            coverage = tools.coverage(),
         )
         session.turns += result
         Logger.i(
@@ -306,7 +309,7 @@ class AskEngine(
     private fun fail(question: String, why: String, zh: Boolean, log: List<String>, toolCalls: Int, shown: Int, t0: Long) = AskResult(
         question = question, answer = "", found = false, citations = emptyList(), unknownHandles = emptyList(),
         uncited = false, toolCalls = toolCalls, toolLog = log, looseFormat = false, truncated = false,
-        excerptsShown = shown, elapsedMs = now() - t0, zh = zh, error = why,
+        excerptsShown = shown, elapsedMs = now() - t0, zh = zh, error = why, coverage = tools.coverage(),
     )
 
     companion object {

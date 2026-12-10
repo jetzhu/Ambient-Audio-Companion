@@ -147,4 +147,8 @@ object SyncRunner {
     /** 已经有一台电脑在替这部手机存记录(第一次同步成功过)。保留与清理据此等电脑确认(STO-2)。 */
     fun hasArchive(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("computer_id", null) != null
+
+    /** 同步时认下的那台电脑的实例 id;没同步成功过为 null。问答只向这台电脑问(QA-9)。 */
+    fun computerId(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("computer_id", null)
 }

@@ -24,6 +24,7 @@ import ipaddress
 import logging
 import os
 import stat
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import unquote
@@ -33,6 +34,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import PROTOCOL_VERSION, __version__
+from . import recordtools
 from .archive import ArchiveError, Archives
 from .config import Config
 from .discovery import Advertiser
@@ -322,6 +324,62 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         r = await asyncio.to_thread(archives.get(who[1].id).put_records, notes, pages, links)
         log.info("同步:笔记 %d 条、页面 %d 页(%s)", len(notes), len(pages), who[0].name)
         return r
+
+    # ---- 只读的记录工具(QA-9;sync-protocol.md §4b) ----
+    # 手机的问答引擎调它们,在这个成员的全部记录里找材料。只读,绑死在钥匙认出的成员的归档上;
+    # 这个成员还没同步过(没有归档)就答 404,不替人建一个空归档。日志只记工具名、条数和用时。
+
+    def _int(obj: dict, key: str, default: int | None = None) -> int:
+        v = obj.get(key, default)
+        if v is None or isinstance(v, bool):
+            raise ArchiveError(key)
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            raise ArchiveError(key)
+
+    async def _tool(request: Request, who, fn):
+        if not archives.exists(who[1].id):
+            return _err(404, "no_archive", "nothing synced to this computer yet")
+        obj = await _json(request)
+        t0 = time.monotonic()
+        r = await asyncio.to_thread(fn, archives.get(who[1].id), obj)
+        if r is None:
+            return _err(410, "gone")
+        log.info("记录工具 %s:%d 条,%d ms(%s)", request.url.path.rsplit("/", 1)[-1],
+                 len(r.get("excerpts") or r.get("sentences") or []), int((time.monotonic() - t0) * 1000), who[0].name)
+        return r
+
+    @app.post("/v1/records/search")
+    async def records_search(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        return await _tool(request, who, lambda a, o: recordtools.search(
+            a, str(o.get("query") or "")[:500], str(o.get("mode") or "ANY"), _int(o, "fromMs", 0),
+            _int(o, "toMs", 2**62), _int(o, "limit", recordtools.SEARCH_LIMIT)))
+
+    @app.post("/v1/records/notes")
+    async def records_notes(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        return await _tool(request, who, lambda a, o: recordtools.list_notes(
+            a, _int(o, "fromMs", 0), _int(o, "toMs", 2**62), _int(o, "limit", recordtools.NOTES_LIMIT)))
+
+    @app.post("/v1/records/items")
+    async def records_items(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        return await _tool(request, who, lambda a, o: recordtools.list_items(
+            a, o.get("kind"), _int(o, "fromMs", 0), _int(o, "toMs", 2**62), _int(o, "limit", recordtools.ITEMS_LIMIT)))
+
+    @app.post("/v1/records/read")
+    async def records_read(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        return await _tool(request, who, lambda a, o: recordtools.read(
+            a, str(o.get("kind") or ""), str(o.get("ref") or ""), _int(o, "startMs"), _int(o, "endMs")))
+
+    @app.post("/v1/records/day")
+    async def records_day(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        return await _tool(request, who, lambda a, o: recordtools.read_day(
+            a, str(o.get("date") or "")[:10], _int(o, "fromMs"), _int(o, "toMs")))
+
+    @app.post("/v1/records/around")
+    async def records_around(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        return await _tool(request, who, lambda a, o: recordtools.around(
+            a, str(o.get("kind") or ""), str(o.get("ref") or ""), _int(o, "atMs"), _int(o, "windowMs", 3 * 60_000)))
 
     @app.exception_handler(ArchiveError)
     async def _archive_err(_request: Request, exc: ArchiveError):

@@ -52,8 +52,8 @@ import com.jetzhu.aac.ask.AskRunner
 import com.jetzhu.aac.ask.AskTools
 import com.jetzhu.aac.ask.Citation
 import com.jetzhu.aac.ask.Excerpt
+import com.jetzhu.aac.ask.PcRecords
 import com.jetzhu.aac.data.AacDatabase
-import com.jetzhu.aac.data.TranscriptWithTime
 import com.jetzhu.aac.query.LlmRouter
 import com.jetzhu.aac.records.RecordStore
 
@@ -185,6 +185,14 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit) {
             if (turn.unknownHandles.isNotEmpty()) Warning(stringResource(R.string.query_unknown_cites, turn.unknownHandles.size))
             if (turn.uncited) Warning(stringResource(R.string.query_uncited))
             if (turn.truncated) Warning(stringResource(R.string.query_truncated))
+            when (turn.coverage) {
+                AskTools.Coverage.PC_AND_PHONE -> Text(
+                    stringResource(R.string.query_coverage_pc),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AskTools.Coverage.PHONE_PC_UNREACHABLE -> Warning(stringResource(R.string.query_coverage_phone_only))
+                AskTools.Coverage.PHONE -> {}
+            }
             if (turn.citations.isNotEmpty()) {
                 Text(stringResource(R.string.query_sources), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 for (c in turn.citations) SourceLine(c, onOpen)
@@ -290,20 +298,43 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val tools = remember { AskTools(AacDatabase.get(app), RecordStore.get(app)) }
-    var around by remember(e) { mutableStateOf<List<TranscriptWithTime>?>(null) }
-    LaunchedEffect(e) {
-        val center = e.startMs
-        around = if (e.kind == Excerpt.Kind.DAY) emptyList()
-            else AacDatabase.get(app).transcriptDao().listBetween(center - 3 * 60_000L, center + 3 * 60_000L)
-                .filter { (it.qwenText ?: it.text).isNotBlank() }
-    }
+    val fromPc = PcRecords.isPc(e)
+    var around by remember(e) { mutableStateOf<List<SourceLineText>?>(null) }
     val stillThere = remember(e) { mutableStateOf(true) }
     LaunchedEffect(e) {
-        stillThere.value = when (e.kind) {
-            Excerpt.Kind.SENTENCE -> AacDatabase.get(app).searchDao().segmentTexts(listOfNotNull(e.ref.toLongOrNull())).isNotEmpty()
-            Excerpt.Kind.ITEM -> AacDatabase.get(app).noteDao().listLiveItemsByIds(listOf(e.ref.substringAfter('/'))).isNotEmpty()
-            Excerpt.Kind.NOTE -> RecordStore.get(app).note(e.ref) != null
-            Excerpt.Kind.DAY -> RecordStore.get(app).pageById(e.ref) != null
+        val center = e.startMs
+        val local: suspend () -> List<SourceLineText> = {
+            if (e.kind == Excerpt.Kind.DAY) emptyList()
+            else AacDatabase.get(app).transcriptDao().listBetween(center - 3 * 60_000L, center + 3 * 60_000L)
+                .filter { (it.qwenText ?: it.text).isNotBlank() }
+                .map { SourceLineText(it.absoluteStartMs, it.qwenText?.takeIf { q -> q.isNotBlank() } ?: it.text) }
+        }
+        if (fromPc) {
+            // 这条材料是电脑上的(手机上可能早就清掉了):向电脑要那一刻前后的原话;连不上就看手机上有的
+            val r = try {
+                PcRecords.get(app).call(
+                    "around",
+                    org.json.JSONObject().put("kind", PcRecords.kindName(e.kind)).put("ref", PcRecords.pcRef(e))
+                        .put("atMs", center).put("windowMs", 3 * 60_000L),
+                )
+            } catch (x: java.io.IOException) {
+                null
+            }
+            if (r == null) {
+                around = local()
+            } else {
+                stillThere.value = r.optBoolean("exists")
+                val arr = r.optJSONArray("sentences") ?: org.json.JSONArray()
+                around = (0 until arr.length()).map { i -> arr.getJSONObject(i).let { SourceLineText(it.optLong("startMs"), it.optString("text")) } }
+            }
+        } else {
+            around = local()
+            stillThere.value = when (e.kind) {
+                Excerpt.Kind.SENTENCE -> AacDatabase.get(app).searchDao().segmentTexts(listOfNotNull(e.ref.toLongOrNull())).isNotEmpty()
+                Excerpt.Kind.ITEM -> AacDatabase.get(app).noteDao().listLiveItemsByIds(listOf(e.ref.substringAfter('/'))).isNotEmpty()
+                Excerpt.Kind.NOTE -> RecordStore.get(app).note(e.ref) != null
+                Excerpt.Kind.DAY -> RecordStore.get(app).pageById(e.ref) != null
+            }
         }
     }
     AlertDialog(
@@ -318,7 +349,7 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (!stillThere.value) {
-                    Text(stringResource(R.string.query_source_gone), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(if (fromPc) R.string.query_source_gone_pc else R.string.query_source_gone), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     return@Column
                 }
                 if (e.kind != Excerpt.Kind.SENTENCE) {
@@ -329,13 +360,13 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
                 if (lines.isNotEmpty()) {
                     Text(stringResource(R.string.query_source_context), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     // 离这一刻最近的那句加粗
-                    val nearest = lines.minByOrNull { kotlin.math.abs(it.absoluteStartMs - e.startMs) }?.id
+                    val nearest = lines.minByOrNull { kotlin.math.abs(it.atMs - e.startMs) }
                     for (s in lines) {
-                        val t = tools.stamp(s.absoluteStartMs).takeLast(5)
+                        val t = tools.stamp(s.atMs).takeLast(5)
                         Text(
-                            "$t  ${s.qwenText?.takeIf { it.isNotBlank() } ?: s.text}",
+                            "$t  ${s.text}",
                             style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (s.id == nearest) FontWeight.Bold else FontWeight.Normal,
+                            fontWeight = if (s === nearest) FontWeight.Bold else FontWeight.Normal,
                         )
                     }
                 }
@@ -343,3 +374,6 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
         },
     )
 }
+
+/** 出处框里的一行原话(手机上的或电脑上的) */
+private class SourceLineText(val atMs: Long, val text: String)

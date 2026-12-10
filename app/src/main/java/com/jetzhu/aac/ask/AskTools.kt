@@ -72,7 +72,7 @@ class Ledger {
  *
  * @param zone 显示时间、解释日期用的时区(手机当前的时区)
  */
-class AskTools(
+open class AskTools(
     private val db: AacDatabase,
     private val store: RecordStore,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
@@ -88,7 +88,7 @@ class AskTools(
      * @param mode 模型给的关键词用 [SearchText.Mode.ANY](空格分开的几个词任一出现即可,按匹配程度排);
      *             直接拿整句问题去搜用 [SearchText.Mode.LOOSE]
      */
-    suspend fun search(
+    open suspend fun search(
         ledger: Ledger, query: String, fromMs: Long, toMs: Long,
         limit: Int = SEARCH_LIMIT, mode: SearchText.Mode = SearchText.Mode.ANY,
     ): Result {
@@ -116,7 +116,7 @@ class AskTools(
     }
 
     /** 一段时间里的笔记(标题 + 摘要),按时间先后,最多 [limit] 条。 */
-    suspend fun listNotes(ledger: Ledger, fromMs: Long, toMs: Long, limit: Int = NOTES_LIMIT): Result {
+    open suspend fun listNotes(ledger: Ledger, fromMs: Long, toMs: Long, limit: Int = NOTES_LIMIT): Result {
         val notes = store.notesBetween(fromMs, toMs)
         val shown = notes.take(limit).mapNotNull { noteExcerpt(ledger, it.note.id) }
         val more = notes.size - shown.size
@@ -124,7 +124,7 @@ class AskTools(
     }
 
     /** 一段时间里某类条目(待办 / 决定 / 人物 / 事实);[kind] 为 null = 全部类型。 */
-    suspend fun listItems(ledger: Ledger, kind: String?, fromMs: Long, toMs: Long, limit: Int = ITEMS_LIMIT): Result {
+    open suspend fun listItems(ledger: Ledger, kind: String?, fromMs: Long, toMs: Long, limit: Int = ITEMS_LIMIT): Result {
         val kinds = if (kind == null) listOf(NoteItemKind.ACTION, NoteItemKind.DECISION, NoteItemKind.PERSON, NoteItemKind.FACT)
             else listOf(kind)
         val items = kinds.flatMap { noteDao.listItemsByKind(it, fromMs, toMs) }.sortedBy { it.atMs ?: 0L }
@@ -137,7 +137,7 @@ class AskTools(
      * 读原话:[handle] 所指的那一刻前后的转写。原话就读它前后几句;条目读它出自的那句前后;
      * 笔记读它整段时间里的转写(太长只读开头和结尾);日摘要给全文。
      */
-    suspend fun read(ledger: Ledger, handle: String): Result? {
+    open suspend fun read(ledger: Ledger, handle: String): Result? {
         val e = ledger[handle] ?: return null
         val got = when (e.kind) {
             Excerpt.Kind.SENTENCE, Excerpt.Kind.ITEM -> sentencesAround(ledger, e.startMs, READ_SENTENCES, READ_WINDOW_MS)
@@ -156,14 +156,17 @@ class AskTools(
     }
 
     /** 某一天的日摘要;没有就列出那天的笔记。 */
-    suspend fun readDay(ledger: Ledger, date: LocalDate): Result {
-        val page = store.page(PageKind.DAY, date.toString())
-        if (page != null && page.deletedAt == null) {
-            val (s, e) = TimeResolver.toMillis(date, date, zone())
-            return Result(listOf(ledger.add(Excerpt.Kind.DAY, page.startMs ?: s, page.endMs ?: e, page.body.take(DAY_FULL_CHARS), page.pageKey, page.id)), "日摘要")
-        }
+    open suspend fun readDay(ledger: Ledger, date: LocalDate): Result {
+        localDigest(ledger, date)?.let { return it }
         val (s, e) = TimeResolver.toMillis(date, date, zone())
         return listNotes(ledger, s, e).let { it.copy(note = "这天没有日摘要;" + it.note) }
+    }
+
+    /** 手机上这天的日摘要;没有为 null。 */
+    protected suspend fun localDigest(ledger: Ledger, date: LocalDate): Result? {
+        val page = store.page(PageKind.DAY, date.toString())?.takeIf { it.deletedAt == null } ?: return null
+        val (s, e) = TimeResolver.toMillis(date, date, zone())
+        return Result(listOf(ledger.add(Excerpt.Kind.DAY, page.startMs ?: s, page.endMs ?: e, page.body.take(DAY_FULL_CHARS), page.pageKey, page.id)), "日摘要")
     }
 
     // ------------------------------------------------------------------ 取原文
@@ -211,6 +214,18 @@ class AskTools(
     }
 
     fun zone(): ZoneId = zone.invoke()
+
+    /** 这次回答查了哪些记录(界面上说明;STO-6)。 */
+    enum class Coverage {
+        /** 没有电脑归档:只有手机上的记录 */
+        PHONE,
+        /** 电脑上的全部记录,加上手机上还没交给电脑的 */
+        PC_AND_PHONE,
+        /** 有电脑归档,但这次连不上:只查了手机上有的 */
+        PHONE_PC_UNREACHABLE,
+    }
+
+    open fun coverage(): Coverage = Coverage.PHONE
 
     companion object {
         const val SEARCH_LIMIT = 8

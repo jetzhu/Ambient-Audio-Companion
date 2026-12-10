@@ -298,6 +298,9 @@
     <string name="query_source_day">Digest of %1$s</string>
     <string name="query_source_context">Around this moment</string>
     <string name="query_source_gone">This record is no longer on the phone (forgotten, pruned or erased).</string>
+    <string name="query_coverage_pc">Searched all your records on the computer, plus recent ones on the phone not yet sent to it.</string>
+    <string name="query_coverage_phone_only">Could not reach the computer this time, so only the phone\'s records were searched; older records the phone removed to save space were not.</string>
+    <string name="query_source_gone_pc">This record is no longer on the computer (it was forgotten).</string>
     <string name="query_source_close">Close</string>
     <string name="query_audio_play">▶ Listen (about 20 seconds)</string>
     <string name="query_audio_stop">■ Stop</string>

@@ -194,7 +194,7 @@ cmd_build() {
 
 cmd_companion_test() {
   [ -x companion/.venv/bin/python ] || die "没有 companion 虚拟环境,先跑 'bash scripts/dev.sh setup'"
-  ( cd companion && .venv/bin/python -m tests.smoke_test && .venv/bin/python -m tests.link_test && .venv/bin/python -m tests.household_test && .venv/bin/python -m tests.archive_test )
+  ( cd companion && .venv/bin/python -m tests.smoke_test && .venv/bin/python -m tests.link_test && .venv/bin/python -m tests.household_test && .venv/bin/python -m tests.archive_test && .venv/bin/python -m tests.recordtools_test )
   # 碰头点只依赖 aiohttp,借 companion 的虚拟环境跑它的自检;没装 aiohttp(没装直连的依赖)就跳过
   if companion/.venv/bin/python -c "import aiohttp" 2>/dev/null; then
     companion/.venv/bin/python meeting-point/selftest.py
@@ -273,7 +273,8 @@ cmd_install() {
   need_env
   local allow=0; [ "${1:-}" = "--phone" ] && allow=1
   local serial; serial="$(pick_device "$allow")"
-  [ -f "$APK" ] || gradle :app:assembleDebug
+  # 每次都先构建(增量,没改动时几秒):只在 APK 不存在时才构建,会悄悄装上旧版本
+  gradle :app:assembleDebug
   # -r 覆盖安装,保留 App 数据;绝不卸载
   adb -s "$serial" install -r "$APK"
 }
