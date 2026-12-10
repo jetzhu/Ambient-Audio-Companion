@@ -183,7 +183,7 @@
 
 **抹掉这台设备上的全部记录(HH-12)。** 采集、转写、笔记、页面、链接、索引、所有记账和音频文件全删,库文件整个重写一遍。**留下**:设置、key、和电脑的配对、
 模型,以及删除的记号(忘掉的时间段、笔记和页面的墓碑 —— 没有内容,以后要靠它们把删除带到电脑)。要先停止录音。只动这台设备;
-`store_meta` 里的 `erase.epoch` 每抹一次加一,正在写笔记的那一轮靠它知道"记录被抹掉了",手上的文字不再发给模型,回来的答复不存。
+发给模型的记账(§7b)也一起删。`store_meta` 里的 `erase.epoch` 每抹一次加一,正在写笔记的那一轮靠它知道"记录被抹掉了",手上的文字不再发给模型,回来的答复不存。
 
 ## 6. 同步(预留,未定)
 
@@ -264,11 +264,22 @@
    工具最多 4 次,给模型的材料最多 1.6 万字,都在代码里卡死;格式错两次就把它的原话当回答并标出来。不用各家的工具调用接口,
    所以任何能聊天的模型都能用。工具全是只读的:不改记录,也不往外发任何东西(SAFE-2)。
 4. **每条材料有一个编号**(S 原话、I 条目、N 笔记、D 日摘要),一次对话里不变。回答要在每句话后面写编号;
-   代码逐个核对,给过模型的才算出处,没给过的单独提醒用户(QA-4a)。点出处看那一刻前后的原话。
+   代码逐个核对,给过模型的才算出处,没给过的单独提醒用户(QA-4a)。点出处看那一刻前后的原话;音频还在的话可以听那一刻
+   前后约 20 秒(NOTE-15,`audio/ClipPlayer`:解密到内存里放,不落盘;关掉出处、忘掉一段时停)。
+   回答开头就说"没找到"的,不管模型标没标 found 都按没找到算(评测里见过模型标错)。
 5. **追问**:同一个对话里带上前 3 轮的问答和它们引用过的材料(QA-5)。对话只在内存里,不存档、不进检索(QA-4b);
    忘掉一段或抹掉记录时,整个对话一起扔掉(里面可能有刚忘掉的原话)。
 6. **用问题的语言回答**(QA-7);记录大多是中文夹英文,提示词要求检索词中英文都写。
 7. 日志里只记轮数、工具名、条数和用时,不记问题、材料和回答。
+
+## 7b. 发给模型的记账(COST-1;手机端,2026-12-09)
+
+每发一次给模型(问答、写笔记、日摘要、翻译、连通测试;失败的也算,没发出去的不算)记一行 `model_calls`:
+什么时候、用途、哪一档、模型名、发出和收回的字数、发出去的是哪段时间的记录(问答是这一轮给模型的材料和带过去的出处,
+笔记是那一段,日摘要是当天的笔记;翻译和连通测试不记时间段)、成没成、用了多久。**不记内容**,也不记地址和 key。
+只在手机上,不同步;留 90 天;抹掉手机上的记录时一起删(它记着哪段时间的记录发出去过);忘掉一段时不动(里面没有内容)。
+记在路由器一层(`query/LlmRouter` → `query/ModelCallLog`),新加的调用方只要带上 `CallTag` 就记上了。
+设置页"发给模型的记录"显示最近 30 天每一档的次数和字数、最近 20 次。记的是字数不是 token:不是每家都返回 token 数。
 
 ## 9. 手机端实现
 
@@ -282,7 +293,7 @@
 | 忘掉一段、抹掉记录(§5a) | `records/Forgetter.kt`(规则)、`records/PhoneEraser.kt`、`records/DbScrub.kt`、`records/ForgetRunner.kt`(接上录音服务和文件)、`data/ForgottenSpanEntity.kt`(表和查询);录音服务一侧在 `audio/RecordingService.kt`(`settleSlices`、`persistOldSlice`、`writeLiveSegment`);界面 `ui/screen/ForgetDialog.kt`,入口在录音通知、时间线和笔记页的 `⋮`、笔记卡片、设置页 |
 | 哪一天 | `records/DayClock.kt` |
 | 问答(第 3 步,2026-12-09) | `ask/`:`TimeResolver`(问题里的时间说法 → 日期)、`AskTools`(只读工具:检索、列笔记、列条目、读原话、读日摘要)、`AskPrompts`、`AskEngine`(轮数和材料上限、核对出处)、`AskRunner`(界面用的对话状态);界面 `ui/screen/QueryScreen.kt`。规则见下面的 §7a |
-| 数据库升级 | `AacDatabase.MIGRATION_4_5`:只新建表(含 `capture_archive`),`recordings` / `transcript_segments` 不动。`MIGRATION_5_6`:只加列(时区、引擎、提示词版本、条目的 `itemKey` / `userEdited` / `dismissed`)和新建 `note_sections`,已有的数据不动。`MIGRATION_6_7`:只新建 `forgotten_spans` |
+| 数据库升级 | `AacDatabase.MIGRATION_4_5`:只新建表(含 `capture_archive`),`recordings` / `transcript_segments` 不动。`MIGRATION_5_6`:只加列(时区、引擎、提示词版本、条目的 `itemKey` / `userEdited` / `dismissed`)和新建 `note_sections`,已有的数据不动。`MIGRATION_6_7`:只新建 `forgotten_spans`。`MIGRATION_7_8`:只新建 `model_calls`(§7b) |
 | 测试 | `app/src/sharedTest/`:`bash scripts/dev.sh test`(JVM 上跑,不需要手机);同一套测试 `bash scripts/dev.sh device-test` 在模拟器或手机上跑。见 `docs/dev-setup-linux.md` |
 | 真机自测 | `bash scripts/dev.sh action records_search --es q "预算"`、`bash scripts/dev.sh action retention_status`(debug 包;结果在 logcat;`retention_status` 只看不删)。笔记:`action notes_plan [--es day 2026-12-08]`(只看)、`action notes_run`(等于点「现在写」)、`action notes_seed`(造一天的转写,**只在模拟器上起作用**)。日志里只有数量和状态,没有内容。忘掉一段:`action forget_status`(只看)、`action forget_preview --ei from_min 60 --ei to_min 30`(只看)、`action forget_ui`(打开对话框);`action forget_span …` 和 `action erase_phone` 真的删,**只在模拟器上起作用** —— 真机上删除只走界面上的两步确认 |
 
@@ -290,8 +301,9 @@
 
 ## 10. 还没做
 
-- 问答(第 3 步)手机一侧做了(2026-12-09,§7a)。还没做的:点出处播放那一刻的音频(NOTE-15 的后一半);问答的花费和发出去了什么
-  没有记账(COST-1);评测用的问题集(EVAL-1)还没建;各家模型自己的"工具调用"接口没用上(用的是 JSON 约定,所有模型通用)。
+- 问答(第 3 步)手机一侧做了(2026-12-09,§7a),同一天加了点出处听原声、发给模型的记账(§7b)和评测脚本(`eval/`)。
+  还没做的:用自己的录音建评测题集(EVAL-1;现在只有合成对话上的 18 道种子题);各家模型自己的"工具调用"接口没用上
+  (用的是 JSON 约定,所有模型通用)。
 - 笔记只在手机上生成。2026-12-09 第一次用真的模型(jet 测试平台上的 `ornith-35b`)在模拟器的合成数据上跑过,质量没做系统的评估。提示词是第一版。
 - 提示词版本变了不会自动重写旧笔记(`promptVersion` 只是记着)。
 - 待办还不是独立的记录(REC-9),人物没有 ID(NOTE-5a),电视 / 旁人的声音还没有单独分类(REC-12)。

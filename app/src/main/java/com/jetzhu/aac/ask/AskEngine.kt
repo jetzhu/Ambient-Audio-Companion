@@ -14,7 +14,8 @@ import java.time.ZoneId
 
 /** 问模型一次:系统提示 + 用户消息 → 回答文本。正式用的是 LlmRouter,测试里是假的。 */
 fun interface AskModel {
-    suspend fun ask(system: String, user: String): AacResult<String>
+    /** @param tag 用途和这一轮发出去的材料的时间范围(记账用,COST-1) */
+    suspend fun ask(system: String, user: String, tag: com.jetzhu.aac.query.CallTag): AacResult<String>
 }
 
 /** 一次对话(可以追问,QA-5)。只在内存里:问答和对话记录不进记录库,也不进检索(QA-4b)。 */
@@ -138,7 +139,7 @@ class AskEngine(
             val user = userMessage(session, question, spans, today, zh, shown.values, notices, limits.maxToolCalls - toolCalls, badFormat > 0)
             notices = ArrayList()
             onProgress(Progress(step, null))
-            val reply = when (val r = model.ask(AskPrompts.SYSTEM, user)) {
+            val reply = when (val r = model.ask(AskPrompts.SYSTEM, user, dataTag(session, shown.values))) {
                 is AacResult.Success -> r.value
                 is AacResult.Failure -> {
                     Logger.w(TAG, "模型没答上来(第 $step 轮): ${r.error.message}")
@@ -244,6 +245,14 @@ class AskEngine(
         append(AskPrompts.roundFooter(toolsLeft.coerceAtLeast(0), zh))
     }
 
+    /** 这一轮发出去的记录是哪段时间的:给上的材料,加上带过去的前几轮回答引用过的 */
+    private fun dataTag(session: AskSession, shown: Collection<Excerpt>): com.jetzhu.aac.query.CallTag {
+        val history = session.turns.takeLast(limits.historyTurns).filter { it.error == null }
+        val spans = (shown.asSequence() + history.asSequence().flatMap { t -> t.citations.asSequence().map { it.excerpt } })
+            .map { it.startMs to it.endMs }.asIterable()
+        return com.jetzhu.aac.query.CallTag.covering(com.jetzhu.aac.query.CallTag.ASK, spans)
+    }
+
     /** 一条材料给模型看的样子 */
     private fun render(e: Excerpt): String {
         val at = tools.stamp(e.startMs)
@@ -270,7 +279,8 @@ class AskEngine(
         val result = AskResult(
             question = question,
             answer = answer,
-            found = found,
+            // 回答开头就说没找到,却标了 found(评测里见过):按回答说的算
+            found = found && !saysNotFound(answer),
             citations = known,
             unknownHandles = unknown,
             uncited = found && known.isEmpty() && answer.isNotBlank(),
@@ -315,6 +325,18 @@ class AskEngine(
             }
             return out.toList()
         }
+
+        /** 回答一开头就说"没找到"(提示词要求没找到的回答这样开头)。只看开头,中间提到"没找到"不算。 */
+        fun saysNotFound(answer: String): Boolean {
+            val head = answer.trimStart().take(24).lowercase()
+            return NOT_FOUND_OPENINGS.any { head.startsWith(it) }
+        }
+
+        private val NOT_FOUND_OPENINGS = listOf(
+            "没找到", "没有找到", "找不到", "没查到", "没有查到", "材料里没有", "记录里没有",
+            "i couldn't find", "i could not find", "i didn't find", "i did not find", "not found", "no record",
+            "there is no record", "there's no record", "the records don't", "the records do not",
+        )
 
         /** 问题是不是中文(QA-7:用问题的语言回答)。有中日韩文字就算中文。 */
         fun isChinese(text: String): Boolean = text.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }

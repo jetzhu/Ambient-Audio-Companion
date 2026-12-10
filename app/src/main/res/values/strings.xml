@@ -299,6 +299,10 @@
     <string name="query_source_context">前后的原话</string>
     <string name="query_source_gone">这段记录已经不在手机上了(被忘掉、清理或抹掉)。</string>
     <string name="query_source_close">关闭</string>
+    <string name="query_audio_play">▶ 听这一刻(前后约 20 秒)</string>
+    <string name="query_audio_stop">■ 停止</string>
+    <string name="query_audio_gone">这一刻的录音已经不在了(按保留设置删掉了,只留了文字)。</string>
+    <string name="query_audio_failed">放不出来(解密或解码失败)。</string>
     <string name="query_cloud_note">问题和查到的材料会发给你设置的模型(按设置里的顺序)。</string>
 
     <!-- 转写段 -->
@@ -512,4 +516,16 @@
     <string name="erase_running">正在抹掉…</string>
     <string name="erase_done">已抹掉这部手机上的记录。</string>
     <string name="erase_done_failed">记录已抹掉,但有 %1$d 个音频文件没能删掉。</string>
+    <string name="set_calls_title">发给模型的记录</string>
+    <string name="set_calls_desc">每次把文字发给模型(问答、写笔记、日摘要、翻译)都记一笔:什么时候、发给哪一档、发了多少字、是哪段时间的记录。只记这些,不记内容。留 90 天;抹掉手机上的记录时一起删。字数可以粗略换算费用:中文一个字大约一个 token。</string>
+    <string name="set_calls_none">最近 30 天没有发给过模型。</string>
+    <string name="set_calls_row">%1$s:%2$d 次(失败 %3$d),发出 %4$s 字,收回 %5$s 字(最近 30 天)</string>
+    <string name="set_calls_show">看最近 20 次</string>
+    <string name="set_calls_hide">收起</string>
+    <string name="set_calls_task_ask">问答</string>
+    <string name="set_calls_task_note">写笔记</string>
+    <string name="set_calls_task_digest">日摘要</string>
+    <string name="set_calls_task_translate">翻译</string>
+    <string name="set_calls_task_test">连通测试</string>
+    <string name="set_calls_task_other">其他</string>
 </resources>

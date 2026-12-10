@@ -72,6 +72,7 @@ class PhoneEraserTest {
     @Test
     fun everything_recorded_on_the_phone_is_gone() = runBlocking {
         fill()
+        db.modelCallDao().insert(com.jetzhu.aac.data.ModelCallEntity(atMs = 5, task = "ask", provider = "LOCAL", model = "m", sentChars = 10, replyChars = 2, dataFromMs = 1, dataToMs = 2, ok = true, elapsedMs = 3))
         val before = eraser.counts()
         assertEquals(EraseCounts(captures = 3, audioFiles = 2, audioBytes = 4_000, segments = 3, notes = 1, pages = 1), before)
 
@@ -87,6 +88,7 @@ class PhoneEraserTest {
         assertEquals(null, db.retentionDao().getMark("rec-1"))
         assertEquals(null, db.searchDao().getMeta(MetaKeys.dayDigest("2026-12-08")))
         assertTrue(store.linksTo(RecordRef(RecordKind.NOTE, "id-1")).isEmpty())
+        assertEquals("发给模型的记账也删了", 0, db.modelCallDao().count())
     }
 
     @Test

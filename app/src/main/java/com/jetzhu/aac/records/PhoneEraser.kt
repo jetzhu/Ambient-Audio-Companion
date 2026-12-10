@@ -69,6 +69,7 @@ class PhoneEraser(
                 dao.deleteAllSections()
                 dao.deleteAllMarks()
                 dao.deleteAllCaptures()     // 转写段随外键一起删
+                db.modelCallDao().deleteAll()  // 发给模型的记账:没有内容,但记着哪段时间的记录发出去过
                 val epoch = db.searchDao().getMeta(MetaKeys.ERASE_EPOCH)?.toLongOrNull() ?: 0L
                 dao.deleteAllMeta()         // 索引游标、日摘要指纹、清理到哪了:都是上面这些东西的记账
                 // 正在问模型的那一轮笔记靠它知道"记录被抹掉了",回来的答复不写(见 NoteGenerator)

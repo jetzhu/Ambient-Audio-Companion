@@ -58,6 +58,9 @@ class NoteGeneratorTest {
     private fun noteJson(n: Int) =
         """{"title": "笔记 $n", "summary": "摘要 $n", "language": "zh", "items": [{"kind": "action", "text": "待办 $n", "line": 2, "owner": "jet"}]}"""
 
+    /** 每次调用报给记账的用途和时间范围(COST-1) */
+    private val tags = ArrayList<com.jetzhu.aac.query.CallTag>()
+
     private val noteCalls get() = asked.count { it.first == NotePrompts.NOTE_SYSTEM }
     private val digestCalls get() = asked.count { it.first == NotePrompts.DIGEST_SYSTEM }
 
@@ -69,8 +72,9 @@ class NoteGeneratorTest {
         gen = NoteGenerator(
             db = db,
             store = store,
-            ask = { system, user ->
+            ask = { system, user, tag ->
                 asked += system to user
+                tags += tag
                 if (system == NotePrompts.NOTE_SYSTEM) noteReply(noteCalls) else digestReply(digestCalls)
             },
             now = { clock },
@@ -150,6 +154,16 @@ class NoteGeneratorTest {
         assertEquals(
             notes.map { it.note.id }.toSet(),
             store.linksFrom(RecordRef(RecordKind.PAGE, page.id)).filter { it.relation == LinkRelation.CONTAINS }.map { it.toId }.toSet(),
+        )
+
+        // 记账:每段笔记报那一段的时间,日摘要报当天全部笔记的时间
+        assertEquals(
+            listOf(
+                com.jetzhu.aac.query.CallTag("note", notes[0].note.startMs, notes[0].note.endMs),
+                com.jetzhu.aac.query.CallTag("note", notes[1].note.startMs, notes[1].note.endMs),
+                com.jetzhu.aac.query.CallTag("digest", notes[0].note.startMs, notes[1].note.endMs),
+            ),
+            tags,
         )
 
         // 再跑一遍:什么都不用做,一次模型都不问

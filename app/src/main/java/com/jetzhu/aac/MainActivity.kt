@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
                         Logger.i(TAG, "llm_local $slot 单独调用(${System.currentTimeMillis() - t0} ms,走 $used): $direct")
                         Logger.i(TAG, "llm_local 链: ${ApiKeyStore.getLlmChain(applicationContext)}")
                         t0 = System.currentTimeMillis()
-                        val routed = com.jetzhu.aac.query.LlmRouter.ask(applicationContext, "你是连通性测试。", "请用一个字回复:好")
+                        val routed = com.jetzhu.aac.query.LlmRouter.ask(applicationContext, "你是连通性测试。", "请用一个字回复:好", tag = com.jetzhu.aac.query.CallTag(com.jetzhu.aac.query.CallTag.TEST))
                         Logger.i(TAG, "llm_local 经路由(${System.currentTimeMillis() - t0} ms): $routed")
                     } catch (e: Exception) {
                         Logger.e(TAG, "llm_local 失败: ${e.message}", e)
@@ -426,6 +426,18 @@ class MainActivity : ComponentActivity() {
                     } catch (e: Exception) {
                         Logger.e(TAG, "$action 失败: ${e.message}", e)
                     }
+                }
+                return true
+            }
+            "clip_play" -> {
+                // 点出处听原声的自测:放某一刻前后的录音。--el at_ms <epoch ms> 或 --ei ago_s <几秒前>
+                val at = intent.getLongExtra("at_ms", 0L).takeIf { it > 0 }
+                    ?: (System.currentTimeMillis() - intent.getIntExtra("ago_s", 30) * 1000L)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val has = com.jetzhu.aac.audio.ClipPlayer.available(applicationContext, at)
+                    val ok = has && com.jetzhu.aac.audio.ClipPlayer.play(applicationContext, at)
+                    Logger.i(TAG, "clip_play: 音频在=$has, 开始播放=$ok")
                 }
                 return true
             }

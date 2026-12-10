@@ -154,4 +154,22 @@ class LlmChainTest {
         )
         assertEquals(LlmRouter.Answered("云端写的", LlmProviderId.GEMINI), (r as AacResult.Success).value)
     }
+
+    /** COST-1:真正发出去的每一次都报给记账,失败的也算;没配的那一档什么都没发,不算 */
+    @Test
+    fun every_attempt_that_was_sent_is_reported_for_the_cost_log() = runBlocking {
+        val seen = ArrayList<Triple<LlmProviderId, Boolean, Int>>()
+        LlmRouter.runChainDetailed(
+            listOf(LlmProviderId.LOCAL, LlmProviderId.LOCAL_2, LlmProviderId.GEMINI), "s", "u", bulk = false, rpmOf = { 0.0 },
+            build = {
+                mapOf(
+                    LlmProviderId.LOCAL to fake("own-1", down("超时")),
+                    LlmProviderId.LOCAL_2 to null,                       // 没配
+                    LlmProviderId.GEMINI to fake("cloud", AacResult.Success("五个字的答")),
+                )[it]
+            },
+            onAttempt = { id, ok, replyChars, _, elapsed -> assertTrue(elapsed >= 0); seen += Triple(id, ok, replyChars) },
+        )
+        assertEquals(listOf(Triple(LlmProviderId.LOCAL, false, 0), Triple(LlmProviderId.GEMINI, true, 5)), seen)
+    }
 }

@@ -14,6 +14,9 @@ import com.jetzhu.aac.core.Logger
  *
  * 第一刀只路由**文本**;音频转写(Gemini-audio)由独立 STT provider 处理。
  */
+/** 发出去一次:哪一档、成没成、回了多少字、什么时候开始、用了多久 */
+internal typealias Attempt = (ApiKeyStore.LlmProviderId, Boolean, Int, Long, Long) -> Unit
+
 object LlmRouter {
     private const val TAG = "LlmRouter"
 
@@ -26,6 +29,7 @@ object LlmRouter {
         systemPrompt: String,
         userMessage: String,
         bulk: Boolean = false,   // true=批量/后台(翻译);false=交互(问答)。阶段C:批量为交互预留额度
+        tag: CallTag = CallTag.UNTAGGED,
     ): AacResult<String> {
         val chain = ApiKeyStore.getLlmChain(context)
         if (chain.isEmpty()) {
@@ -37,8 +41,19 @@ object LlmRouter {
             chain, systemPrompt, userMessage, bulk,
             rpmOf = { ApiKeyStore.getRpm(context, it).toDouble() },
             build = { build(context, it, bulk) },
+            onAttempt = logger(context, tag, systemPrompt, userMessage),
         )
     }
+
+    /** 每发一次记一行账(COST-1):长度和时间,没有内容 */
+    private fun logger(context: Context, tag: CallTag, system: String, user: String): Attempt =
+        { id, ok, replyChars, startedAt, elapsedMs ->
+            ModelCallLog.record(
+                context, tag, id, describe(context, id).substringAfter('/'),
+                sentChars = system.length + user.length, replyChars = replyChars,
+                ok = ok, startedAt = startedAt, elapsedMs = elapsedMs,
+            )
+        }
 
     /** 一次答复,和答的是链上的哪一档。 */
     data class Answered(val text: String, val provider: ApiKeyStore.LlmProviderId)
@@ -53,6 +68,7 @@ object LlmRouter {
         userMessage: String,
         bulk: Boolean = false,
         only: (ApiKeyStore.LlmProviderId) -> Boolean = { true },
+        tag: CallTag = CallTag.UNTAGGED,
     ): AacResult<Answered> {
         val chain = ApiKeyStore.getLlmChain(context).filter(only)
         if (chain.isEmpty()) {
@@ -62,6 +78,7 @@ object LlmRouter {
             chain, systemPrompt, userMessage, bulk,
             rpmOf = { ApiKeyStore.getRpm(context, it).toDouble() },
             build = { build(context, it, bulk) },
+            onAttempt = logger(context, tag, systemPrompt, userMessage),
         )
     }
 
@@ -86,7 +103,8 @@ object LlmRouter {
         bulk: Boolean,
         rpmOf: (rlKey: String) -> Double,
         build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
-    ): AacResult<String> = when (val r = runChainDetailed(chain, systemPrompt, userMessage, bulk, rpmOf, build)) {
+        onAttempt: Attempt = { _, _, _, _, _ -> },
+    ): AacResult<String> = when (val r = runChainDetailed(chain, systemPrompt, userMessage, bulk, rpmOf, build, onAttempt)) {
         is AacResult.Success -> AacResult.Success(r.value.text)
         is AacResult.Failure -> r
     }
@@ -99,6 +117,7 @@ object LlmRouter {
         bulk: Boolean,
         rpmOf: (rlKey: String) -> Double,
         build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
+        onAttempt: Attempt = { _, _, _, _, _ -> },
     ): AacResult<Answered> {
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
@@ -112,7 +131,10 @@ object LlmRouter {
             }
             val provider = build(id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
-            when (val r = provider.ask(systemPrompt, userMessage)) {
+            val startedAt = System.currentTimeMillis()
+            val r = provider.ask(systemPrompt, userMessage)
+            onAttempt(id, r is AacResult.Success, (r as? AacResult.Success)?.value?.length ?: 0, startedAt, System.currentTimeMillis() - startedAt)
+            when (r) {
                 is AacResult.Success -> {
                     com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
                     if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")

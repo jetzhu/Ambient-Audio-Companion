@@ -228,7 +228,7 @@ object TranslationManager {
             "Return EXACTLY ${chunk.size} lines in the same order, each formatted as `<number><TAB><translation>`, " +
             "each translation on a single line (replace internal newlines with spaces), no extra text."
         val user = chunk.mapIndexed { i, r -> "${i + 1}\t${r.text.replace("\n", " ")}" }.joinToString("\n")
-        when (val r = LlmRouter.ask(ctx, sys, user, bulk = true)) {  // 翻译=批量,为问答留余量
+        when (val r = LlmRouter.ask(ctx, sys, user, bulk = true, tag = com.jetzhu.aac.query.CallTag(com.jetzhu.aac.query.CallTag.TRANSLATE))) {  // 翻译=批量,为问答留余量
             is AacResult.Success -> {
                 val res = parseNumbered(r.value, chunk.size)
                 chunk.forEachIndexed { i, req -> req.deferred.complete(res[i]?.ifBlank { null }) }
@@ -245,7 +245,7 @@ object TranslationManager {
         val sys = "You are a professional translator. Translate the user's text to $tgtName. " +
             "The input may be noisy speech-to-text; infer the intended meaning and produce a natural, fluent translation. " +
             "Output ONLY the translation — no quotes, no notes, no original text."
-        return when (val r = LlmRouter.ask(ctx, sys, text, bulk = true)) {  // 翻译=批量
+        return when (val r = LlmRouter.ask(ctx, sys, text, bulk = true, tag = com.jetzhu.aac.query.CallTag(com.jetzhu.aac.query.CallTag.TRANSLATE))) {  // 翻译=批量
             is AacResult.Success -> r.value.trim().ifBlank { null }
             is AacResult.Failure -> { Logger.w(TAG, "云端翻译失败: ${r.error.message}"); null }
         }

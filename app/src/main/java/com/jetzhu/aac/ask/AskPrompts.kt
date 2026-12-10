@@ -10,7 +10,7 @@ import java.time.LocalDate
  * 工具的执行、轮数和材料多少的上限都在代码里(QA-2)。
  */
 object AskPrompts {
-    const val VERSION = "ask-2"
+    const val VERSION = "ask-3"
 
     val SYSTEM = """
 你是用户的私人记忆助手。用户的手机整天录音并转写成文字;你根据这些记录回答用户的问题。
@@ -36,7 +36,8 @@ object AskPrompts {
 {"tool": "read_day", "date": "YYYY-MM-DD"}
     读某一天的日摘要。
 {"answer": "你的回答", "found": true}
-    回答。found = 材料里找到了答案;没找到就 {"answer": "没找到……", "found": false}。
+    回答。found = 材料里找到了**问的那件事本身**的答案;没找到就 {"answer": "没找到……", "found": false}。
+    只找到了相关的别的事、问的那件事材料里没有:found 也是 false,回答先说没找到,再用一两句提相关的(照样标编号)。
 
 回答的规则:
 1. 只根据材料回答,不要编造材料里没有的人名、数字、日期、事情。找不到就说没找到,并说查了什么。

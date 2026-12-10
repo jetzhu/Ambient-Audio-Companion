@@ -36,6 +36,30 @@ class AacDatabaseMigrationTest {
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun upgrade_from_v7_keeps_recordings_and_transcripts() = upgradeFrom(7)
+
+    /** v8 新建的 model_calls(发给模型的记账)在升级上来的库里能写能读 */
+    @Test
+    fun upgrade_from_v7_adds_the_model_call_log() {
+        val name = "upgrade-calls-from-7.db"
+        createOldDatabase(name, 7)
+        val db = Room.databaseBuilder(ctx, AacDatabase::class.java, name)
+            .addMigrations(*AacDatabase.ALL_MIGRATIONS)
+            .build()
+        try {
+            runBlocking {
+                assertEquals(0, db.modelCallDao().count())
+                db.modelCallDao().insert(ModelCallEntity(atMs = 1, task = "ask", provider = "LOCAL", model = null, sentChars = 9, replyChars = 1, dataFromMs = null, dataToMs = null, ok = false, elapsedMs = 2))
+                assertEquals(1, db.modelCallDao().count())
+                assertEquals("迁移前的预算讨论", db.transcriptDao().listByRecording("rec-1").single().text)
+            }
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun upgrade_from_v6_keeps_recordings_and_transcripts() = upgradeFrom(6)
 
     /** v7 新建的 forgotten_spans(忘掉的时间段)在升级上来的库里能用,老的转写不受影响。 */

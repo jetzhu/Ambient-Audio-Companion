@@ -24,7 +24,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.OutlinedButton
+import com.jetzhu.aac.audio.ClipPlayer
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -252,7 +257,34 @@ private fun withCitationNumbers(answer: String, citations: List<Citation>): Anno
     }
 }
 
-/** 点出处:看那一刻前后的原话(NOTE-15 的"打开转写";播放音频还没做)。记录已经不在了就说不在了。 */
+/** 播放这一刻前后的录音(音频还在时);关掉对话框就停 */
+@Composable
+private fun PlayRow(atMs: Long) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val playing by ClipPlayer.playing.collectAsState()
+    var available by remember(atMs) { mutableStateOf<Boolean?>(null) }
+    var failed by remember(atMs) { mutableStateOf(false) }
+    LaunchedEffect(atMs) { available = ClipPlayer.available(context, atMs) }
+    DisposableEffect(atMs) { onDispose { ClipPlayer.stop() } }
+    when (available) {
+        null -> {}
+        false -> Text(stringResource(R.string.query_audio_gone), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        true -> {
+            if (playing == atMs) {
+                OutlinedButton(onClick = { ClipPlayer.stop() }) { Text(stringResource(R.string.query_audio_stop)) }
+            } else {
+                OutlinedButton(onClick = {
+                    failed = false
+                    scope.launch { if (!ClipPlayer.play(context, atMs)) failed = true }
+                }) { Text(stringResource(R.string.query_audio_play)) }
+            }
+            if (failed) Text(stringResource(R.string.query_audio_failed), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+/** 点出处:看那一刻前后的原话,音频还在的话可以听(NOTE-15)。记录已经不在了就说不在了。 */
 @Composable
 private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -292,6 +324,7 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
                 if (e.kind != Excerpt.Kind.SENTENCE) {
                     Text(e.text + (e.extra?.let { "($it)" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                 }
+                if (e.kind != Excerpt.Kind.DAY) PlayRow(e.startMs)
                 val lines = around.orEmpty()
                 if (lines.isNotEmpty()) {
                     Text(stringResource(R.string.query_source_context), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)

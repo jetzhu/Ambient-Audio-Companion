@@ -35,7 +35,7 @@ object AskRunner {
     fun engine(context: Context, model: AskModel? = null): AskEngine {
         val app = context.applicationContext
         val tools = AskTools(AacDatabase.get(app), RecordStore.get(app))
-        return AskEngine(tools, model ?: AskModel { s, u -> LlmRouter.ask(app, s, u, bulk = false) })
+        return AskEngine(tools, model ?: AskModel { s, u, tag -> LlmRouter.ask(app, s, u, bulk = false, tag = tag) })
     }
 
     /** 提一个问题(接在当前对话后面)。已经在回答别的问题时不接。 */
@@ -64,5 +64,8 @@ object AskRunner {
     }
 
     /** 记录被忘掉 / 抹掉之后调用:对话里给过的材料可能已经不在了,整个对话一起扔掉。 */
-    fun forgetAll() = reset()
+    fun forgetAll() {
+        reset()
+        com.jetzhu.aac.audio.ClipPlayer.stop()
+    }
 }

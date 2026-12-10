@@ -24,8 +24,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NoteSectionEntity::class,
         // v7 起:用户要求忘掉的时间段(FGT-1),见 protocol/records.md §5a
         ForgottenSpanEntity::class,
+        // v8 起:模型调用的记账(COST-1),只有长度和时间,没有内容
+        ModelCallEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true, // 导出到 app/schemas/,用于校验 Migration SQL
 )
 abstract class AacDatabase : RoomDatabase() {
@@ -46,6 +48,8 @@ abstract class AacDatabase : RoomDatabase() {
     abstract fun noteSectionDao(): NoteSectionDao
 
     abstract fun forgetDao(): ForgetDao
+
+    abstract fun modelCallDao(): ModelCallDao
 
     companion object {
         private const val DB_NAME = "aac.db"
@@ -188,9 +192,17 @@ abstract class AacDatabase : RoomDatabase() {
             }
         }
 
+        /** v8:只新建 model_calls(模型调用的记账),别的表不动。 */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `model_calls` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `atMs` INTEGER NOT NULL, `task` TEXT NOT NULL, `provider` TEXT NOT NULL, `model` TEXT, `sentChars` INTEGER NOT NULL, `replyChars` INTEGER NOT NULL, `dataFromMs` INTEGER, `dataToMs` INTEGER, `ok` INTEGER NOT NULL, `elapsedMs` INTEGER NOT NULL)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_model_calls_atMs` ON `model_calls` (`atMs`)")
+            }
+        }
+
         /** 全部 Migration。测试(MigrationTestHelper)也用这一份,保证测的就是线上跑的。 */
         val ALL_MIGRATIONS: Array<Migration>
-            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 
         @Volatile
         private var INSTANCE: AacDatabase? = null

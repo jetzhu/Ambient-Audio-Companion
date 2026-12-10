@@ -1,5 +1,6 @@
 package com.jetzhu.aac.notes
 
+import com.jetzhu.aac.query.CallTag
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
@@ -134,7 +135,7 @@ data class DayReport(
 class NoteGenerator(
     private val db: AacDatabase,
     private val store: RecordStore,
-    private val ask: suspend (system: String, user: String) -> AacResult<LlmAnswer>,
+    private val ask: suspend (system: String, user: String, tag: CallTag) -> AacResult<LlmAnswer>,
     private val now: () -> Long = System::currentTimeMillis,
     private val deviceZone: () -> ZoneId = ZoneId::systemDefault,
     private val repassConfigured: () -> Boolean = { false },
@@ -296,7 +297,7 @@ class NoteGenerator(
     private suspend fun writeNote(section: Section, epoch: String): Outcome {
         // 已经删掉的话不再发给模型(这一轮开始之后才删的:这一段的文字还在内存里)
         if (gone(section, epoch)) return Outcome.Kept
-        val asked = ask(NotePrompts.NOTE_SYSTEM, NotePrompts.noteUser(section))
+        val asked = ask(NotePrompts.NOTE_SYSTEM, NotePrompts.noteUser(section), CallTag(CallTag.NOTE, section.startMs, section.endMs))
         // 问模型的这段时间里删的:答复是照已经删掉的转写写的,扔掉,也不记账。写入时在事务里还会再挡一次。
         if (gone(section, epoch)) return Outcome.Kept
         val answer = when (val r = asked) {
@@ -374,7 +375,8 @@ class NoteGenerator(
         // [forgottenBefore] / [epoch] 是读这些笔记之前记下的"忘掉过几段"、"抹掉过几次"。现在变了,说明这期间用户又忘掉了
         // 一段(或者抹掉了记录):这些笔记可能已经删了,不发给模型;答复回来时变了,那份摘要扔掉,下一轮照剩下的重写
         if (forgetDao.count() != forgottenBefore || eraseEpoch() != epoch) return DigestResult.NOT_DUE
-        val answer = when (val r = ask(NotePrompts.DIGEST_SYSTEM, NotePrompts.digestUser(plan.dayKey, notes, plan.zoneAt))) {
+        val tag = CallTag.covering(CallTag.DIGEST, notes.map { it.note.startMs to it.note.endMs })
+        val answer = when (val r = ask(NotePrompts.DIGEST_SYSTEM, NotePrompts.digestUser(plan.dayKey, notes, plan.zoneAt), tag)) {
             is AacResult.Success -> r.value
             is AacResult.Failure -> return DigestResult.FAILED
         }

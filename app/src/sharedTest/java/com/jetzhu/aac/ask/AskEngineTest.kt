@@ -44,7 +44,7 @@ class AskEngineTest {
     private val asked = ArrayList<String>()
     private var replies = ArrayDeque<String>()
     private var failWith: String? = null
-    private val model = AskModel { system, user ->
+    private val model = AskModel { system, user, _ ->
         assertEquals(AskPrompts.SYSTEM, system)
         asked += user
         failWith?.let { return@AskModel AacResult.Failure(AacError.Unknown(it)) }
@@ -102,7 +102,7 @@ class AskEngineTest {
         talk(at(2026, 12, 8, 9, 0), "我们 Friday 之前要把 demo 做完", "记得给王经理回邮件,报价改成 12 万", "行,我今天下午三点前发")
         // 模型看到材料后直接回答,引用它看到的那句(回复要用到消息里的编号,所以按收到的消息现编)
         val session = AskSession()
-        val m = AskModel { _, u ->
+        val m = AskModel { _, u, _ ->
             asked += u
             AacResult.Success(answer("要给王经理回邮件,报价改成 12 万 [${handleOf(u, "报价改成 12 万")}]。"))
         }
@@ -121,12 +121,40 @@ class AskEngineTest {
         assertEquals(1, session.turns.size)
     }
 
+    /** COST-1:问答的每一轮都告诉记账"发出去的是哪段时间的记录",范围盖住给上的材料 */
+    @Test
+    fun each_round_reports_the_period_of_the_records_it_sends() = runBlocking {
+        talk(at(2026, 12, 8, 9, 0), "我们 Friday 之前要把 demo 做完", "记得给王经理回邮件,报价改成 12 万")
+        talk(at(2026, 12, 3, 14, 0), "王经理说报价先别发")
+        val tags = ArrayList<com.jetzhu.aac.query.CallTag>()
+        val m = AskModel { _, _, tag -> tags += tag; AacResult.Success("""{"answer": "没找到", "found": false}""") }
+        AskEngine(tools, m, now = { now }).ask(AskSession(), "王经理的报价")
+        val tag = tags.single()
+        assertEquals(com.jetzhu.aac.query.CallTag.ASK, tag.task)
+        assertEquals(at(2026, 12, 3, 14, 0), tag.fromMs)
+        assertTrue(tag.toMs!! > at(2026, 12, 8, 9, 0))
+        assertTrue(tag.toMs!! < at(2026, 12, 8, 9, 5))
+    }
+
+    /** 回答开头就说没找到、却标了 found=true(真的模型这样做过):按回答说的算 */
+    @Test
+    fun an_answer_that_opens_with_not_found_counts_as_not_found() = runBlocking {
+        talk(at(2026, 12, 9, 10, 0), "订山下那家餐馆的午饭")
+        replies += """{"answer": "没找到具体名字。只说了订山下那家餐馆。", "found": true}"""
+        assertFalse(engine().ask(AskSession(), "餐馆叫什么名字?").found)
+        replies += """{"answer": "I couldn't find the name; only 'the restaurant at the foot of the hill'.", "found": true}"""
+        assertFalse(engine().ask(AskSession(), "What is the restaurant called?").found)
+        // 中间提到"没找到"不算
+        replies += """{"answer": "订了山下那家餐馆,名字上次没找到也没关系。", "found": true}"""
+        assertTrue(engine().ask(AskSession(), "午饭订在哪?").found)
+    }
+
     @Test
     fun the_model_can_search_and_then_answer() = runBlocking {
         talk(at(2026, 12, 2, 10, 0), "第三季度的预算上限是两百万", "市场投放超了三十万")
         talk(at(2026, 12, 8, 9, 0), "今天天气不错")
         replies += """好的,我先查一下。{"tool": "search", "query": "预算 budget"}"""
-        val m = AskModel { _, u ->
+        val m = AskModel { _, u, _ ->
             asked += u
             if (asked.size == 1) AacResult.Success(replies.removeFirst())
             else AacResult.Success(answer("上限是两百万 [${handleOf(u, "上限是两百万")}]。"))
@@ -204,7 +232,7 @@ class AskEngineTest {
     fun a_follow_up_sees_the_previous_question_and_its_sources() = runBlocking {
         talk(at(2026, 12, 8, 9, 0), "王经理说下周交货", "价格是十二万")
         val session = AskSession()
-        val m = AskModel { _, u ->
+        val m = AskModel { _, u, _ ->
             asked += u
             AacResult.Success(answer("下周交货 [${handleOf(u, "下周交货")}]。"))
         }

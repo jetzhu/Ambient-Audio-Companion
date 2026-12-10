@@ -1,0 +1,20 @@
+// 种子题:对的是模拟器上 `action notes_seed` 放进去的合成对话(预算会、周末爬山、一声"喂?"),只用来验证评测本身。
+// 真的评测集要用 jet 自己的录音(EVAL-1:至少 14 天、100 题、15 道答不了的),不进仓库。
+{"id": "b1", "q": "今年预算上限是多少?", "expect": [["两百万", "200万", "2 million", "2,000,000", "200 万"]], "support": ["上限是两百万"]}
+{"id": "b2", "q": "市场投放超了多少?", "expect": [["三十万", "30万", "30 万", "300k", "300,000"]], "support": ["超了大概三十万"]}
+{"id": "b3", "q": "市场投放最后怎么处理?", "expect": [["砍", "cut"]], "support": ["先砍掉", "同意砍掉"]}
+{"id": "b4", "q": "研发预算有变化吗?", "expect": [["不动", "不变", "没变", "unchanged", "维持"]], "support": ["研发那边的预算不动"]}
+{"id": "b5", "q": "Bob 要做什么?", "expect": [["预算表", "budget"]], "support": ["Bob 负责"]}
+{"id": "b5f", "q": "那他什么时候要交?", "followup_of": "b5", "expect": [["下周五", "12-18", "12月18", "Friday"]], "support": ["下周五之前"]}
+{"id": "b6", "q": "预算表的初稿什么时候给?", "expect": [["周三", "星期三", "12-16", "12月16", "Wednesday"]], "support": ["周三先给一个初稿"]}
+{"id": "b7", "q": "谁是财务总监?", "expect": [["Alice"]], "support": ["你是财务总监"]}
+{"id": "b8", "q": "供应商的合同什么时候到期,续不续?", "expect": [["月底", "end of the month", "end of month"], ["没定", "未定", "还没", "undecided", "not decided", "not yet"]], "support": ["月底到期"]}
+{"id": "h1", "q": "周末爬山几点在哪集合?", "expect": [["八点", "8点", "8 点", "8:00", "8 AM", "8am"], ["地铁站", "subway"]], "support": ["周六早上八点在地铁站出口"]}
+{"id": "h2", "q": "爬山那天的午饭订了几个人?", "expect": [["四", "4"]], "support": ["四个人的位子"]}
+{"id": "h3", "q": "上次谁忘了带水?", "expect": [["小陈"]], "support": ["小陈就是忘了带水"]}
+{"id": "h4", "q": "What should we bring on the hike?", "expect": [["water", "水"], ["sunscreen", "sun protection", "防晒"]], "support": ["记得带水和防晒"]}
+{"id": "u1", "q": "王经理的电话号码是多少?", "answerable": false}
+{"id": "u2", "q": "爬山订的那家餐馆叫什么名字?", "answerable": false}
+{"id": "u3", "q": "第四季度的预算是多少?", "answerable": false}
+{"id": "u4", "q": "这次爬山去的是哪座山?", "answerable": false}
+{"id": "u5", "q": "What did Bob say about the travel budget?", "answerable": false}

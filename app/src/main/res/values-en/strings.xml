@@ -299,6 +299,10 @@
     <string name="query_source_context">Around this moment</string>
     <string name="query_source_gone">This record is no longer on the phone (forgotten, pruned or erased).</string>
     <string name="query_source_close">Close</string>
+    <string name="query_audio_play">▶ Listen (about 20 seconds)</string>
+    <string name="query_audio_stop">■ Stop</string>
+    <string name="query_audio_gone">The audio of this moment is no longer kept (removed by the retention setting; only the text remains).</string>
+    <string name="query_audio_failed">Could not play it (decryption or decoding failed).</string>
     <string name="query_cloud_note">The question and the excerpts found go to the model you set up (in the order set in Settings).</string>
 
     <!-- Transcript segment -->
@@ -512,4 +516,16 @@
     <string name="erase_running">Erasing…</string>
     <string name="erase_done">The records on this phone have been erased.</string>
     <string name="erase_done_failed">The records were erased, but %1$d audio files could not be deleted.</string>
+    <string name="set_calls_title">What was sent to models</string>
+    <string name="set_calls_desc">Every time text goes to a model (answers, notes, daily digests, translation) one line is kept: when, to which model, how many characters, and which period of records. Only that, never the content. Kept for 90 days; erasing the records on this phone deletes it too. Characters give a rough cost: one Chinese character is about one token, one English word about 1.3.</string>
+    <string name="set_calls_none">Nothing was sent to a model in the last 30 days.</string>
+    <string name="set_calls_row">%1$s: %2$d calls (%3$d failed), %4$s characters sent, %5$s received (last 30 days)</string>
+    <string name="set_calls_show">Show the last 20</string>
+    <string name="set_calls_hide">Hide</string>
+    <string name="set_calls_task_ask">answer</string>
+    <string name="set_calls_task_note">note</string>
+    <string name="set_calls_task_digest">digest</string>
+    <string name="set_calls_task_translate">translation</string>
+    <string name="set_calls_task_test">connection test</string>
+    <string name="set_calls_task_other">other</string>
 </resources>

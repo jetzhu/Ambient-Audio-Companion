@@ -37,6 +37,14 @@ interface RecordingDao {
     @Query("SELECT * FROM recordings WHERE id = :id")
     suspend fun getById(id: String): RecordingEntity?
 
+    /** 盖住 [atMs] 这一刻、并且音频还在(有加密文件)的那一片;没有返回 null。点出处播放用。 */
+    @Query(
+        """SELECT * FROM recordings
+           WHERE startTime <= :atMs AND endTime > :atMs AND filePath != ''
+           ORDER BY startTime DESC LIMIT 1"""
+    )
+    suspend fun findWithAudioAt(atMs: Long): RecordingEntity?
+
     /** 按开始时间倒序(最新在前)— UI 时间线用 */
     @Query("SELECT * FROM recordings ORDER BY startTime DESC")
     fun observeAll(): Flow<List<RecordingEntity>>

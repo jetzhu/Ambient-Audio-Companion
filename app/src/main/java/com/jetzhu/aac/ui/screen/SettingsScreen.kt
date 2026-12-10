@@ -1295,6 +1295,10 @@ fun SettingsScreen() {
         NotesSettingsSection(refreshKey = selectedProfile)
 
         Spacer(Modifier.height(24.dp))
+        // --- 发给模型的记录(COST-1)---
+        ModelCallsSection()
+
+        Spacer(Modifier.height(24.dp))
         // --- 存储与清理(音频保留期 / 文字空间上限)---
         StorageSettingsSection()
 

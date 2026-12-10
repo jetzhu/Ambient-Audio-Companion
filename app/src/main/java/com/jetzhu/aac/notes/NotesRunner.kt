@@ -110,10 +110,10 @@ object NotesRunner {
         return NoteGenerator(
             db = AacDatabase.get(app),
             store = RecordStore.get(app),
-            ask = { system, user ->
+            ask = { system, user, tag ->
                 // 每次调用都重读设置:写到一半用户关了开关,下一段就不再发出去
                 val allowed = chain(app)
-                when (val r = LlmRouter.askDetailed(app, system, user, bulk = !interactive, only = { it in allowed })) {
+                when (val r = LlmRouter.askDetailed(app, system, user, bulk = !interactive, only = { it in allowed }, tag = tag)) {
                     is AacResult.Success -> AacResult.Success(LlmAnswer(r.value.text, LlmRouter.describe(app, r.value.provider)))
                     is AacResult.Failure -> r
                 }
