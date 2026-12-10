@@ -82,6 +82,8 @@ object ForgetRunner {
         val settled = settle && RecordingController.settleCapture(cut = reachesLive, discardLive = now - end < LIVE_REACH_MS)
         if (!settled) Logger.w(TAG, "正在录的 / 正在落盘的切片没能马上收尾;它落盘时不会保留碰到这一段的音频")
         val result = forgetter(app).forget(startMs, end, liveCaptureId = RecordingController.currentCaptureId())
+        // 问答的对话在内存里,里面有给过模型的原话:可能就是刚忘掉的,一起扔掉
+        com.jetzhu.aac.ask.AskRunner.forgetAll()
         sweepLeftovers(app, result.endMs, tmpToo = settled)
         Logger.i(
             TAG,
@@ -131,6 +133,7 @@ object ForgetRunner {
         // 刚停下的录音,最后一片可能还在加密落盘:等它写完再删,不然它会在删完之后才把文件写出来
         val settled = RecordingController.settleCapture(cut = false, discardLive = false)
         val result = PhoneEraser(AacDatabase.get(app), RecordStore.get(app), deleter(app)).eraseAll()
+        com.jetzhu.aac.ask.AskRunner.forgetAll()
         // 库里已经没有指着它们的行了:整个目录扫一遍(也清掉以前崩溃留下的、没有主的文件)
         var stray = 0
         File(app.filesDir, "recordings").listFiles()?.forEach { if (it.isFile && it.delete()) stray++ }

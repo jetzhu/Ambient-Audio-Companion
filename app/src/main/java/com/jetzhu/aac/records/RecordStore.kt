@@ -86,11 +86,17 @@ data class SearchHit(
     /** 记录在时间轴上的位置(绝对 epoch ms) */
     val timeMs: Long,
     val score: Double,
-    /** 笔记 / 页面的标题;转写段为 null */
+    /** 笔记 / 页面的标题;条目是它的类型(见 [NoteItemKind]);转写段为 null */
     val title: String?,
-    /** 转写段原文 / 笔记摘要 / 页面正文 */
+    /** 转写段原文 / 笔记摘要 / 页面正文 / 条目文字 */
     val text: String,
 )
+
+/**
+ * 一次检索的结果。[truncated] = 命中太多,只有最新的 [RecordStore.CANDIDATE_CAP] 条参与了排序:
+ * 更早的相关记录可能没排进来,应该缩小时间范围再查。
+ */
+data class SearchOutcome(val hits: List<SearchHit>, val truncated: Boolean, val matched: Int)
 
 data class StoreStats(val notes: Int, val pages: Int, val indexedDocs: Int, val indexedSegments: Int)
 
@@ -402,27 +408,35 @@ class RecordStore(
     // ------------------------------------------------------------------ 检索
 
     /**
-     * 在手机持有的转写 / 笔记 / 页面里全文检索,按相关度排序(同分新的在前)。
+     * 在手机持有的转写 / 笔记 / 页面 / 笔记条目里全文检索,按相关度排序(同分新的在前)。
      * 搜之前会先把转写段索引追到最新。
-     *
-     * 已知局限:先按时间取最近 [CANDIDATE_CAP] 条命中再打分。宽松查询命中极多时,
-     * 更早的相关记录可能排不进候选 —— 调用方应尽量给时间范围。
      */
-    suspend fun search(req: SearchRequest): List<SearchHit> {
-        if (req.limit <= 0 || req.kinds.isEmpty()) return emptyList()
-        val match = SearchText.toMatchQuery(req.query, req.mode) ?: return emptyList()
+    suspend fun search(req: SearchRequest): List<SearchHit> = searchWithInfo(req).hits
+
+    /**
+     * 同 [search],另外告诉调用方结果全不全。
+     * 时间范围内的每一条命中都参与打分,不只是最新的几条;只有命中超过 [CANDIDATE_CAP] 条时
+     * 才只排最新的那些,这时 [SearchOutcome.truncated] 为真,调用方应缩小时间范围。
+     */
+    suspend fun searchWithInfo(req: SearchRequest): SearchOutcome {
+        if (req.limit <= 0 || req.kinds.isEmpty()) return SearchOutcome(emptyList(), false, 0)
+        val match = SearchText.toMatchQuery(req.query, req.mode) ?: return SearchOutcome(emptyList(), false, 0)
         indexer.catchUp()
-        val top = searchDao.match(match, req.fromMs, req.toMs, req.kinds, CANDIDATE_CAP)
+        val candidates = searchDao.match(match, req.fromMs, req.toMs, req.kinds, CANDIDATE_CAP + 1)
+        val truncated = candidates.size > CANDIDATE_CAP
+        val top = candidates.take(CANDIDATE_CAP)
             .map { it to SearchText.score(it.info) }
             .sortedWith(compareByDescending<Pair<FtsHit, Double>> { it.second }
                 .thenByDescending { it.first.timeMs })
             .take(req.limit)
-        if (top.isEmpty()) return emptyList()
+        if (top.isEmpty()) return SearchOutcome(emptyList(), truncated, candidates.size.coerceAtMost(CANDIDATE_CAP))
 
         // 原文回源表取(索引里只有分词后的文本)
         val segIds = top.filter { it.first.kind == RecordKind.SEGMENT }.mapNotNull { it.first.refId.toLongOrNull() }
         val noteIds = top.filter { it.first.kind == RecordKind.NOTE }.map { it.first.refId }
         val pageIds = top.filter { it.first.kind == RecordKind.PAGE }.map { it.first.refId }
+        val itemIds = top.filter { it.first.kind == RecordKind.ITEM }.map { it.first.refId.substringAfter('/') }
+        val items = if (itemIds.isEmpty()) emptyMap() else noteDao.listLiveItemsByIds(itemIds).associateBy { RecordKind.itemRef(it.noteId, it.id) }
         val segs = if (segIds.isEmpty()) emptyMap() else searchDao.segmentTexts(segIds).associateBy { it.id.toString() }
         val notes = if (noteIds.isEmpty()) emptyMap() else noteDao.listWithItemsByIds(noteIds).associateBy { it.note.id }
         val pages = if (pageIds.isEmpty()) emptyMap() else pageDao.listByIds(pageIds).associateBy { it.id }
@@ -431,7 +445,7 @@ class RecordStore(
         if (segIds.any { it.toString() !in segs }) indexer.pruneOrphans()
 
         // 源记录已不在(索引滞后于删除)的命中直接丢弃
-        return top.mapNotNull { (hit, score) ->
+        val hits = top.mapNotNull { (hit, score) ->
             when (hit.kind) {
                 RecordKind.SEGMENT -> segs[hit.refId]?.let {
                     SearchHit(hit.kind, hit.refId, it.timeMs, score, title = null, text = it.text)
@@ -442,9 +456,13 @@ class RecordStore(
                 RecordKind.PAGE -> pages[hit.refId]?.let {
                     SearchHit(hit.kind, hit.refId, hit.timeMs, score, title = it.title, text = it.body)
                 }
+                RecordKind.ITEM -> items[hit.refId]?.let {
+                    SearchHit(hit.kind, hit.refId, hit.timeMs, score, title = it.kind, text = it.text)
+                }
                 else -> null
             }
         }
+        return SearchOutcome(hits, truncated, candidates.size.coerceAtMost(CANDIDATE_CAP))
     }
 
     suspend fun stats(): StoreStats = StoreStats(
@@ -455,8 +473,11 @@ class RecordStore(
     )
 
     companion object {
-        /** 一次检索最多取多少条命中进入打分。 */
-        const val CANDIDATE_CAP = 5000
+        /**
+         * 一次检索最多取多少条命中进入打分。每条只是几个整数和一小段 matchinfo,五万条在手机上也只是几 MB、一两秒;
+         * 再多就说明查询太宽(几乎每句话都命中),排出来也没有意义,让调用方缩小时间范围。
+         */
+        const val CANDIDATE_CAP = 50_000
 
         /**
          * 条目的默认标识:有证据时间的用"类型@时间"(同一段转写重新生成时,模型多半还是指着同一句话);

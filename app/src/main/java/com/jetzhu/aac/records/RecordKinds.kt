@@ -21,8 +21,21 @@ object RecordKind {
     /** d 层:页面 */
     const val PAGE = "page"
 
-    /** 可被全文检索的类型 */
+    /**
+     * 笔记里的一条条目(人物 / 决定 / 待办 / 事实)。只作检索文档的 kind,不是链接端点:
+     * 条目单独进索引,时间是它出自的那句话的时间,所以问"什么时候说的"能直接落到那一刻。
+     * 检索文档的 refId 是 "笔记id/条目id"([itemRef])。
+     */
+    const val ITEM = "item"
+
+    /** 默认检索的类型(条目和它所在的笔记说的是一回事,一般的检索不单列条目) */
     val SEARCHABLE: List<String> = listOf(SEGMENT, NOTE, PAGE)
+
+    /** 回答问题时检索的类型:多了条目,问"什么时候说的"能直接落到那一刻 */
+    val FOR_ANSWERS: List<String> = listOf(SEGMENT, NOTE, PAGE, ITEM)
+
+    /** 条目在检索索引里的 refId */
+    fun itemRef(noteId: String, itemId: String): String = "$noteId/$itemId"
 }
 
 /** 笔记条目类型([com.jetzhu.aac.data.NoteItemEntity.kind])。 */

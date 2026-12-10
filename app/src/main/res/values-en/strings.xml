@@ -272,18 +272,34 @@
     <string name="companion_pairing">Pairing…</string>
 
     <!-- Ask -->
-    <string name="query_desc">Pick a window → ask → Claude answers from your transcripts. v0.1 has no FTS5; the whole window is fed to Claude — a 200K context handles a day fine.</string>
-    <string name="query_placeholder">e.g. What did I say about AAC testing today?</string>
-    <string name="query_no_key">Configure at least one cloud LLM in Settings first (Claude / Gemini / OpenRouter)</string>
-    <string name="query_no_segments">No transcripts in the selected window (%1$s). Record something on the Timeline first?</string>
-    <string name="query_meta">Window %1$s: %2$d segments, %3$d chars sent to Claude</string>
-    <string name="query_thinking">  Claude is thinking…</string>
-    <string name="query_ask">Ask Claude</string>
+    <string name="query_desc">Ask your own records: the transcripts, notes and daily digests on this phone. Put the time in the question ("last Tuesday", "in March", "上周") instead of picking a range. [1] [2] in an answer are sources: tap to read what was said.</string>
+    <string name="query_placeholder">e.g. What did I promise Wang last week?</string>
+    <string name="query_no_key">Set up a model in Settings first (your own model, or a cloud one)</string>
+    <string name="query_thinking">Looking…</string>
+    <string name="query_ask">Ask</string>
     <string name="query_answer">Answer</string>
-    <string name="tw_today">Today</string>
-    <string name="tw_yesterday">Yesterday</string>
-    <string name="tw_week">Last 7 days</string>
-    <string name="tw_all">All</string>
+    <string name="query_new">New conversation</string>
+    <string name="query_followup_hint">Follow up (uses the questions above)</string>
+    <string name="query_step_search">Searching…</string>
+    <string name="query_step_model">The model is reading (round %1$d)…</string>
+    <string name="query_step_tool">The model is checking: %1$s…</string>
+    <string name="query_sources">Sources</string>
+    <string name="query_not_found">No answer found in your records.</string>
+    <string name="query_unknown_cites">The answer cites %1$d source number(s) it was never given; those parts cannot be checked.</string>
+    <string name="query_uncited">This answer cites no sources, so it cannot be checked.</string>
+    <string name="query_loose">The model did not answer in the agreed format; this is its reply as written.</string>
+    <string name="query_truncated">One search matched too much and only the newest part was ranked; adding a time to the question gives fuller results.</string>
+    <string name="query_meta">%1$d lookups · %2$d excerpts · %3$.1f s</string>
+    <string name="query_failed">Could not answer: %1$s</string>
+    <string name="query_source_title">%1$s · %2$s</string>
+    <string name="query_source_sentence">What was said</string>
+    <string name="query_source_item">Note item: %1$s</string>
+    <string name="query_source_note">Note “%1$s”</string>
+    <string name="query_source_day">Digest of %1$s</string>
+    <string name="query_source_context">Around this moment</string>
+    <string name="query_source_gone">This record is no longer on the phone (forgotten, pruned or erased).</string>
+    <string name="query_source_close">Close</string>
+    <string name="query_cloud_note">The question and the excerpts found go to the model you set up (in the order set in Settings).</string>
 
     <!-- Transcript segment -->
     <string name="seg_foreign">non-English</string>

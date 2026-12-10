@@ -153,7 +153,9 @@ class RecordStoreTest {
         assertEquals(listOf("note:$id"), ids("差旅"))
         assertEquals(emptyList<String>(), ids("财务")) // 旧条目的词不该还能搜到
         assertEquals(1, store.stats().notes)
-        assertEquals(1, store.stats().indexedDocs)
+        // 索引里:笔记一篇 + 它现在唯一的一条条目(条目单独进索引,旧版本的条目已经清掉)
+        assertEquals(2, store.stats().indexedDocs)
+        assertEquals(1, db.searchDao().docCountOfKind(RecordKind.ITEM))
     }
 
     @Test

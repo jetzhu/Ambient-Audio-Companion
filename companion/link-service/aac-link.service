@@ -1,0 +1,24 @@
+# AAC 直连服务的 systemd 用户服务(不需要 root)。install.sh 会把 @DEST@ 换成实际的值,
+# 放到 ~/.config/systemd/user/ 并启用。开机不登录也要启动的话,这个用户要开 linger:
+#   loginctl enable-linger "$USER"
+# 设置(碰头点、STUN、端口、请求转给哪个模型服务)在 @DEST@/link.env 里,只有自己能读。
+[Unit]
+Description=AAC direct link (phone -> this PC -> own model service)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=@DEST@
+EnvironmentFile=@DEST@/link.env
+ExecStart=@DEST@/.venv/bin/python -m aac_companion.link run
+Restart=always
+RestartSec=5
+Nice=5
+MemoryMax=400M
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

@@ -96,6 +96,21 @@ abstract class SearchDao {
         deleteDocRow(existing)
     }
 
+    /** 删掉 refId 以 [prefix] 开头的某类条目(一条笔记的全部条目:prefix = "笔记id/")。返回删掉的条数。 */
+    @Transaction
+    open suspend fun deleteDocsWithRefPrefix(kind: String, prefix: String): Int {
+        val docIds = listDocIdsWithRefPrefix(kind, prefix)
+        for (docId in docIds) {
+            deleteFts(docId)
+            deleteDocRow(docId)
+        }
+        return docIds.size
+    }
+
+    // substr 而不是 LIKE:refId 里可能有 LIKE 的通配符 "_"
+    @Query("SELECT docId FROM search_docs WHERE kind = :kind AND substr(refId, 1, length(:prefix)) = :prefix")
+    protected abstract suspend fun listDocIdsWithRefPrefix(kind: String, prefix: String): List<Long>
+
     /** 清掉源记录已不存在的转写段索引(录音被删后 CASCADE 掉的段)。返回清掉的条数。 */
     @Transaction
     open suspend fun pruneOrphanSegments(segmentKind: String): Int {

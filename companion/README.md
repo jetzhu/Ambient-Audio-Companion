@@ -117,6 +117,10 @@ export AAC_LINK_UPSTREAM=http://127.0.0.1:11434             # 请求转给谁(�
 .venv/bin/python -m aac_companion.link stun                 # 把配好的 STUN 都问一遍:哪些答了、多快,这会儿会用哪一档
 ```
 
+**常驻运行**(开机自己起来,不用开着终端):`bash link-service/install.sh install`(systemd 用户服务 `aac-link.service`,
+装到 `~/srv/aac-link`;设置写在那里的 `link.env` 里,只有自己能读,不进仓库;配对密钥和邀请码仍用这里的 `data/`)。
+`install.sh status | restart | stop | logs | uninstall`。改了 `aac_companion/link/` 的代码要再跑一次 `install`。
+
 其它环境变量见 `aac_companion/link/__main__.py`(路由器做了端口转发时填 `AAC_LINK_PORT`,有公网域名时填 `AAC_LINK_PUBLIC_NAME`)。
 
 二维码:

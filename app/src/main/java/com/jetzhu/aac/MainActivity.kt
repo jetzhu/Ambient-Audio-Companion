@@ -429,6 +429,49 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "ask" -> {
+                // 问答自测:问题放在 App 自己的 files 目录下的文件里(不放命令行),答案写到 files/ask-out.json。
+                //   --es q_file q.txt [--ez new true](new = 开新对话;不给 = 接着上一个问题追问)
+                // 日志里只有轮数、工具名、条数和用时,没有问题、材料和回答。
+                val name = intent.getStringExtra("q_file")?.let { java.io.File(it).name }
+                val qf = name?.let { java.io.File(filesDir, it) }
+                if (qf == null || !qf.isFile) {
+                    Logger.w(TAG, "ask: 要给 --es q_file <files 目录下的文件名>")
+                    return true
+                }
+                if (intent.getBooleanExtra("new", false)) debugAskSession = com.jetzhu.aac.ask.AskSession()
+                val session = debugAskSession
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val r = com.jetzhu.aac.ask.AskRunner.engine(applicationContext).ask(session, qf.readText().trim())
+                        val out = org.json.JSONObject().apply {
+                            put("question", r.question)
+                            put("answer", r.answer)
+                            put("found", r.found)
+                            put("error", r.error ?: org.json.JSONObject.NULL)
+                            put("toolCalls", r.toolCalls)
+                            put("tools", org.json.JSONArray(r.toolLog))
+                            put("excerptsShown", r.excerptsShown)
+                            put("unknownHandles", org.json.JSONArray(r.unknownHandles))
+                            put("uncited", r.uncited)
+                            put("looseFormat", r.looseFormat)
+                            put("elapsedMs", r.elapsedMs)
+                            put("citations", org.json.JSONArray(r.citations.map { c ->
+                                org.json.JSONObject().apply {
+                                    put("n", c.number); put("handle", c.excerpt.handle); put("kind", c.excerpt.kind.name)
+                                    put("atMs", c.excerpt.startMs); put("text", c.excerpt.text)
+                                }
+                            }))
+                        }
+                        java.io.File(filesDir, "ask-out.json").writeText(out.toString(2))
+                        Logger.i(TAG, "ask: 完成(找到=${r.found}, 出处 ${r.citations.size} 个, 工具 ${r.toolCalls} 次, ${r.elapsedMs} ms),结果在 files/ask-out.json")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "ask 失败: ${e.javaClass.simpleName}", e)
+                    }
+                }
+                return true
+            }
             "records_rebuild" -> {
                 // 从转写 / 笔记 / 页面整个重建检索索引(索引是派生数据,重建不丢任何记录)
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
@@ -523,6 +566,10 @@ class MainActivity : ComponentActivity() {
         private const val EXTRA_DEBUG_ACTION = "aac_action"
         /** 录音通知上的「忘掉…」带着它打开 App */
         const val EXTRA_OPEN_FORGET = "aac_open_forget"
+
+        /** debug action "ask" 的对话(追问接着用;--ez new true 换一个新的) */
+        @Volatile
+        private var debugAskSession = com.jetzhu.aac.ask.AskSession()
         // 进程级:只在 App 首次 Activity 创建时自动启动,之后切后台再回来不重启
         @Volatile private var autoStartTried = false
     }

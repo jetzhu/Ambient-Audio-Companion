@@ -82,11 +82,23 @@ class SearchIndexer(
             lastAtId = tail.id
             processed += batch.size
         }
+        ensureItemDocs()
         processed
     }
 
-    /** 笔记进索引:标题 + 摘要 + 各条目文本。调用方应已在事务内。 */
+    /**
+     * 笔记进索引:标题 + 摘要 + 各条目文本作为一篇;另外每条条目单独一篇([RecordKind.ITEM]),
+     * 时间是条目出自的那句话的时间(没有就用笔记的开始时间)。调用方应已在事务内。
+     */
     suspend fun indexNote(n: NoteWithItems) {
+        dao.deleteDocsWithRefPrefix(RecordKind.ITEM, itemPrefix(n.note.id))
+        for (item in n.sortedItems) {
+            val text = item.text + (item.owner?.let { " $it" } ?: "")
+            dao.upsertDoc(
+                RecordKind.ITEM, RecordKind.itemRef(n.note.id, item.id), item.atMs ?: n.note.startMs,
+                SearchText.toIndexText(text),
+            )
+        }
         val text = buildString {
             append(n.note.title).append('\n').append(n.note.summary)
             for (item in n.sortedItems) {      // 用户删掉的条目不进索引
@@ -97,7 +109,29 @@ class SearchIndexer(
         dao.upsertDoc(RecordKind.NOTE, n.note.id, n.note.startMs, SearchText.toIndexText(text))
     }
 
-    suspend fun removeNote(noteId: String) = dao.deleteDoc(RecordKind.NOTE, noteId)
+    suspend fun removeNote(noteId: String) {
+        dao.deleteDoc(RecordKind.NOTE, noteId)
+        dao.deleteDocsWithRefPrefix(RecordKind.ITEM, itemPrefix(noteId))
+    }
+
+    private fun itemPrefix(noteId: String) = "$noteId/"
+
+    /**
+     * 条目单独进索引是 2026-12-09 加的:之前写的笔记,条目还没有自己的索引条目。追赶时补一次(只做一次,记在 store_meta)。
+     * 在 [mutex] 里调用。
+     */
+    private suspend fun ensureItemDocs() {
+        if (dao.getMeta(KEY_ITEMS_INDEXED) != null) return
+        val noteDao = db.noteDao()
+        var offset = 0
+        while (true) {
+            val ids = noteDao.page(PAGE_SIZE, offset).map { it.id }
+            if (ids.isEmpty()) break
+            db.withTransaction { noteDao.listWithItemsByIds(ids).forEach { indexNote(it) } }
+            offset += ids.size
+        }
+        dao.putMeta(StoreMetaEntity(KEY_ITEMS_INDEXED, now().toString()))
+    }
 
     /** 页面进索引:标题 + 正文。时间取页面覆盖时间段的开始,没有就用更新时间。 */
     suspend fun indexPage(p: PageEntity) {
@@ -154,5 +188,6 @@ class SearchIndexer(
         const val KEY_LAST_SEG_ID = "index.segment.lastId"
         const val KEY_LAST_QWEN_AT = "index.segment.lastQwenAt"
         const val KEY_LAST_QWEN_ID = "index.segment.lastQwenId"
+        const val KEY_ITEMS_INDEXED = "index.items.v1"
     }
 }

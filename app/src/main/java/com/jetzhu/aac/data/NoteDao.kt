@@ -65,6 +65,16 @@ interface NoteDao {
     @Query("SELECT * FROM note_items WHERE id = :itemId")
     suspend fun getItem(itemId: String): NoteItemEntity?
 
+    /** 按 id 取条目(检索命中回源用);笔记已删(墓碑)或条目被用户删掉的不返回。 */
+    @Query(
+        """
+        SELECT i.* FROM note_items i
+        JOIN notes n ON n.id = i.noteId
+        WHERE i.id IN (:ids) AND n.deletedAt IS NULL AND i.dismissed = 0
+        """
+    )
+    suspend fun listLiveItemsByIds(ids: List<String>): List<NoteItemEntity>
+
     /** 真删一条笔记(条目随外键 CASCADE)。只用于"被新生成的一版换掉";用户删除走墓碑([tombstone])。 */
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteRow(id: String)

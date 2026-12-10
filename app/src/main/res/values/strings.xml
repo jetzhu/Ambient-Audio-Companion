@@ -272,18 +272,34 @@
     <string name="companion_pairing">配对中…</string>
 
     <!-- 问答 -->
-    <string name="query_desc">选时间窗 → 输入问题 → Claude 基于转写记录回答。v0.1 没上 FTS5,整段时间窗喂给 Claude;200K context 应付一天没问题。</string>
-    <string name="query_placeholder">例:今天我说了什么关于 AAC 测试的事?</string>
-    <string name="query_no_key">请先到「设置」配置至少一档云端 LLM(Claude / Gemini / OpenRouter)</string>
-    <string name="query_no_segments">选中时间窗(%1$s)没有转写片段。先去时间线录一段?</string>
-    <string name="query_meta">时间窗 %1$s:%2$d 段转写,%3$d 字喂给 Claude</string>
-    <string name="query_thinking">  Claude 思考中…</string>
-    <string name="query_ask">问 Claude</string>
+    <string name="query_desc">问你自己的记录:手机上的转写、笔记和每日摘要。问题里可以带时间("上周二"、"三月"、"last week"),不用自己选范围。回答里的 [1] [2] 是出处,点开看原话。</string>
+    <string name="query_placeholder">例:上周我答应给王经理什么?</string>
+    <string name="query_no_key">请先到「设置」配置一个模型(自己的模型,或者一档云端的)</string>
+    <string name="query_thinking">正在查找…</string>
+    <string name="query_ask">提问</string>
     <string name="query_answer">回答</string>
-    <string name="tw_today">今天</string>
-    <string name="tw_yesterday">昨天</string>
-    <string name="tw_week">最近 7 天</string>
-    <string name="tw_all">全部</string>
+    <string name="query_new">新对话</string>
+    <string name="query_followup_hint">接着问(会参考上面的问答)</string>
+    <string name="query_step_search">正在检索…</string>
+    <string name="query_step_model">模型在看材料(第 %1$d 轮)…</string>
+    <string name="query_step_tool">模型在查:%1$s…</string>
+    <string name="query_sources">出处</string>
+    <string name="query_not_found">没在记录里找到答案。</string>
+    <string name="query_unknown_cites">回答里有 %1$d 处出处编号不是给过它的材料,那几处内容无法核对,请留意。</string>
+    <string name="query_uncited">这个回答没有写出处,无法核对。</string>
+    <string name="query_loose">模型没有按约定的格式回答,下面是它的原话。</string>
+    <string name="query_truncated">有一次检索命中太多,只看了最新的一部分;问的时候加上时间会更全。</string>
+    <string name="query_meta">查了 %1$d 次 · 看了 %2$d 条材料 · %3$.1f 秒</string>
+    <string name="query_failed">没能回答:%1$s</string>
+    <string name="query_source_title">%1$s · %2$s</string>
+    <string name="query_source_sentence">原话</string>
+    <string name="query_source_item">笔记条目:%1$s</string>
+    <string name="query_source_note">笔记《%1$s》</string>
+    <string name="query_source_day">%1$s 的日摘要</string>
+    <string name="query_source_context">前后的原话</string>
+    <string name="query_source_gone">这段记录已经不在手机上了(被忘掉、清理或抹掉)。</string>
+    <string name="query_source_close">关闭</string>
+    <string name="query_cloud_note">问题和查到的材料会发给你设置的模型(按设置里的顺序)。</string>
 
     <!-- 转写段 -->
     <string name="seg_foreign">非英文</string>
