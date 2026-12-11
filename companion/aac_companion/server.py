@@ -534,9 +534,13 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     def _phone(who) -> bool:
         return who[0].kind == "phone"
 
+    async def _web_status(person: Person) -> dict:
+        # 带上网页登录要填的名字(就是这台电脑上的成员名),手机上照着显示
+        return {**await asyncio.to_thread(webauth.status, person.id), "person": person.name}
+
     @app.post("/v1/web/status")
     async def web_status(who: tuple[Device, Person] = Depends(caller)):
-        return await asyncio.to_thread(webauth.status, who[1].id)
+        return await _web_status(who[1])
 
     @app.post("/v1/web/set")
     async def web_set(request: Request, who: tuple[Device, Person] = Depends(caller)):
@@ -557,7 +561,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         except ValueError as e:
             return _err(400, "bad_request", str(e))
         log.info("网页访问:%s 改了%s", who[0].name, "、".join(k for k in ("password", "codes", "enabled") if k in o))
-        return await asyncio.to_thread(webauth.status, pid)
+        return await _web_status(who[1])
 
     @app.post("/v1/web/totp/start")
     async def web_totp_start(who: tuple[Device, Person] = Depends(caller)):

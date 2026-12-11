@@ -659,7 +659,7 @@
     <string name="web_codes_copy">全部复制</string>
     <string name="web_codes_copied">复制了。贴进你的笔记以后,记得清掉剪贴板。</string>
     <string name="web_totp_title">设验证器 App</string>
-    <string name="web_totp_explain">在验证器 App(Google Authenticator、Microsoft Authenticator、1Password 等)里添加这个密钥,再填它显示的 6 位码。验证器最好装在别的设备上,或者能备份:装在这部手机上的话,手机丢了它也跟着丢(那时用抄写码)。</string>
+    <string name="web_totp_explain">在验证器 App(Google Authenticator、Microsoft Authenticator、1Password 等)里扫这个二维码,或者手动添加下面的密钥,再填它显示的 6 位码。验证器最好装在别的设备上,或者能备份:装在这部手机上的话,手机丢了它也跟着丢(那时用抄写码)。</string>
     <string name="web_totp_open">在验证器 App 里打开</string>
     <string name="web_totp_no_app">这部手机上没有验证器 App:把上面的密钥手动加进去。</string>
     <string name="web_totp_code">验证器上的 6 位码</string>
@@ -704,4 +704,7 @@
     <string name="web_row_need_computer">先在上面认下电脑</string>
     <string name="set_clear_desc">清掉这部手机上存的 API key:云端模型和云端转写的 key、自己的模型的 key 和直连码(地址和模型名留着)。别的设置、认下的电脑和录下的东西都不动。</string>
     <string name="repass_now_failed">重转失败:%1$s</string>
+    <string name="web_totp_qr_desc">验证器 App 的设置二维码</string>
+    <string name="web_totp_key_label">扫不了时手动添加这个密钥:</string>
+    <string name="web_signin_name">在网页上登录时,名字填:%1$s</string>
 </resources>

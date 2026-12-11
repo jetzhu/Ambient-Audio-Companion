@@ -102,6 +102,8 @@ data class WebStatus(
     val totp: Boolean,
     val browsers: List<Browser>,
     val log: List<Event>,
+    /** 网页登录时填的名字(这台电脑上的成员名);老的电脑不给就是 null */
+    val person: String? = null,
 ) {
     data class Browser(val id: String, val name: String, val lastSeen: Long)
     data class Event(val at: Long, val event: String, val method: String?, val browser: String?, val source: String?)
@@ -110,6 +112,7 @@ data class WebStatus(
         fun from(o: JSONObject): WebStatus = WebStatus(
             enabled = o.optBoolean("enabled"), password = o.optBoolean("password"), codesLeft = o.optInt("codesLeft"),
             totp = o.optBoolean("totp"),
+            person = o.optString("person").ifEmpty { null }.takeIf { !o.isNull("person") },
             browsers = (o.optJSONArray("browsers") ?: JSONArray()).let { a ->
                 List(a.length()) { a.getJSONObject(it).let { b -> Browser(b.getString("id"), b.optString("name"), b.optLong("lastSeen")) } }
             },

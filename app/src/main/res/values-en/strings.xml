@@ -659,7 +659,7 @@
     <string name="web_codes_copy">Copy all</string>
     <string name="web_codes_copied">Copied. After pasting into your notes, clear the clipboard.</string>
     <string name="web_totp_title">Set up an authenticator app</string>
-    <string name="web_totp_explain">Add this key to an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…), then enter the 6-digit code it shows. Best on another device or one that is backed up: on this phone it is lost with the phone (then use a written-down code).</string>
+    <string name="web_totp_explain">Scan this QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password…), or add the key below by hand, then enter the 6-digit code it shows. Best on another device or one that is backed up: on this phone it is lost with the phone (then use a written-down code).</string>
     <string name="web_totp_open">Open in authenticator app</string>
     <string name="web_totp_no_app">No authenticator app on this phone: add the key above by hand.</string>
     <string name="web_totp_code">6-digit code from the authenticator</string>
@@ -704,4 +704,7 @@
     <string name="web_row_need_computer">Add a computer above first</string>
     <string name="set_clear_desc">Removes the API keys stored on this phone: cloud model and cloud transcription keys, and the keys and link codes of your own models (addresses and model names stay). Other settings, the added computer and your recordings are not touched.</string>
     <string name="repass_now_failed">Re-transcription failed: %1$s</string>
+    <string name="web_totp_qr_desc">Authenticator setup QR code</string>
+    <string name="web_totp_key_label">If you cannot scan, add this key by hand:</string>
+    <string name="web_signin_name">On the web page, sign in with the name: %1$s</string>
 </resources>

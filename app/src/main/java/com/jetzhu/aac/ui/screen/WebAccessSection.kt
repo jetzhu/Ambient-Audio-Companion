@@ -38,6 +38,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -166,6 +168,12 @@ fun WebAccessSection(showTitle: Boolean = true) {
         }
     }
     Text(stringResource(R.string.web_where), style = small, color = dim)
+    st?.person?.let { name ->
+        // 网页上「名字」一栏填这个;可以长按复制
+        SelectionContainer {
+            Text(stringResource(R.string.web_signin_name, name), style = small, modifier = Modifier.testTag("web_signin_name"))
+        }
+    }
 
     // ---- 设口令 ----
     if (dialog == "password") {
@@ -251,6 +259,12 @@ fun WebAccessSection(showTitle: Boolean = true) {
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.web_totp_explain), style = small)
+                    // 用别的设备上的验证器扫;同一部手机上的验证器用下面的按钮或手动填密钥
+                    com.jetzhu.aac.ui.qr.QrImage(
+                        uri, stringResource(R.string.web_totp_qr_desc),
+                        Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp).testTag("web_totp_qr"),
+                    )
+                    Text(stringResource(R.string.web_totp_key_label), style = small)
                     SelectionContainer { Text(WebAccess.groupSecret(secret), fontFamily = FontFamily.Monospace) }
                     TextButton(onClick = {
                         try {

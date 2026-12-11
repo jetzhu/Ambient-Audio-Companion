@@ -125,6 +125,7 @@ def test_web() -> None:
                                                                  [item("i1", "decision", "研发五十万", T0)])], "pages": [], "links": []})
         st = c.post("/v1/web/status", headers=M).json()
         check("一开始网页访问是关着的", st["enabled"] is False and st["password"] is False)
+        check("状态里带着网页登录用的名字", st.get("person") == "妈妈")
         salt = b64(os.urandom(16))
         verifier = hashlib.sha256(base64.urlsafe_b64decode(auth_of(PW, salt, wa.KDF) + "==")).hexdigest()
         codes = [wa.new_code() for _ in range(wa.CODES)]
