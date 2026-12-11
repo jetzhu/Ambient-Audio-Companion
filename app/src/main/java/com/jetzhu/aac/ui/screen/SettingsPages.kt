@@ -40,6 +40,17 @@ fun RecordingSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
     var slice by remember { mutableStateOf(ApiKeyStore.SliceDuration.fromMs(ApiKeyStore.getSliceDurationMs(context))) }
     var autoStart by remember { mutableStateOf(ApiKeyStore.getAutoStartRecording(context)) }
+    var onBoot by remember { mutableStateOf(ApiKeyStore.getStartOnBoot(context)) }
+    // 「显示在其他应用上层」在系统设置里给;从那边回来时重新看一眼
+    var overlayOk by remember { mutableStateOf(com.jetzhu.aac.audio.AutoStart.canStartUnattended(context)) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) overlayOk = com.jetzhu.aac.audio.AutoStart.canStartUnattended(context)
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
     var keepAudio by remember { mutableStateOf(ApiKeyStore.getKeepAudio(context)) }
     var pause by remember { mutableStateOf(ApiKeyStore.PauseDuration.fromMs(ApiKeyStore.getPauseDurationMs(context))) }
 
@@ -47,6 +58,32 @@ fun RecordingSettingsPage(onBack: () -> Unit) {
         SettingsSwitchRow(stringResource(R.string.set_autostart), stringResource(R.string.set_autostart_desc), autoStart, {
             autoStart = it; ApiKeyStore.setAutoStartRecording(context, it); markCustomProfile(context)
         }, tag = "set_autostart")
+        SettingsSwitchRow(stringResource(R.string.set_onboot), stringResource(R.string.set_onboot_desc), onBoot, {
+            onBoot = it; ApiKeyStore.setStartOnBoot(context, it)
+        }, tag = "set_onboot")
+        if (onBoot) {
+            val line = when {
+                !autoStart -> stringResource(R.string.set_onboot_no_record)
+                overlayOk -> stringResource(R.string.set_onboot_ready)
+                else -> stringResource(R.string.set_onboot_need_overlay)
+            }
+            Text(line, style = MaterialTheme.typography.bodySmall,
+                color = if (autoStart && !overlayOk) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("onboot_state"))
+            if (autoStart && !overlayOk) {
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:" + context.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }, modifier = Modifier.padding(horizontal = 16.dp).testTag("onboot_overlay")) {
+                    Text(stringResource(R.string.set_onboot_overlay_button))
+                }
+            }
+        }
         SettingsSwitchRow(stringResource(R.string.set_textonly), stringResource(R.string.set_textonly_desc), !keepAudio, {
             keepAudio = !it; ApiKeyStore.setKeepAudio(context, !it); markCustomProfile(context)
         }, tag = "set_textonly")

@@ -633,30 +633,7 @@ class MainActivity : ComponentActivity() {
     private fun tryAutoStartRecording(ctx: android.content.Context) {
         if (autoStartTried) return
         autoStartTried = true
-        // 检查权限 — 没授就不自动启,让用户手动点
-        val perms = buildList {
-            add(android.Manifest.permission.RECORD_AUDIO)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                add(android.Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-        val missing = perms.any {
-            androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
-        if (missing) {
-            Logger.i(TAG, "自动启动跳过 — 权限未授")
-            return
-        }
-        // 已经在录音 → 不重复触发
-        val state = com.jetzhu.aac.audio.RecordingController.state.value
-        if (state !is com.jetzhu.aac.audio.RecordingState.Idle &&
-            state !is com.jetzhu.aac.audio.RecordingState.Error) {
-            Logger.i(TAG, "自动启动跳过 — 已经在录(${state.javaClass.simpleName})")
-            return
-        }
-        Logger.i(TAG, "自动启动录音")
-        com.jetzhu.aac.audio.RecordingController.start(ctx)
+        com.jetzhu.aac.audio.AutoStart.tryStart(ctx, "App 启动")
     }
 
     companion object {

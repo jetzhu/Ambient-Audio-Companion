@@ -4,4 +4,9 @@
         <item name="android:statusBarColor">#1E3A5F</item>
         <item name="android:windowLightStatusBar" tools:targetApi="m">false</item>
     </style>
+    <!-- 开机后开始录音的透明界面(BootStartActivity):什么都不画 -->
+    <style name="Theme.AAC.Invisible" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowNoDisplay">false</item>
+    </style>
 </resources>

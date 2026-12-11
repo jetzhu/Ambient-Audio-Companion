@@ -26,8 +26,10 @@
          READ_PHONE_STATE 是 runtime permission,需要用户授权才能拿到 OFFHOOK/RINGING。 -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
-    <!-- 启动时自启（可选,玩具版先不用）-->
-    <!-- <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" /> -->
+    <!-- 手机开机后自己启动(设置里开了才做事,见 audio/BootReceiver)。
+         从后台 Android 不许开麦克风:开机后要先开一个透明界面,所以要「显示在其他应用上层」(用户自己在系统设置里给) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- 连不上 Tailscale 里的地址时,要能看到并叫醒官方 Tailscale App(tailscale/TailscaleWake) -->
     <queries>
@@ -90,6 +92,22 @@
 
         <!-- 扫直连码的二维码(设置 →「扫码」)用的取景界面,来自 zxing-android-embedded。库里默认只许横屏,这里改成跟着手机转。
              相机权限(CAMERA)由这个库的清单带进来,只在用户点「扫码」时才申请;App 不拍照、不录像、不保存画面。 -->
+        <receiver
+            android:name=".audio.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name=".audio.BootStartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.AAC.Invisible" />
+
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="fullSensor"

@@ -741,4 +741,13 @@
     <string name="web_totp_qr_desc">验证器 App 的设置二维码</string>
     <string name="web_totp_key_label">扫不了时手动添加这个密钥:</string>
     <string name="web_signin_name">在网页上登录时,名字填:%1$s</string>
+    <string name="set_onboot">手机开机后自己启动</string>
+    <string name="set_onboot_desc">默认关。开启后手机重启、解锁一次以后 App 自己起来,把后台同步重新排上;上面「自动开始录音」也开着的话接着开始录音,不用点。设了锁屏的话要等开机后第一次解锁:那之前记录和钥匙都锁着。</string>
+    <string name="set_onboot_no_record">开机后只起来同步,不录音(上面「自动开始录音」没开)。</string>
+    <string name="set_onboot_ready">开机解锁后会自己开始录音,不用点。</string>
+    <string name="set_onboot_need_overlay">Android 不许 App 在后台打开麦克风。要开机后不用点就开始录音,得给本 App「显示在其他应用上层」的许可(只用来开机时打开一个看不见的界面一瞬间)。没给的话,开机后会发一条通知,点一下才开始。</string>
+    <string name="set_onboot_overlay_button">去系统设置里允许</string>
+    <string name="boot_channel">开机后开始录音</string>
+    <string name="boot_notify_title">手机重启了,录音还没开始</string>
+    <string name="boot_notify_text">点一下开始录音</string>
 </resources>

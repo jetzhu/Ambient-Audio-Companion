@@ -29,6 +29,7 @@ object ApiKeyStore {
     private const val KEY_CONSENT_ACCEPTED = "consent_accepted"  // 首次同意屏
     private const val KEY_CONSENT_VERSION = "consent_version"    // 已同意的同意屏文本版本(见 CONSENT_VERSION)
     private const val KEY_AUTO_START_RECORDING = "auto_start_recording" // 启动自动录音
+    private const val KEY_START_ON_BOOT = "start_on_boot"              // 手机开机后自己启动
     private const val KEY_AUDIO_RETENTION = "audio_retention"           // 音频至少保留多久(未设 = 30 天)
     private const val KEY_AUDIO_MAX_KEEP = "audio_max_keep"             // 音频最多保留多久(未设 = 60 天)
     private const val KEY_TEXT_BUDGET = "text_budget"                   // 手机上文字记录的空间上限
@@ -980,6 +981,14 @@ object ApiKeyStore {
 
     fun setAutoStartRecording(context: Context, b: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_AUTO_START_RECORDING, b).apply()
+    }
+
+    /** 手机开机(解锁一次)后 App 自己启动(默认 false);和 [getAutoStartRecording] 都开着就接着开始录音,见 BootReceiver */
+    fun getStartOnBoot(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_START_ON_BOOT, false)
+
+    fun setStartOnBoot(context: Context, b: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_START_ON_BOOT, b).apply()
     }
 
     /** "暂停"入口单位 + 暂停态细调步长(默认 1 分钟) */

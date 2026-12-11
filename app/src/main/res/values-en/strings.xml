@@ -741,4 +741,13 @@
     <string name="web_totp_qr_desc">Authenticator setup QR code</string>
     <string name="web_totp_key_label">If you cannot scan, add this key by hand:</string>
     <string name="web_signin_name">On the web page, sign in with the name: %1$s</string>
+    <string name="set_onboot">Start when the phone turns on</string>
+    <string name="set_onboot_desc">Off by default. When on, the app starts by itself after the phone restarts and is unlocked once, and puts background sync back on schedule. If auto-start recording above is also on, recording starts too, with no tap. With a screen lock, this waits for the first unlock after the restart: until then the records and keys are locked.</string>
+    <string name="set_onboot_no_record">After a restart the app only starts for sync, without recording (auto-start recording above is off).</string>
+    <string name="set_onboot_ready">After a restart and unlock, recording starts by itself with no tap.</string>
+    <string name="set_onboot_need_overlay">Android does not let apps turn on the microphone from the background. To start recording after a restart with no tap, allow this app to "Display over other apps" (used only to open an invisible screen for a moment at start-up). Without it, a notification appears after a restart, and one tap starts recording.</string>
+    <string name="set_onboot_overlay_button">Allow in system settings</string>
+    <string name="boot_channel">Start recording after a restart</string>
+    <string name="boot_notify_title">Phone restarted; recording not started yet</string>
+    <string name="boot_notify_text">Tap to start recording</string>
 </resources>
