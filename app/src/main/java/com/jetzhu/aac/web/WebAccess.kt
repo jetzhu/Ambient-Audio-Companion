@@ -110,8 +110,14 @@ data class WebStatus(
     val emailPending: String? = null,
     /** 电脑的主人配了发信账户没有(没配就没有邮件验证码这一项) */
     val mailConfigured: Boolean = false,
+    /** 通行密钥(只能在浏览器里加;这里能看、能删) */
+    val passkeys: List<Passkey> = emptyList(),
+    /** 手机给过的加钥匙码什么时候过期(毫秒);没有在等的是 null */
+    val passkeyEnrolUntil: Long? = null,
 ) {
     data class Browser(val id: String, val name: String, val lastSeen: Long)
+    /** [rpId]:在哪个网址上加的(localhost、以后 Tailscale 的名字);[synced]:钥匙会同步到别的设备 */
+    data class Passkey(val id: String, val name: String, val rpId: String, val created: Long, val lastUsed: Long?, val synced: Boolean)
     data class Event(val at: Long, val event: String, val method: String?, val browser: String?, val source: String?)
 
     companion object {
@@ -122,6 +128,15 @@ data class WebStatus(
             email = o.optString("email").ifEmpty { null }.takeIf { !o.isNull("email") },
             emailPending = o.optString("emailPending").ifEmpty { null }.takeIf { !o.isNull("emailPending") },
             mailConfigured = o.optBoolean("mailConfigured"),
+            passkeys = (o.optJSONArray("passkeys") ?: JSONArray()).let { a ->
+                List(a.length()) {
+                    a.getJSONObject(it).let { k ->
+                        Passkey(k.getString("id"), k.optString("name"), k.optString("rpId"), k.optLong("created"),
+                            k.optLong("lastUsed").takeIf { !k.isNull("lastUsed") && it > 0 }, k.optBoolean("synced"))
+                    }
+                }
+            },
+            passkeyEnrolUntil = o.optLong("passkeyEnrolUntil").takeIf { !o.isNull("passkeyEnrolUntil") && it > 0 },
             browsers = (o.optJSONArray("browsers") ?: JSONArray()).let { a ->
                 List(a.length()) { a.getJSONObject(it).let { b -> Browser(b.getString("id"), b.optString("name"), b.optLong("lastSeen")) } }
             },
@@ -180,6 +195,13 @@ class WebAccessClient(private val t: SyncTransport) {
     suspend fun emailConfirm(code: String): String = post("/v1/web/email/confirm", JSONObject().put("code", code)).optString("result", "wrong")
 
     suspend fun emailRemove() { post("/v1/web/email/remove") }
+
+    /** 拿一个加通行密钥的码(8 位,10 分钟);在已登录的网页上填 */
+    suspend fun passkeyStart(): String = post("/v1/web/passkey/start").getString("code")
+
+    suspend fun passkeyCancel() { post("/v1/web/passkey/cancel") }
+
+    suspend fun passkeyRemove(id: String): Boolean = post("/v1/web/passkey/remove", JSONObject().put("id", id)).optBoolean("ok")
 
     suspend fun revokeBrowser(id: String): Boolean = post("/v1/web/browsers/revoke", JSONObject().put("id", id)).optBoolean("ok")
 

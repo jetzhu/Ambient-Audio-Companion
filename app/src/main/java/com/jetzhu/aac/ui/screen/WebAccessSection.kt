@@ -46,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import com.jetzhu.aac.R
 import com.jetzhu.aac.sync.SyncError
 import com.jetzhu.aac.sync.SyncRunner
@@ -58,7 +59,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 设置 →「我的电脑」→ 网页访问(HH-15 到 HH-21):手机不在身边时,在电脑的浏览器里提问、翻笔记。
- * 口令、抄写码、验证器都在这里设,每次改之前先要本人按指纹或输锁屏密码。口令不离开手机(只交验证值);
+ * 口令、抄写码、验证器、邮箱都在这里设,通行密钥在这里拿码、看、删(钥匙本身只能在浏览器里加),每次改之前先要本人按指纹或输锁屏密码。口令不离开手机(只交验证值);
  * 抄写码只在生成时显示一次;日志里没有这些东西。
  */
 @Composable
@@ -76,6 +77,7 @@ fun WebAccessSection(showTitle: Boolean = true) {
     var shownCodes by remember { mutableStateOf<List<String>?>(null) }
     var totp by remember { mutableStateOf<Pair<String, String>?>(null) }
     var emailDialog by remember { mutableStateOf(false) }
+    var passkeyCode by remember { mutableStateOf<String?>(null) }
 
     fun reasonOf(e: Throwable): String = context.getString(R.string.web_failed, (e as? SyncError)?.message ?: e.javaClass.simpleName)
 
@@ -149,6 +151,32 @@ fun WebAccessSection(showTitle: Boolean = true) {
     }
     if (!s.mailConfigured) Text(stringResource(R.string.web_email_no_mail), style = small, color = dim)
 
+    // ---- 通行密钥:在浏览器里加(要这里给的码),在这里看、删 ----
+    Text(stringResource(R.string.web_passkeys), style = MaterialTheme.typography.bodyMedium)
+    Text(stringResource(R.string.web_passkeys_explain), style = small, color = dim)
+    if (s.passkeys.isEmpty()) Text(stringResource(R.string.web_passkeys_none), style = small, color = dim)
+    for (k in s.passkeys) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(
+                    R.string.web_passkey_line, k.name, k.rpId,
+                    k.lastUsed?.let { stringResource(R.string.web_passkey_used, DateUtils.getRelativeTimeSpanString(it)) }
+                        ?: stringResource(R.string.web_passkey_never),
+                ) + if (k.synced) " · " + stringResource(R.string.web_passkey_synced) else "",
+                style = small, modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { guarded { it.passkeyRemove(k.id); it.status() } }, enabled = !busy) {
+                Text(stringResource(R.string.web_passkey_remove))
+            }
+        }
+    }
+    s.passkeyEnrolUntil?.let {
+        val min = ((it - System.currentTimeMillis()) / 60_000 + 1).coerceIn(1, 10).toInt()
+        Text(stringResource(R.string.web_passkey_pending, min), style = small, color = dim)
+    }
+    OutlinedButton(onClick = { guarded { c -> passkeyCode = c.passkeyStart(); c.status() } }, enabled = !busy && s.enabled,
+        modifier = Modifier.fillMaxWidth().testTag("web_passkey_add")) { Text(stringResource(R.string.web_passkey_add)) }
+
     if (s.browsers.isNotEmpty()) {
         Text(stringResource(R.string.web_browsers), style = MaterialTheme.typography.bodyMedium)
         for (b in s.browsers) {
@@ -166,7 +194,7 @@ fun WebAccessSection(showTitle: Boolean = true) {
             Text(stringResource(R.string.web_signout_all))
         }
     }
-    val signins = s.log.filter { it.event.startsWith("signin") || it.event == "code_used" || it.event == "paused" || it.event == "email_code_sent" }.takeLast(5).reversed()
+    val signins = s.log.filter { it.event.startsWith("signin") || it.event in setOf("code_used", "paused", "email_code_sent", "passkey_added", "passkey_removed") }.takeLast(5).reversed()
     if (signins.isNotEmpty()) {
         Text(stringResource(R.string.web_recent), style = MaterialTheme.typography.bodyMedium)
         for (e in signins) {
@@ -255,6 +283,32 @@ fun WebAccessSection(showTitle: Boolean = true) {
             confirmButton = { TextButton(onClick = { shownCodes = null }) { Text(stringResource(R.string.web_codes_done)) } },
             dismissButton = {
                 TextButton(onClick = { copySensitive(context, codes.joinToString("\n")) }) { Text(stringResource(R.string.web_codes_copy)) }
+            },
+        )
+    }
+
+    // ---- 加通行密钥的码:只在这里显示一次 ----
+    passkeyCode?.let { code ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.web_passkey_code_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.web_passkey_code_explain), style = small)
+                    st?.person?.let { Text(stringResource(R.string.web_signin_name, it), style = small) }
+                    SelectionContainer(Modifier.fillMaxWidth()) {
+                        Text(code.take(4) + " " + code.drop(4), fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("web_passkey_code"))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { passkeyCode = null; refresh++ }) { Text(stringResource(R.string.web_passkey_code_done)) } },
+            dismissButton = {
+                TextButton(onClick = {
+                    passkeyCode = null
+                    scope.launch { SyncRunner.onPinnedComputer(context) { t -> WebAccessClient(t).passkeyCancel() }; refresh++ }
+                }) { Text(stringResource(R.string.web_passkey_code_cancel)) }
             },
         )
     }
@@ -403,6 +457,8 @@ private fun eventText(context: Context, event: String): String = context.getStri
         "code_used" -> R.string.web_ev_code
         "paused" -> R.string.web_ev_paused
         "email_code_sent" -> R.string.web_ev_email
+        "passkey_added" -> R.string.web_ev_passkey_added
+        "passkey_removed" -> R.string.web_ev_passkey_removed
         else -> R.string.web_ev_other
     },
 )

@@ -5,8 +5,12 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import androidx.test.ext.junit.runners.AndroidJUnit4
 
 /** 网页访问的凭据:和电脑端 webauth.py 算出来的一样(期望值是电脑端算的)。 */
+// 在 JVM 上用 Robolectric 跑:状态解析要真的 org.json
+@RunWith(AndroidJUnit4::class)
 class WebAccessTest {
     @Test fun checkCharAndHash_matchThePc() {
         val body = "0123456789ABCDEFGHJ"
@@ -41,5 +45,21 @@ class WebAccessTest {
         assertNull(WebAccess.weakness("correct horse battery staple", null))
         assertNull(WebAccess.weakness("周末去山里看日出然后吃早饭", null))
         assertTrue(WebAccess.MIN_PASSWORD >= 12)
+    }
+
+    @Test fun status_readsPasskeys_andOldComputersWithoutThem() {
+        val st = WebStatus.from(org.json.JSONObject("""{"enabled":true,"password":true,"codesLeft":9,"totp":false,
+            "browsers":[],"log":[],"passkeyEnrolUntil":1765400000000,
+            "passkeys":[{"id":"a1b2c3","name":"Chrome · Linux","rpId":"localhost","created":1765300000000,"lastUsed":null,"synced":true,"prf":true},
+                        {"id":"d4e5f6","name":"Safari · macOS","rpId":"aac.example.ts.net","created":1765300000001,"lastUsed":1765390000000,"synced":false}]}"""))
+        assertEquals(2, st.passkeys.size)
+        assertEquals("localhost", st.passkeys[0].rpId)
+        assertNull(st.passkeys[0].lastUsed)
+        assertTrue(st.passkeys[0].synced)
+        assertEquals(1765390000000L, st.passkeys[1].lastUsed)
+        assertEquals(1765400000000L, st.passkeyEnrolUntil)
+        val old = WebStatus.from(org.json.JSONObject("""{"enabled":false,"password":false,"codesLeft":0,"totp":false,"browsers":[],"log":[],"passkeyEnrolUntil":null}"""))
+        assertTrue(old.passkeys.isEmpty())
+        assertNull(old.passkeyEnrolUntil)
     }
 }

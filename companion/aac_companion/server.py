@@ -628,6 +628,28 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         await asyncio.to_thread(webauth.email_remove, who[1].id)
         return {"ok": True}
 
+    # 通行密钥:只能在浏览器里加,但要手机先给一个加钥匙码(偷到口令的人加不了长久的钥匙);手机上能删
+    @app.post("/v1/web/passkey/start")
+    async def web_passkey_start(who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        code = await asyncio.to_thread(webauth.passkey_enrol_start, who[1].id)
+        return {"ok": True, "code": code}
+
+    @app.post("/v1/web/passkey/cancel")
+    async def web_passkey_cancel(who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        await asyncio.to_thread(webauth.passkey_enrol_cancel, who[1].id)
+        return {"ok": True}
+
+    @app.post("/v1/web/passkey/remove")
+    async def web_passkey_remove(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        o = await _json(request)
+        return {"ok": await asyncio.to_thread(webauth.passkey_remove, who[1].id, str(o.get("id") or "")[:32])}
+
     @app.post("/v1/web/browsers/revoke")
     async def web_browser_revoke(request: Request, who: tuple[Device, Person] = Depends(caller)):
         if not _phone(who):

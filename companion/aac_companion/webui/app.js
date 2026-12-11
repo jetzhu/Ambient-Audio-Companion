@@ -11,6 +11,13 @@ const T = ZH ? {
   emailCode: "邮件里的 8 位码", sendEmail: to => `把验证码发到 ${to}`, resendEmail: "再发一封", useEmail: "改用邮件验证码", useTotp: "改用验证器 App",
   emailSent: to => `验证码发到 ${to} 了,10 分钟内有效。`, mailWait: s => `${s} 秒后才能再发一封。`, mailFailed: "信没发出去,稍后再试,或者用验证器 App / 抄写码。",
   restart: "这次登录错太多了,从口令重来。",
+  usePasskey: "用通行密钥登录", passkeyFailed: "通行密钥登录不成功。", passkeyCancelled: "取消了,或者这个浏览器里没有这台电脑的通行密钥。",
+  passkeyIpHost: "通行密钥只在 localhost 这个地址上能用(不能是 127.0.0.1)。",
+  passkeys: "通行密钥", passkeyCount: n => n ? `你在这台电脑上有 ${n} 把通行密钥。` : "你还没有通行密钥。",
+  passkeyHow: "加一把:在手机上点 设置 → 我的电脑 → 网页访问 →「在网页上加通行密钥」,把手机上显示的 8 位码填在这里。之后用这个浏览器、手机或安全钥匙上的指纹 / 面容 / PIN 就能登录,不用口令。",
+  enrolCode: "手机上显示的 8 位码", addPasskey: "加通行密钥", passkeyAdded: "加好了。下次登录点「用通行密钥登录」。",
+  enrolWrong: "码不对。", enrolExpired: "这个码过期了或者试错太多,在手机上重新拿一个。", passkeyAddFailed: "没加上(取消了,或者这个浏览器、设备不支持)。",
+  passkeyTooMany: "通行密钥最多 10 把,先在手机上删掉不用的。", passkeyDup: "这个设备上已经有一把了。",
   codesLeft: n => `抄写码还剩 ${n} 个`, codesLow: "抄写码快用完了,在手机上重新生成一组。",
   ask: "提问", notes: "笔记", signins: "登录记录", signout: "登出", signoutAll: "所有浏览器都登出",
   askHint: "问你的记录,比如:上周二和王经理说的预算是多少?", send: "问", thinking: "正在查、正在想…",
@@ -19,8 +26,8 @@ const T = ZH ? {
   sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "这段录音已经不在了(过期删掉了),文字还在。",
   digest: "这天的摘要", noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
   kinds: { action: "待办", decision: "决定", person: "人物", fact: "事实" },
-  events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
-  methods: { "password+totp": "口令 + 验证器", "password+email": "口令 + 邮件验证码", code: "抄写码", password: "口令", totp: "验证器", web: "网页", phone: "手机" },
+  events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了加钥匙码", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
+  methods: { "password+totp": "口令 + 验证器", "password+email": "口令 + 邮件验证码", code: "抄写码", passkey: "通行密钥", password: "口令", totp: "验证器", web: "网页", phone: "手机" },
   errors: { busy_conversation: "上一个问题还在答。", no_model: "这台电脑没有可用的模型。", no_model_allowed: "你不允许用外面的模型,这台电脑的模型在外面。", no_archive: "这台电脑上没有你的归档。" },
   signedOut: "已经登出(15 分钟没动或者满 8 小时会自动登出)。", browser: "这个浏览器",
 } : {
@@ -30,6 +37,13 @@ const T = ZH ? {
   emailCode: "8-digit code from the email", sendEmail: to => `Send a code to ${to}`, resendEmail: "Send another", useEmail: "Use an email code instead", useTotp: "Use the authenticator app instead",
   emailSent: to => `A code was sent to ${to}. It is valid for 10 minutes.`, mailWait: s => `You can send another email in ${s} s.`, mailFailed: "The email could not be sent. Try again later, or use the authenticator app or a written-down code.",
   restart: "Too many wrong codes for this sign-in. Start again with your password.",
+  usePasskey: "Sign in with a passkey", passkeyFailed: "Passkey sign-in did not succeed.", passkeyCancelled: "Cancelled, or this browser has no passkey for this computer.",
+  passkeyIpHost: "Passkeys only work at the localhost address (not 127.0.0.1).",
+  passkeys: "Passkeys", passkeyCount: n => n ? `You have ${n} passkey(s) for this computer.` : "You have no passkeys yet.",
+  passkeyHow: "To add one: on your phone open Settings → 我的电脑 → 网页访问 → \"Add a passkey on the web\", and enter the 8-digit code it shows here. After that you can sign in with the fingerprint, face or PIN of this browser, your phone or a security key, without a password.",
+  enrolCode: "8-digit code shown on your phone", addPasskey: "Add passkey", passkeyAdded: "Added. Next time choose \"Sign in with a passkey\".",
+  enrolWrong: "Wrong code.", enrolExpired: "This code has expired or had too many wrong tries. Get a new one on your phone.", passkeyAddFailed: "Not added (cancelled, or this browser or device does not support it).",
+  passkeyTooMany: "You can have at most 10 passkeys. Remove unused ones on your phone first.", passkeyDup: "This device already has one.",
   codesLeft: n => `${n} written-down codes left`, codesLow: "You are running out of written-down codes. Generate a new set on your phone.",
   ask: "Ask", notes: "Notes", signins: "Sign-ins", signout: "Sign out", signoutAll: "Sign out all browsers",
   askHint: "Ask about your records, e.g. what budget did we agree with Wang last Tuesday?", send: "Ask", thinking: "Searching and thinking…",
@@ -38,8 +52,8 @@ const T = ZH ? {
   sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "The audio of this moment is gone (expired); the text remains.",
   digest: "Digest of the day", noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
   kinds: { action: "To-do", decision: "Decision", person: "Person", fact: "Fact" },
-  events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
-  methods: { "password+totp": "password + authenticator", "password+email": "password + email code", code: "written-down code", password: "password", totp: "authenticator", web: "web", phone: "phone" },
+  events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a passkey code", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
+  methods: { "password+totp": "password + authenticator", "password+email": "password + email code", code: "written-down code", passkey: "passkey", password: "password", totp: "authenticator", web: "web", phone: "phone" },
   errors: { busy_conversation: "The previous question is still being answered.", no_model: "No model is available on this computer.", no_model_allowed: "You do not allow a remote model, and this computer's model is remote.", no_archive: "This computer keeps no archive for you." },
   signedOut: "Signed out (after 15 minutes idle or 8 hours).", browser: "This browser",
 };
@@ -85,6 +99,43 @@ async function loginAuth(password, salt, kdf) {
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: unb64url(salt), iterations: kdf.iter }, base, 256);
   const mac = await crypto.subtle.importKey("raw", bits, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64url(await crypto.subtle.sign("HMAC", mac, new TextEncoder().encode("aac-web-login")));
+}
+
+// 通行密钥:只在能当 RP ID 的主机名上(IP 地址不行)
+const passkeyHere = () => !!window.PublicKeyCredential && !/^[0-9.]+$|^\[/.test(location.hostname);
+
+async function passkeyLogin() {
+  const o = await api("/api/passkey/login/options");
+  if (o.status !== 200) return o;
+  const pub = o.body.publicKey;
+  let cred;
+  try {
+    cred = await navigator.credentials.get({ publicKey: { ...pub, challenge: unb64url(pub.challenge) } });
+  } catch (_) { return { status: 0, body: { error: "cancelled" } }; }
+  if (!cred) return { status: 0, body: { error: "cancelled" } };
+  const r = cred.response;
+  return api("/api/passkey/login", { challengeId: o.body.challengeId, id: b64url(cred.rawId),
+    clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData),
+    signature: b64url(r.signature), userHandle: r.userHandle ? b64url(r.userHandle) : null });
+}
+
+async function passkeyRegister(code) {
+  const o = await api("/api/passkey/register/options", { code });
+  if (o.status !== 200) return o;
+  const pub = o.body.publicKey;
+  let cred;
+  try {
+    cred = await navigator.credentials.create({ publicKey: { ...pub, challenge: unb64url(pub.challenge),
+      user: { ...pub.user, id: unb64url(pub.user.id) },
+      excludeCredentials: (pub.excludeCredentials || []).map(c => ({ ...c, id: unb64url(c.id) })),
+      extensions: { prf: {} } } });
+  } catch (e) { return { status: 0, body: { error: e && e.name === "InvalidStateError" ? "already_added" : "cancelled" } }; }
+  if (!cred || !cred.response.getPublicKey) return { status: 0, body: { error: "cancelled" } };
+  const r = cred.response;
+  const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
+  return api("/api/passkey/register", { challengeId: o.body.challengeId, code, id: b64url(cred.rawId),
+    clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.getAuthenticatorData()),
+    publicKey: b64url(r.getPublicKey()), alg: r.getPublicKeyAlgorithm(), prf: !!(ext.prf && ext.prf.enabled) });
 }
 
 // 时间按记录的时区显示(和回答里、手机上一致),不按这台浏览器的时区
@@ -192,8 +243,20 @@ function showLogin(message) {
     } finally { go.disabled = Date.now() < holdUntil; go.textContent = T.next; }
   };
   for (const i of [name, secret, second]) i.addEventListener("keydown", e => { if (e.key === "Enter") go.click(); });
+  const pkBtn = el("button", { class: "plain" }, T.usePasskey);
+  pkBtn.onclick = async () => {
+    pkBtn.disabled = true; msg.className = "warn"; msg.textContent = "";
+    try {
+      const r = await passkeyLogin();
+      if (r.status === 200) return start();
+      if (r.status === 0) msg.textContent = T.passkeyCancelled;
+      else if (r.status === 400) msg.textContent = T.passkeyIpHost;
+      else { fail(r); if (r.status === 401) msg.textContent = T.passkeyFailed + (r.body.retryAfter ? " " + T.wait(r.body.retryAfter) : ""); }
+    } finally { pkBtn.disabled = false; }
+  };
   app.replaceChildren(el("h1", {}, T.title), el("div", { class: "card" },
-    el("h2", {}, T.signin), el("label", {}, T.name), name, secretLabel, secret, secondBox, msg,
+    el("h2", {}, T.signin), passkeyHere() ? el("div", { class: "row" }, pkBtn) : "",
+    el("label", {}, T.name), name, secretLabel, secret, secondBox, msg,
     el("div", { class: "row" }, go, el("span", { class: "spacer" }), toggle)));
   name.focus();
 }
@@ -216,7 +279,8 @@ function showMain(tab) {
   const nav = el("nav", {}, tabs.map(([k, label]) => el("button", { class: k === tab ? "on" : "", on: { click: () => showMain(k) } }, label)));
   const body = el("div");
   app.replaceChildren(head, me.codesLeft <= 2 ? el("p", { class: "warn" }, T.codesLow) : "", nav, body);
-  if (!me.hasArchive) { body.append(el("p", { class: "muted" }, T.noArchive)); return; }
+  // 没有归档时只是提问和笔记没东西;登录记录(和加通行密钥)照样能用
+  if (!me.hasArchive && tab !== "signins") { body.append(el("p", { class: "muted" }, T.noArchive)); return; }
   if (tab === "ask") showAsk(body);
   else if (tab === "notes") showNotes(body, new Date().toISOString().slice(0, 7));
   else showSignins(body);
@@ -314,6 +378,25 @@ async function openAround(atMs, hint) {
 }
 
 function showSignins(body) {
+  const code = el("input", { inputmode: "numeric", autocomplete: "off", maxlength: "9" });
+  const add = el("button", {}, T.addPasskey);
+  const note = el("p", { class: "muted" });
+  add.onclick = async () => {
+    add.disabled = true; note.className = "warn"; note.textContent = "";
+    try {
+      const r = await passkeyRegister(code.value);
+      if (r.status === 200) { code.value = ""; note.className = "muted"; note.textContent = T.passkeyAdded; me.passkeys = (me.passkeys || 0) + 1; count.textContent = T.passkeyCount(me.passkeys); return; }
+      const e = r.body.error || "";
+      note.textContent = e === "code_wrong" ? T.enrolWrong : e === "code_expired" || e === "expired" ? T.enrolExpired
+        : e === "too_many" ? T.passkeyTooMany : e === "already_added" ? T.passkeyDup : e === "no_passkey_here" ? T.passkeyIpHost
+        : r.status === 429 ? T.paused(Number(r.body.retryAfter) || 3) : T.passkeyAddFailed;
+      if (r.body.retryAfter && e.startsWith("code_")) note.textContent += " " + T.wait(r.body.retryAfter);
+    } catch (_) { /* 已经回到登录页 */ } finally { add.disabled = false; }
+  };
+  const count = el("p", {}, T.passkeyCount(me.passkeys || 0));
+  body.append(el("div", { class: "card" }, el("h3", {}, T.passkeys), count,
+    passkeyHere() ? [el("p", { class: "muted" }, T.passkeyHow), el("label", {}, T.enrolCode), code, el("div", { class: "row" }, add), note]
+                  : el("p", { class: "muted" }, T.passkeyIpHost)));
   body.append(el("table", {}, (me.log || []).slice().reverse().map(e => el("tr", {},
     el("td", {}, fmtTime(e.at, true)), el("td", {}, T.events[e.event] || e.event),
     el("td", { class: "muted" }, T.methods[e.method] || e.method || ""), el("td", { class: "muted" }, e.browser || ""),

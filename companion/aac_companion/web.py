@@ -3,7 +3,9 @@
 - **只在本机监听**(默认 127.0.0.1:8770,AAC_COMPANION_WEB_PORT;0 = 不开)。经 Tailscale 来的由 `tailscale serve`
   转到这个口,它的名字要写进 AAC_COMPANION_WEB_HOSTS;别的 Host 一律不认(防 DNS rebinding)。
 - **登录**:口令(浏览器里先算好 auth,电脑见不到口令)+ 第二道验证(验证器动态码,或者发到本人邮箱的 8 位码);
-  或者一个抄写码(一次性,不要第二道)。第二道填错了不用重输口令(同一次登录最多错 5 次),试错节奏照算。
+  或者一个抄写码(一次性,不要第二道);或者一把通行密钥(每次本人验证,不要第二道,passkey.py)。
+  第二道填错了不用重输口令(同一次登录最多错 5 次),试错节奏照算。
+- **加通行密钥**:要已经登录着,还要手机上给的 8 位加钥匙码(webauth.py)。网页上别的凭据都改不了。
   名字不对、口令不对、码不对,一律"登录不成功"。试错有上限(webauth.py)。
 - **会话**:cookie 里一个随机号,服务器内存里记着;15 分钟不动、或者满 8 小时就失效;"所有浏览器都登出"、作废浏览器、
   关掉网页访问,都让已有的会话失效。重启以后都要重新登录。
@@ -30,6 +32,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import recordtools as rt
 from . import timeresolve as tr
+from . import passkey as pk
 from .mailer import MailError, mask_address
 from .webauth import EMAIL_VALID_S, PAUSE_MAX_S, WebAuth, browser_name, clean_email_code, code_mail, email_code_hash, new_email_code, pause_after
 
@@ -39,6 +42,7 @@ IDLE_S = 15 * 60
 MAX_S = 8 * 3600
 PENDING_S = 10 * 60                  # 口令对了以后,第二道验证要在 10 分钟内过(邮件码也是 10 分钟)
 SECOND_TRIES = 5
+CHALLENGE_S = 3 * 60                 # 通行密钥的挑战:浏览器那边最多等 2 分钟,这里留 3 分钟
 SESSION_COOKIE = "aac_s"
 BROWSER_COOKIE = "aac_b"
 UI = Path(__file__).resolve().parent / "webui"
@@ -75,6 +79,17 @@ class Pending:
     email_at: float = 0.0
 
 
+@dataclass
+class Challenge:
+    kind: str                            # login / register
+    challenge: bytes
+    rp_id: str
+    origin: str
+    source: str
+    sid: str | None = None               # register:发起的那个会话
+    at: float = field(default_factory=time.monotonic)
+
+
 def allowed_hosts(port: int) -> set[str]:
     hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
     for h in (os.environ.get("AAC_COMPANION_WEB_HOSTS") or "").split(","):
@@ -90,6 +105,7 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
     hosts = allowed_hosts(port)
     sessions: dict[str, WebSession] = {}
     pending: dict[str, Pending] = {}
+    challenges: dict[str, Challenge] = {}
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessions = sessions
     app.state.auth = auth
@@ -179,6 +195,10 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
     @app.get("/")
     async def index():
         return FileResponse(UI / "index.html", media_type="text/html; charset=utf-8")
+
+    @app.get("/favicon.ico")
+    async def favicon():
+        return Response(status_code=204)          # 浏览器自己会要;没有图标,别让控制台报 404
 
     @app.get("/static/{name}")
     async def static(name: str):
@@ -294,6 +314,131 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         auth.record(pid, "code_used", "code", None, source_of(request))
         return start_session(request, pid, "code")
 
+    # ---------------------------------------------------------------- 通行密钥
+    def new_challenge(request: Request, kind: str, sid: str | None = None) -> tuple[str, Challenge] | None:
+        host = (request.headers.get("host") or "").lower()
+        rp_id = pk.rp_id_for(host)
+        if rp_id is None:
+            return None
+        now = time.monotonic()
+        for k in [k for k, v in challenges.items() if now - v.at > CHALLENGE_S]:
+            challenges.pop(k, None)
+        if len(challenges) > 200:                      # 有人狂要挑战:丢掉最老的
+            for k in sorted(challenges, key=lambda k: challenges[k].at)[:100]:
+                challenges.pop(k, None)
+        cid = secrets.token_urlsafe(18)
+        ch = Challenge(kind, os.urandom(32), rp_id, f"{'https' if _secure(request) else 'http'}://{host}", source_of(request), sid)
+        challenges[cid] = ch
+        return cid, ch
+
+    def take_challenge(request: Request, cid: str, kind: str) -> Challenge | None:
+        ch = challenges.pop(cid, None)
+        if ch is None or ch.kind != kind or time.monotonic() - ch.at > CHALLENGE_S or ch.source != source_of(request):
+            return None
+        host = (request.headers.get("host") or "").lower()
+        return ch if pk.rp_id_for(host) == ch.rp_id else None
+
+    @app.post("/api/passkey/login/options")
+    async def passkey_login_options(request: Request):
+        if (r := too_many(None, request)) is not None:
+            return r
+        got = new_challenge(request, "login")
+        if got is None:
+            return err(400, "no_passkey_here")
+        cid, ch = got
+        return {"challengeId": cid, "publicKey": {"challenge": pk.b64u(ch.challenge), "rpId": ch.rp_id,
+                                                  "timeout": pk.TIMEOUT_MS, "userVerification": "required", "allowCredentials": []}}
+
+    @app.post("/api/passkey/login")
+    async def passkey_login(request: Request):
+        o = await body(request)
+        ch = take_challenge(request, str(o.get("challengeId") or "")[:64], "login")
+        if ch is None:
+            return err(401, "signin_failed")
+        if (r := too_many(None, request)) is not None:
+            return r
+        hit = await asyncio.to_thread(auth.find_passkey, str(o.get("id") or "")[:1400])
+        pid = hit[0] if hit else None
+        if pid is not None and (r := too_many(pid, request)) is not None:
+            return r
+        try:
+            if hit is None:
+                raise pk.PasskeyError("unknown credential")
+            pid, kid, rec, user = hit
+            if rec["rpId"] != ch.rp_id or pid not in registry.people or not auth.enabled(pid):
+                raise pk.PasskeyError("not usable here")
+            uh = o.get("userHandle")
+            if uh and not secrets.compare_digest(str(uh), user):
+                raise pk.PasskeyError("user handle mismatch")
+            count = pk.verify_assertion(rp_id=ch.rp_id, origin=ch.origin, challenge=ch.challenge,
+                                        client_data=pk.unb64u(str(o.get("clientDataJSON") or "")),
+                                        auth_data=pk.unb64u(str(o.get("authenticatorData") or "")),
+                                        signature=pk.unb64u(str(o.get("signature") or "")), stored=rec)
+        except pk.PasskeyError as e:
+            log.info("通行密钥登录不成功:%s", e)
+            return failed(pid, request, "passkey")
+        await asyncio.to_thread(auth.passkey_used, pid, kid, count)
+        auth.succeeded(f"p:{pid}", f"ip:{source_of(request)}")
+        return start_session(request, pid, "passkey")
+
+    @app.post("/api/passkey/register/options")
+    async def passkey_register_options(request: Request):
+        """已登录 + 手机上给的加钥匙码 → 给浏览器建钥匙的参数。码这时候只核对,钥匙真加上了才用掉。"""
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        if (r := too_many(s.pid, request)) is not None:
+            return r
+        o = await body(request)
+        res = await asyncio.to_thread(auth.passkey_enrol_check, s.pid, str(o.get("code") or "")[:20])
+        if res != "ok":
+            keys = [f"ip:{source_of(request)}", f"p:{s.pid}"]
+            auth.failed(*keys)
+            return err(400, f"code_{res}", {"retryAfter": auth.wait_s(*keys)})
+        got = new_challenge(request, "register", request.cookies.get(SESSION_COOKIE))
+        if got is None:
+            return err(400, "no_passkey_here")
+        cid, ch = got
+        name = registry.people[s.pid].name
+        existing = await asyncio.to_thread(auth.passkey_ids, s.pid, ch.rp_id)
+        return {"challengeId": cid, "publicKey": {
+            "challenge": pk.b64u(ch.challenge),
+            "rp": {"id": ch.rp_id, "name": f"AAC · {st.computer_name}"},
+            "user": {"id": await asyncio.to_thread(auth.passkey_user, s.pid), "name": name,
+                     "displayName": f"{name} · AAC {st.computer_name}"},
+            "pubKeyCredParams": [{"type": "public-key", "alg": a} for a in pk.ALGS],
+            "timeout": pk.TIMEOUT_MS, "attestation": "none",
+            "authenticatorSelection": {"residentKey": "required", "requireResidentKey": True, "userVerification": "required"},
+            "excludeCredentials": [{"type": "public-key", "id": c} for c in existing]}}
+
+    @app.post("/api/passkey/register")
+    async def passkey_register(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        o = await body(request)
+        ch = take_challenge(request, str(o.get("challengeId") or "")[:64], "register")
+        if ch is None or ch.sid != request.cookies.get(SESSION_COOKIE):
+            return err(400, "expired")
+        try:
+            rec = pk.verify_registration(rp_id=ch.rp_id, origin=ch.origin, challenge=ch.challenge,
+                                         client_data=pk.unb64u(str(o.get("clientDataJSON") or "")),
+                                         auth_data=pk.unb64u(str(o.get("authenticatorData") or "")),
+                                         cred_id=pk.unb64u(str(o.get("id") or "")[:1400]),
+                                         spki=pk.unb64u(str(o.get("publicKey") or "")[:2000]), alg=int(o.get("alg") or 0))
+        except (pk.PasskeyError, ValueError) as e:
+            log.info("加通行密钥不成功:%s", e)
+            return err(400, "bad_passkey")
+        if await asyncio.to_thread(auth.passkey_enrol_check, s.pid, str(o.get("code") or "")[:20], True) != "ok":
+            return err(400, "code_expired")
+        bname = browser_name(request.headers.get("user-agent") or "")
+        try:
+            kid = await asyncio.to_thread(auth.passkey_add, s.pid, rec, bname, ch.rp_id, o.get("prf") is True)
+        except ValueError as e:
+            return err(400, "too_many" if "many" in str(e) else "already_added")
+        log.info("加了通行密钥(%s):%s", s.pid[:8], ch.rp_id)
+        return {"ok": True, "id": kid}
+
     @app.post("/api/logout")
     async def logout(request: Request):
         sessions.pop(request.cookies.get(SESSION_COOKIE) or "", None)
@@ -333,7 +478,8 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         return {"name": registry.people[s.pid].name, "computer": st.computer_name,
                 "browser": d["browsers"][s.bid]["name"], "codesLeft": len(d["codes"]),
                 "hasArchive": archives.exists(s.pid), "tz": tz_of(s.pid), "idleS": IDLE_S,
-                "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout"))][-20:]}
+                "passkeys": len(d.get("passkeys") or {}),
+                "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout", "passkey"))][-20:]}
 
     @app.post("/api/ask")
     async def ask(request: Request):

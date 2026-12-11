@@ -1,0 +1,259 @@
+# AAC server runbook
+
+How to run the PC side of AAC day to day: the services, people and devices, pairing a phone by QR code, web access,
+archives, and what to do when something goes wrong.
+
+All commands are run from the repository root (`Ambient-Audio-Companion/`) on the archive PC, as your normal user.
+None of them needs `sudo`.
+
+> **Keys stay keys.** Device codes (`aaclink2.…`), their QR codes, invitation codes (`aacinv1.…`), `link_secret.txt`,
+> `link_invite.txt`, `archive.key`, `mail.sealed` and the files under `companion/data/web/` are credentials.
+> Don't paste them into chats, screenshots, issues, commits or logs. Delete code files once the phone has them.
+
+---
+
+## 1. What runs where
+
+| Piece | Service | Listens on | Job |
+|---|---|---|---|
+| Meeting point | `aac-meeting-point.service` (on the machine with the public host name) | `127.0.0.1:8787`, published by the reverse proxy as `https://<your-host>/aac-mailbox` | Lets a phone and this PC find each other; relays traffic when a direct path can't be punched. Only invited PCs may use it. |
+| Link service | `aac-link.service` | UDP (`AAC_LINK_PORT`) | Waits at the meeting point for your devices, sets up the direct encrypted link, recognises each device by its own key, and hands requests to the front door. |
+| Front door | `aac-frontdoor.service` | `127.0.0.1:8765` (phones, via the link) and `http://localhost:8770` (web page) | Knows the people and devices, keeps each person's archive, syncs with phones, writes notes, answers questions, serves the web page. Forwards model calls to your model server. |
+| Model server | yours (e.g. the vLLM box) | `AAC_COMPANION_MODEL_UPSTREAM` | Notes, digests and answers. |
+
+Where things live:
+
+| Path | What |
+|---|---|
+| `~/srv/aac-link/` | The installed copy the services run (`aac_companion/`, `.venv/`), plus the two settings files below. |
+| `~/srv/aac-link/link.env` | Link service settings: `AAC_LINK_MAILBOX=https://<your-host>/aac-mailbox`, `AAC_LINK_FRONTDOOR=https://127.0.0.1:8765`, optional `AAC_LINK_PORT`, `AAC_LINK_STUN_OWN`, `AAC_LINK_PUBLIC_NAME`. |
+| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes. |
+| `companion/data/` (also reachable as `~/srv/aac-link/data`) | Everything the PC keeps: `people.json`, `devices.json`, `archive.key`, `people/<person>/` (archives), `web/` (web sign-in details), `mail.sealed`, `link_secret.txt`, `link_invite.txt`. Not in git. |
+
+The two `.env` files hold your own host name. They're private to you and must not be committed.
+
+---
+
+## 2. Everyday service commands
+
+```bash
+bash companion/link-service/install.sh status          # running? start at boot? web address, model address
+bash companion/link-service/install.sh logs 100        # last 100 lines of the link service
+bash companion/link-service/install.sh logs 100 frontdoor
+bash companion/link-service/install.sh restart         # front door, then link service
+bash companion/link-service/install.sh stop
+bash companion/link-service/install.sh install         # install or UPGRADE (see below)
+```
+
+- **After changing code in the repository**, run `install` again. The services run the copy in `~/srv/aac-link`, not the repository.
+  `install` copies the code, updates dependencies, and restarts both services.
+- **A restart cuts phones off for a few seconds.** They reconnect on their own.
+- **Start without logging in:** `status` says whether "linger" is on. If not, run `loginctl enable-linger "$USER"` once.
+- **Logs** contain member ids, event names and counts only. They never hold transcripts, notes, answers, passwords or codes.
+  If you ever see record content in a log, that's a bug.
+
+Meeting point (on the machine that runs it):
+
+```bash
+bash meeting-point/install.sh status | logs | restart | install
+bash meeting-point/install.sh invite list
+bash meeting-point/install.sh invite add <name>        # an invitation for another PC; the code is a key
+bash meeting-point/install.sh invite revoke <id-or-name>
+```
+
+---
+
+## 3. People and devices
+
+A **person** has one archive and one set of web sign-in details. A **device** (phone) belongs to one person and has its own key.
+All of a person's phones sync into the same archive.
+
+```bash
+bash companion/link-service/install.sh admin people list
+bash companion/link-service/install.sh admin people add <name>
+bash companion/link-service/install.sh admin devices list
+bash companion/link-service/install.sh admin usage            # disk use and counts per person (numbers only)
+```
+
+### 3.1 Pairing a phone with this PC (QR code)
+
+1. On the PC, create a device code for the person and show it as a QR code in the terminal:
+
+   ```bash
+   bash companion/link-service/install.sh admin devices add <person> --qr
+   ```
+
+   Other ways to hand over the same code:
+
+   | Option | What you get |
+   |---|---|
+   | `--qr` | QR code printed in the terminal. Best choice: nothing is written to disk. |
+   | `--qr-png <file>` | QR code saved as an image only you can read. Delete it after scanning. |
+   | (no option) | The code written to `companion/data/device-code.txt` to paste on the phone. Delete it afterwards. |
+   | `--print` | The code printed as text. Avoid this in a shared or recorded terminal. |
+   | `--name <device name>` | Names the device (default: "<person>的手机"). Shown in `devices list` and used by `devices revoke`. |
+
+2. On the phone: **设置 → 我的电脑 → 扫码添加电脑**, scan the code (or paste it), and check that the computer and person shown are right.
+3. On the phone, under 我的电脑, check that it says it hands records to that person, then press **立即同步** once.
+4. Clear the terminal (or delete the file).
+
+Each code works for one device. For a second phone, run `devices add` again; both phones then sync into the same archive.
+
+The phone reaches the PC from anywhere (home Wi-Fi, office, mobile data) through the meeting point. On Wi-Fi it uses a direct path when it can.
+Audio only syncs on unmetered networks such as Wi-Fi. Text waits for Wi-Fi too, unless the person allows mobile data in 我的电脑.
+
+When the phone syncs:
+- every ~30 minutes while it is on Wi-Fi, and every ~15 minutes while it is recording;
+- as soon as it joins Wi-Fi with something waiting, and shortly after a recording stops;
+- when it is plugged in to charge, and about every 15 minutes while it stays plugged in;
+- when the person presses **立即同步**.
+
+Audio goes in rounds of at most 200 MB. A round that hits the limit queues the next one 30 seconds later, so a phone with
+a large backlog (for example a newly paired phone) hands over everything within minutes once it is on Wi-Fi.
+
+### 3.2 Revoking a device (lost or replaced phone)
+
+```bash
+bash companion/link-service/install.sh admin devices list
+bash companion/link-service/install.sh admin devices revoke <device name or id>
+```
+
+The device stops working everywhere within seconds. What it already synced stays in the person's archive.
+Browsers that signed in to the web page also appear in `devices list` and can be revoked the same way.
+
+If `devices list` warns that the **shared link key** is still valid, some phone still uses the pre-household key.
+Give that phone its own device code, then revoke the shared key (`devices revoke 升级前的直连码`).
+
+### 3.3 Removing a person or handing over their archive
+
+```bash
+bash companion/link-service/install.sh admin people export <person> --out <file>.zip   # plain zip: transcripts, notes, audio
+bash companion/link-service/install.sh admin people remove <person>
+```
+
+`people remove` revokes all of the person's devices, deletes their archive (the key first, then the files), deletes their web sign-in details,
+and takes them off the list. It first offers an export and asks you to type the person's name.
+**The export is unencrypted.** Hand it over and delete your copy.
+
+---
+
+## 4. Web access (when the phone isn't at hand)
+
+The page is at **http://localhost:8770** on the archive PC. It can only read and ask. Nothing on it changes settings, forgets or erases.
+Access through Tailscale from elsewhere isn't built yet.
+
+**Each person sets their own sign-in on their phone:** 设置 → 我的电脑 → 网页访问.
+The owner of the PC can't set anyone's password and can't see it.
+
+| Sign-in | Set on the phone | On the web page |
+|---|---|---|
+| Password + authenticator app | "设口令…", "设验证器 App…" (scan the QR) | name, password, then the 6-digit code |
+| Password + email code | "设口令…", "设邮箱(收登录验证码)…" (needs the PC's sender account, §4.2) | name, password, "send a code", then the 8-digit code |
+| Written-down code | "生成抄写码…" (10 codes, shown once). Making a new set cancels the old one. | name and one code. Each code works once. |
+| Passkey | "在网页上加通行密钥" gives an 8-digit code; the passkey itself is added on the web page (§4.3) | "用通行密钥登录" and your fingerprint, face or PIN |
+
+Then switch on **允许网页访问** on the phone. The name to type on the web page is shown at the bottom of that phone page.
+
+After each wrong try, the next one waits 3 s, then 6, 12 … up to 120 s. One correct sign-in resets it.
+Sessions end after 15 minutes idle or 8 hours. The phone shows recent sign-ins and can revoke a browser or sign out all browsers.
+
+The owner's controls:
+
+```bash
+bash companion/link-service/install.sh admin people web <person>        # what is set (yes/no only, no secrets)
+bash companion/link-service/install.sh admin people web <person> off    # switch the person's web access off
+```
+
+### 4.1 Using the page
+
+- **Ask:** answers cite numbered sources. Click a source to see what was said around that moment, and listen while the audio is still kept.
+- **Notes:** browse notes and daily digests by day.
+- **Sign-ins:** recent sign-ins, and the card for adding a passkey.
+
+### 4.2 Sender account for email codes (owner, once)
+
+Type it with `!` in a Claude Code session, or run it in your own terminal, so the password goes straight into the command:
+
+```bash
+bash companion/link-service/install.sh admin mail set     # asks host, port, encryption, login, sender, then the password (hidden)
+bash companion/link-service/install.sh admin mail test <your address>
+bash companion/link-service/install.sh admin mail show    # shows the setup, never the password
+bash companion/link-service/install.sh admin mail clear
+```
+
+- Use port 587 with `starttls` or port 465 with `ssl`. Unencrypted is only allowed to a mail server on this PC.
+- Gmail, Outlook and most providers need an **app password** here, not your normal password.
+- The account is stored encrypted in `companion/data/mail.sealed`, readable only by you.
+- Emails contain only the code, computer name, browser, source address and time. Never record content.
+
+### 4.3 Adding a passkey
+
+1. On the phone: 网页访问 → **在网页上加通行密钥**. Confirm with fingerprint or screen lock. Note the 8-digit code; it's valid for 10 minutes.
+2. On the PC, open **http://localhost:8770** (passkeys don't work at `127.0.0.1`) and sign in another way.
+3. Go to **登录记录 / Sign-ins → 通行密钥**, enter the code, and press **加通行密钥**.
+4. The browser asks where to keep the passkey: this computer's browser profile, your phone (via QR or Bluetooth), or a USB security key.
+5. Next time, choose **用通行密钥登录** on the sign-in page.
+
+Notes:
+- A passkey is tied to the address it was made on. One made on `localhost` won't work on a future Tailscale address; add another one there.
+- The phone lists your passkeys (where each was added, when last used, whether it syncs to other devices) and can remove them.
+- Passkeys need the phone's code to be added. Someone who steals your password and second factor still can't add a lasting way in.
+- Passkeys saved in a shared OS account can be used by anyone who uses that account. Use your own account, or a security key.
+
+### 4.4 Locked out of the web page
+
+- **Lost the password?** Set a new one on the phone, or sign in with a written-down code.
+- **Lost the phone?** Sign in with a written-down code or a passkey. Then revoke the lost phone (§3.2) and pair a new one (§3.1).
+- **Waiting after mistakes?** The wait is at most 120 s and resets after one correct sign-in. A restart of the front door also clears it.
+
+---
+
+## 5. Archives, keys and backups
+
+- Each person's archive is `companion/data/people/<person-id>/`, encrypted with the PC's master key `companion/data/archive.key`.
+- **The key sits on the same disk.** It protects a copied archive folder, but not a stolen disk. Use full-disk encryption on this PC.
+- **The owner can read every archive** on this PC. Each person is told this on their phone before they sync.
+- **Backups:** back up `companion/data/` as a whole, while the services are stopped or from a filesystem snapshot.
+  A backup is only as private as where you put it: it holds the key and the archives together.
+- **Forgetting and erasing** start on the phone (隐私和数据). A forgotten span is deleted on the PC at the next sync.
+  "Erase on the PC" deletes that person's whole archive, including what their other phones sent.
+
+---
+
+## 6. Model server
+
+- Set the address in `~/srv/aac-link/frontdoor.env`: `AAC_COMPANION_MODEL_UPSTREAM=http://<host>:<port>` (an OpenAI-compatible server), then
+  `bash companion/link-service/install.sh restart`.
+- `status` shows which model address is in use.
+- If the model is an outside service rather than your own machine, also set `AAC_COMPANION_MODEL_REMOTE=1`.
+  The PC then writes notes and answers only for people who allow a remote model on their phone.
+- Phones' own-model setting can point at this PC: on the phone, 模型和服务 → 自己的模型 → "用「我的电脑」的码".
+  Model calls then go phone → link → front door → model server, and the phone logs each call under 隐私和数据 → 发给模型的记录.
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | Check | Fix |
+|---|---|---|
+| Phone says it can't reach the computer | `install.sh status`: are both services `active`? `logs 50`: did the link service say it is waiting at the meeting point? | `install.sh restart`. If the meeting point is down, `meeting-point/install.sh status` on its machine. |
+| Phone reaches the PC but is refused | `admin devices list`: is the device revoked, or listed at all? | Pair it again with a new device code (§3.1). |
+| Sync never starts | On the phone, 我的电脑 shows what is waiting and why (e.g. "音频等 Wi-Fi"). Has the person accepted the latest consent, and the "shared family computer" notice? | Join Wi-Fi, or allow text on mobile data. Open the app and accept consent and the notice. |
+| A new phone's audio arrives slowly | `logs 50 frontdoor` shows "一段音频收齐" lines per piece | Keep it on Wi-Fi; rounds follow each other every ~30 s. Pressing 立即同步 starts a round at once. |
+| No notes on the PC | `logs 100 frontdoor` for the note writer; `status` for the model address | Fix `AAC_COMPANION_MODEL_UPSTREAM`; check `AAC_COMPANION_NOTES` isn't 0; check the person allows a remote model if the model is remote. |
+| Web page says "unknown host" (421) | Which address did you open? | Use `http://localhost:8770` or `http://127.0.0.1:8770`. Other names must be listed in `AAC_COMPANION_WEB_HOSTS`. |
+| Web page doesn't load | `status` shows the web address, or "off" | Set `AAC_COMPANION_WEB_PORT` (default 8770) and restart. |
+| Email codes not offered | `admin mail show`; on the phone, is an email address set and confirmed? | `admin mail set`, then `admin mail test <address>`. |
+| Email not arriving | `admin mail test <address>` prints the reason: connect, auth, refused or tls | Check host and port; use an app password; check the spam folder. |
+| "用通行密钥登录" is missing | Are you at `127.0.0.1`? | Open `http://localhost:8770`. |
+| Passkey not accepted | On the phone, is it still listed under 通行密钥, and was it added on this same address? | Add a new one (§4.3). |
+| Services don't come back after a reboot | `status`: is "不登录也启动" yes? | `loginctl enable-linger "$USER"`. |
+
+---
+
+## 8. Upgrading safely
+
+1. Pull or commit the new code in the repository.
+2. `bash companion/link-service/install.sh install`. This restarts both services; phones are cut off for a few seconds.
+3. `bash companion/link-service/install.sh status`, then `logs 30 frontdoor`, and check there are no tracebacks.
+4. Update the phone app separately. An app update keeps the phone's recordings, transcripts, notes and settings; only uninstalling would lose them.

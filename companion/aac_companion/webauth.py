@@ -9,6 +9,9 @@
 - **验证器 App**(TOTP,RFC 6238:SHA-1、6 位、30 秒,前后各容一步,同一步不收两次):密钥电脑要存着才能核对。
 - **邮件验证码**:8 位数字,10 分钟有效,一次性。邮箱地址本人在手机上填,电脑先往那里发一个码、手机上填对了才算设好。
   主人在电脑上配了发信账户(mailer.py)才有这一项。发信有上限:同一个人 30 秒一封、一小时 10 封。
+- **通行密钥**(passkey,passkey.py):每次要本人验证(指纹、面容、PIN),一把就够,不要第二道。
+  只能在浏览器里加(绑在网页的主机名上),而且要**手机先给一个加钥匙码**(8 位、10 分钟、错 5 次作废):
+  偷到口令和第二道的人,加不了一把长久能用的钥匙。电脑存公钥、算法、签名计数、在哪个主机名上加的;手机上能看、能删。
 - **浏览器**:第一次登录成功的浏览器登记成这个人的一台设备,cookie 里放它的钥匙,这里只存散列;能单独作废。
 - **登录记录**:时间、方式、浏览器名、来源地址;没有内容。最多留 200 条。
 - **试错上限**:同一个人、同一个来源地址各自算:每错一次,下一次至少等 3 秒,再错翻倍,最多 120 秒(见 pause_after)。
@@ -43,6 +46,9 @@ EMAIL_VALID_S = 10 * 60
 EMAIL_TRIES = 5                      # 一个邮件码最多试 5 次,再错就要重发
 EMAIL_GAP_S = 30                     # 同一个人两封信至少隔 30 秒
 EMAIL_PER_HOUR = 10
+PASSKEYS_MAX = 10
+ENROL_VALID_S = 10 * 60              # 手机给的加钥匙码:10 分钟、错 5 次作废
+ENROL_TRIES = 5
 LOG_MAX = 200
 # 试错的节奏(jet 2026-12-10 定):每错一次,下一次至少等 3 秒,再错翻倍(3、6、12、24、48、96),最多 120 秒;
 # 对了一次就清零。按成员和按来源地址各算一份,取长的那个。
@@ -193,6 +199,11 @@ class WebAuth:
                 "kdf": (d["password"] or {}).get("kdf") or KDF, "salt": (d["password"] or {}).get("salt"),
                 "browsers": [{"id": k, "name": b["name"], "created": b["created"], "lastSeen": b.get("lastSeen")}
                              for k, b in d["browsers"].items()],
+                "passkeys": [{"id": k, "name": p["name"], "rpId": p["rpId"], "created": p["created"],
+                              "lastUsed": p.get("lastUsed"), "synced": bool(p.get("backedUp")), "prf": bool(p.get("prf"))}
+                             for k, p in (d.get("passkeys") or {}).items()],
+                "passkeyEnrolUntil": (int(d["pendingPasskey"]["until"] * 1000)
+                                      if d.get("pendingPasskey") and d["pendingPasskey"]["until"] > self.now() else None),
                 "log": d["log"][-30:]}
 
     def set_enabled(self, pid: str, on: bool) -> None:
@@ -294,6 +305,89 @@ class WebAuth:
     def note_sent(self, pid: str) -> None:
         with self.lock:
             self._sent.setdefault(pid, []).append(self.now())
+
+    # ---- 通行密钥 ----
+    def passkey_enrol_start(self, pid: str) -> str:
+        """手机上点"在网页上加通行密钥":给一个 8 位码,10 分钟内在已登录的网页上填。"""
+        code = new_email_code()
+        self._edit(pid, lambda d: d.update(pendingPasskey={"hash": email_code_hash("pk:" + code),
+                                                           "until": self.now() + ENROL_VALID_S, "tries": 0}))
+        self.record(pid, "passkey_code", "phone")
+        return code
+
+    def passkey_enrol_check(self, pid: str, code: str, consume: bool = False) -> str:
+        """ok / wrong / expired。consume=True:对了就用掉(钥匙真加上了才用掉)。"""
+        c = clean_email_code(code)
+
+        def f(d):
+            pe = d.get("pendingPasskey")
+            if not pe or pe["until"] < self.now() or pe["tries"] >= ENROL_TRIES:
+                d["pendingPasskey"] = None
+                return "expired"
+            if c is None or not hmac.compare_digest(email_code_hash("pk:" + c), pe["hash"]):
+                pe["tries"] += 1
+                return "wrong"
+            if consume:
+                d["pendingPasskey"] = None
+            return "ok"
+        return self._edit(pid, f)
+
+    def passkey_enrol_cancel(self, pid: str) -> None:
+        self._edit(pid, lambda d: d.update(pendingPasskey=None))
+
+    def passkey_user(self, pid: str) -> str:
+        """这个人在通行密钥里的 user.id(随机 16 字节,不是成员编号,浏览器和钥匙里看不出是谁)。"""
+        def f(d):
+            if not d.get("passkeyUser"):
+                d["passkeyUser"] = _b64(os.urandom(16))
+            return d["passkeyUser"]
+        return self._edit(pid, f)
+
+    def passkey_add(self, pid: str, rec: dict, name: str, rp_id: str, prf: bool) -> str:
+        def f(d):
+            pks = d.setdefault("passkeys", {})
+            if len(pks) >= PASSKEYS_MAX:
+                raise ValueError("too many passkeys")
+            if any(p["credId"] == rec["credId"] for p in pks.values()):
+                raise ValueError("already added")
+            kid = hashlib.sha256(rec["credId"].encode()).hexdigest()[:12]
+            pks[kid] = {**rec, "name": name, "rpId": rp_id, "prf": bool(prf), "created": int(self.now() * 1000), "lastUsed": None}
+            return kid
+        kid = self._edit(pid, f)
+        self.record(pid, "passkey_added", "web", name)
+        return kid
+
+    def passkey_remove(self, pid: str, kid: str) -> bool:
+        ok = self._edit(pid, lambda d: (d.get("passkeys") or {}).pop(kid, None) is not None)
+        if ok:
+            self.record(pid, "passkey_removed", "phone")
+        return ok
+
+    def passkey_ids(self, pid: str, rp_id: str) -> list[str]:
+        return [p["credId"] for p in (self.load(pid).get("passkeys") or {}).values() if p["rpId"] == rp_id]
+
+    def find_passkey(self, cred_id: str) -> tuple[str, str, dict, str] | None:
+        """按 credential id 找:(成员编号, 钥匙编号, 记录, 这个人的 user.id)。没有返回 None。"""
+        if not self.dir.exists():
+            return None
+        for f in sorted(self.dir.glob("*.sealed")):
+            pid = f.stem
+            try:
+                d = self.load(pid)
+            except Exception:  # noqa: BLE001
+                continue
+            for kid, p in (d.get("passkeys") or {}).items():
+                if hmac.compare_digest(p["credId"], cred_id):
+                    return pid, kid, p, d.get("passkeyUser") or ""
+        return None
+
+    def passkey_used(self, pid: str, kid: str, sign_count: int) -> None:
+        def f(d):
+            p = (d.get("passkeys") or {}).get(kid)
+            if p:
+                p["signCount"] = sign_count
+                p["lastUsed"] = int(self.now() * 1000)
+        self._edit(pid, f)
 
     def revoke_browser(self, pid: str, bid: str) -> bool:
         def f(d):

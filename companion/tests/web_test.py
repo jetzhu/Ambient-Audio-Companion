@@ -1,6 +1,7 @@
 """网页访问(web.py、webauth.py;HH-15 到 HH-21):手机设凭据、口令 + 验证器登录、抄写码一次性、试错上限、
 会话(到时、登出、所有浏览器都登出、作废浏览器、关掉网页访问)、Host / Origin / X-AAC 检查、只看和问的接口、成员之间分开;
-邮件验证码(设邮箱要先确认、登录时发码、一次性、发信上限、错满 5 次重来、信里没有记录内容)。
+邮件验证码(设邮箱要先确认、登录时发码、一次性、发信上限、错满 5 次重来、信里没有记录内容);
+通行密钥(手机给码才能加、来源 / RP / 本人验证 / 签名 / 计数 / 重放都核、手机上删、关掉网页访问就用不了;用软件钥匙模拟)。
 模型是假的,不连真的模型服务;发信用本机的假邮件服务(tests/smtp_sink.py),什么都不往外发。
 
 跑法:cd companion && .venv/bin/python -m tests.web_test
@@ -357,10 +358,219 @@ def test_email() -> None:
         check("手机上去掉邮箱", c.post("/v1/web/status", headers=M).json()["email"] is None and auth.second_factors(mom.id) == [])
 
 
+class SoftKey:
+    """测试用的软件通行密钥:照 WebAuthn 的格式做 authenticatorData、clientDataJSON、签名。"""
+
+    def __init__(self, kind: str = "es256", count: int = 0):
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+        self.kind = kind
+        self.key = ec.generate_private_key(ec.SECP256R1()) if kind == "es256" else ed25519.Ed25519PrivateKey.generate()
+        self.cred_id = os.urandom(32)
+        self.count = count
+        self.user = None
+
+    def spki(self) -> bytes:
+        from cryptography.hazmat.primitives import serialization
+        return self.key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def alg(self) -> int:
+        return -7 if self.kind == "es256" else -8
+
+    def cose(self) -> bytes:
+        from cryptography.hazmat.primitives import serialization
+        if self.kind == "es256":
+            n = self.key.public_key().public_numbers()
+            return (b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + n.x.to_bytes(32, "big")
+                    + b"\x22\x58\x20" + n.y.to_bytes(32, "big"))
+        raw = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return b"\xa4\x01\x01\x03\x27\x20\x06\x21\x58\x20" + raw
+
+    @staticmethod
+    def client_data(typ: str, challenge: str, origin: str) -> bytes:
+        return json.dumps({"type": typ, "challenge": challenge, "origin": origin, "crossOrigin": False}).encode()
+
+    def auth_data(self, rp_id: str, flags: int, attested: bool, cose: bytes | None = None) -> bytes:
+        import struct
+        b = hashlib.sha256(rp_id.encode()).digest() + bytes([flags | (0x40 if attested else 0)]) + struct.pack(">I", self.count)
+        if attested:
+            b += bytes(16) + struct.pack(">H", len(self.cred_id)) + self.cred_id + (cose if cose is not None else self.cose())
+        return b
+
+    def create(self, opts: dict, origin: str = f"http://{HOST}", flags: int = 0x05, cose: bytes | None = None) -> dict:
+        pub = opts["publicKey"]
+        self.user = pub["user"]["id"]
+        return {"challengeId": opts["challengeId"], "id": b64(self.cred_id),
+                "clientDataJSON": b64(self.client_data("webauthn.create", pub["challenge"], origin)),
+                "authenticatorData": b64(self.auth_data(pub["rp"]["id"], flags, True, cose)),
+                "publicKey": b64(self.spki()), "alg": self.alg(), "prf": True}
+
+    def get(self, opts: dict, origin: str = f"http://{HOST}", flags: int = 0x05, bump: int = 1) -> dict:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        pub = opts["publicKey"]
+        self.count += bump if self.count or bump > 1 else 0
+        cd = self.client_data("webauthn.get", pub["challenge"], origin)
+        ad = self.auth_data(pub["rpId"], flags, False)
+        msg = ad + hashlib.sha256(cd).digest()
+        sig = self.key.sign(msg, ec.ECDSA(hashes.SHA256())) if self.kind == "es256" else self.key.sign(msg)
+        return {"challengeId": opts["challengeId"], "id": b64(self.cred_id), "clientDataJSON": b64(cd),
+                "authenticatorData": b64(ad), "signature": b64(sig), "userHandle": self.user}
+
+
+def test_passkey() -> None:
+    print("通行密钥")
+    from fastapi.testclient import TestClient
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from aac_companion import passkey as pk
+    from aac_companion.config import load
+    from aac_companion.household import Registry, http_token_of
+    from aac_companion.server import create_app
+    from aac_companion.web import create_web_app
+
+    check("RP ID:localhost 去掉端口;IP 地址不行;Tailscale 名字照用",
+          pk.rp_id_for("localhost:8770") == "localhost" and pk.rp_id_for("127.0.0.1:8770") is None
+          and pk.rp_id_for("[::1]:8770") is None and pk.rp_id_for("aac.example.ts.net") == "aac.example.ts.net")
+
+    d = Path(tempfile.mkdtemp(prefix="aac-pk-"))
+    reg = Registry(d, computer_name="测试电脑")
+    mom, dad = reg.add_person("妈妈"), reg.add_person("爸爸")
+    _, mk = reg.add_device(mom.id, "妈妈的手机")
+    _, dk = reg.add_device(dad.id, "爸爸的手机")
+    M = {"Authorization": f"Bearer {http_token_of(mk)}"}
+    D = {"Authorization": f"Bearer {http_token_of(dk)}"}
+    X = {"X-AAC": "1"}
+
+    with TestClient(create_app(load(d), registry=reg)) as c:
+        auth = c.app.state.webauth
+        codes = [wa.new_code() for _ in range(wa.CODES)]
+        c.post("/v1/web/set", headers=M, json={"enabled": True, "codes": [wa.code_hash(wa.normalize_code(x)) for x in codes]})
+        dcodes = [wa.new_code() for _ in range(wa.CODES)]
+        c.post("/v1/web/set", headers=D, json={"enabled": True, "codes": [wa.code_hash(wa.normalize_code(x)) for x in dcodes]})
+        web = create_web_app(c.app, 8770)
+
+        def signed_in(code: str, host: str = HOST) -> TestClient:
+            w = TestClient(web, base_url=f"http://{host}")
+            assert w.post("/api/login/code", headers=X, json={"name": "爸爸" if code in dcodes else "妈妈", "code": code}).status_code == 200
+            return w
+
+        w = signed_in(codes[0])
+        check("没从手机拿码:加不了", w.post("/api/passkey/register/options", headers=X, json={"code": "12345678"}).json()["error"] == "code_expired")
+        auth._fails.clear()
+        r = c.post("/v1/web/passkey/start", headers=M).json()
+        enrol = r["code"]
+        check("手机拿到 8 位加钥匙码,状态里看得到它什么时候过期",
+              len(enrol) == 8 and c.post("/v1/web/status", headers=M).json()["passkeyEnrolUntil"] > time.time() * 1000)
+        wrong = "00000000" if enrol != "00000000" else "11111111"
+        r = w.post("/api/passkey/register/options", headers=X, json={"code": wrong})
+        check("码不对:不给,要等", r.status_code == 400 and r.json()["error"] == "code_wrong" and r.json()["retryAfter"] >= 3)
+        auth._fails.clear()
+        check("没登录:不给", TestClient(web, base_url=f"http://{HOST}").post("/api/passkey/register/options", headers=X,
+                                                                          json={"code": enrol}).status_code == 401)
+        opts = w.post("/api/passkey/register/options", headers=X, json={"code": enrol}).json()
+        pub = opts["publicKey"]
+        check("建钥匙的参数:RP 是 localhost、要本人验证、要存在设备里、证明是 none、user.id 不是成员编号",
+              pub["rp"]["id"] == "localhost" and pub["authenticatorSelection"]["userVerification"] == "required"
+              and pub["authenticatorSelection"]["residentKey"] == "required" and pub["attestation"] == "none"
+              and pub["user"]["name"] == "妈妈" and pub["user"]["id"] != mom.id and pk.unb64u(pub["user"]["id"]) != mom.id.encode())
+
+        k = SoftKey()
+        bad = k.create(opts, origin="http://evil.example:8770")
+        check("来源不对:不加", w.post("/api/passkey/register", headers=X, json={**bad, "code": enrol}).json()["error"] == "bad_passkey")
+        opts = w.post("/api/passkey/register/options", headers=X, json={"code": enrol}).json()
+        check("参数对、码对:加上", w.post("/api/passkey/register", headers=X, json={**k.create(opts), "code": enrol}).status_code == 200)
+        st = c.post("/v1/web/status", headers=M).json()
+        check("加上了:手机上看得到,在 localhost 上,码用掉了", len(st["passkeys"]) == 1 and st["passkeys"][0]["rpId"] == "localhost"
+              and st["passkeys"][0]["prf"] is True and st["passkeyEnrolUntil"] is None)
+        check("同一个挑战再交一次:不收", w.post("/api/passkey/register", headers=X, json={**k.create(opts), "code": enrol}).status_code == 400)
+        check("码用过了:再要参数不给", w.post("/api/passkey/register/options", headers=X, json={"code": enrol}).json()["error"] == "code_expired")
+        auth._fails.clear()
+
+        enrol2 = c.post("/v1/web/passkey/start", headers=M).json()["code"]
+        k_other = SoftKey()
+        opts = w.post("/api/passkey/register/options", headers=X, json={"code": enrol2}).json()
+        check("交上来的公钥不是 authenticatorData 里那把:不加",
+              w.post("/api/passkey/register", headers=X, json={**k_other.create(opts, cose=SoftKey().cose()), "code": enrol2}).json()["error"] == "bad_passkey")
+        opts = w.post("/api/passkey/register/options", headers=X, json={"code": enrol2}).json()
+        check("没有本人验证(UV):不加", w.post("/api/passkey/register", headers=X, json={**k_other.create(opts, flags=0x01), "code": enrol2}).json()["error"] == "bad_passkey")
+        opts = w.post("/api/passkey/register/options", headers=X, json={"code": enrol2}).json()
+        ed = SoftKey("ed25519")
+        check("Ed25519 的钥匙也收", w.post("/api/passkey/register", headers=X, json={**ed.create(opts), "code": enrol2}).status_code == 200)
+        enrol_x = c.post("/v1/web/passkey/start", headers=M).json()["code"]
+        ex = w.post("/api/passkey/register/options", headers=X, json={"code": enrol_x}).json()["publicKey"]["excludeCredentials"]
+        check("已有的两把会排除(同一个设备不会加第二把)", sorted(e["id"] for e in ex) == sorted([b64(k.cred_id), b64(ed.cred_id)]))
+        c.post("/v1/web/passkey/cancel", headers=M)
+        check("手机上取消加钥匙码:码作废", w.post("/api/passkey/register/options", headers=X, json={"code": enrol_x}).json()["error"] == "code_expired")
+        auth._fails.clear()
+
+        # ---- 用通行密钥登录 ----
+        b = TestClient(web, base_url=f"http://{HOST}")
+        o = b.post("/api/passkey/login/options", headers=X).json()
+        check("登录参数:不点名(allowCredentials 空,看不出有哪些人)、要本人验证",
+              o["publicKey"]["allowCredentials"] == [] and o["publicKey"]["userVerification"] == "required" and o["publicKey"]["rpId"] == "localhost")
+        r = b.post("/api/passkey/login", headers=X, json=k.get(o))
+        check("通行密钥登录:不要口令和第二道", r.status_code == 200 and b.get("/api/me").json()["name"] == "妈妈")
+        log = c.post("/v1/web/status", headers=M).json()["log"]
+        check("登录记录写的是通行密钥;手机上看得到最后用的时间",
+              any(e["event"].startswith("signin") and e["method"] == "passkey" for e in log)
+              and c.post("/v1/web/status", headers=M).json()["passkeys"][0]["lastUsed"])
+        check("同一个登录应答再交一次(重放):不收", TestClient(web, base_url=f"http://{HOST}").post("/api/passkey/login", headers=X, json=k.get(o)).status_code == 401)
+        auth._fails.clear()
+        b2 = TestClient(web, base_url=f"http://{HOST}")
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("Ed25519 的钥匙登录", b2.post("/api/passkey/login", headers=X, json=ed.get(o)).status_code == 200)
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        r = b2.post("/api/passkey/login", headers=X, json=k.get(o, flags=0x01))
+        check("没有本人验证:登录不成功,要等 3 秒", r.status_code == 401 and r.json()["retryAfter"] >= 3)
+        auth._fails.clear()
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("别的来源签的:不收", b2.post("/api/passkey/login", headers=X, json=k.get(o, origin="https://evil.example")).status_code == 401)
+        auth._fails.clear()
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        forged = k.get(o)
+        forged["signature"] = b64(SoftKey().key.sign(b"x", ec.ECDSA(hashes.SHA256())))
+        check("签名不对:不收", b2.post("/api/passkey/login", headers=X, json=forged).status_code == 401)
+        auth._fails.clear()
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("user.id 对不上:不收", b2.post("/api/passkey/login", headers=X, json={**k.get(o), "userHandle": b64(os.urandom(16))}).status_code == 401)
+        auth._fails.clear()
+
+        # 签名计数往回走:当成被复制了
+        enrol3 = c.post("/v1/web/passkey/start", headers=M).json()["code"]
+        kc = SoftKey(count=5)
+        opts = w.post("/api/passkey/register/options", headers=X, json={"code": enrol3}).json()
+        w.post("/api/passkey/register", headers=X, json={**kc.create(opts), "code": enrol3})
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("签名计数往上走:收", b2.post("/api/passkey/login", headers=X, json=kc.get(o)).status_code == 200)
+        kc.count -= 2
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("签名计数没往上走(可能被复制了):不收", b2.post("/api/passkey/login", headers=X, json=kc.get(o, bump=0)).status_code == 401)
+        auth._fails.clear()
+
+        check("127.0.0.1 上没有通行密钥", TestClient(web, base_url="http://127.0.0.1:8770").post("/api/passkey/login/options", headers=X).json()["error"] == "no_passkey_here")
+        check("爸爸的手机删不了妈妈的钥匙", c.post("/v1/web/passkey/remove", headers=D,
+                                                   json={"id": c.post("/v1/web/status", headers=M).json()["passkeys"][0]["id"]}).json()["ok"] is False)
+        kid = [p["id"] for p in c.post("/v1/web/status", headers=M).json()["passkeys"]][0]
+        check("妈妈在手机上删一把", c.post("/v1/web/passkey/remove", headers=M, json={"id": kid}).json()["ok"]
+              and len(c.post("/v1/web/status", headers=M).json()["passkeys"]) == 2)
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("删掉的钥匙登录不了", b2.post("/api/passkey/login", headers=X, json=k.get(o)).status_code == 401)
+        auth._fails.clear()
+        c.post("/v1/web/set", headers=M, json={"enabled": False})
+        o = b2.post("/api/passkey/login/options", headers=X).json()
+        check("关掉网页访问:通行密钥也登录不了", b2.post("/api/passkey/login", headers=X, json=ed.get(o)).status_code == 401)
+        auth._fails.clear()
+        check("凭据文件是封着的:里面看不到明文的名字",
+              "妈妈".encode() not in (d / "web" / f"{mom.id}.sealed").read_bytes())
+
+
 def main() -> None:
     test_units()
     test_web()
     test_email()
+    test_passkey()
     print(f"✅ 网页访问测试全部通过({passed} 项)")
 
 
