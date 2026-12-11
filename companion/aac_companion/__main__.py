@@ -11,7 +11,7 @@
   AAC_COMPANION_MODEL_UPSTREAM  本机的模型服务(OpenAI 兼容),如 http://127.0.0.1:11434;前门把设备的模型请求转给它
   AAC_COMPANION_MODEL_KEY       模型服务要的 key(没有就不填)
 
-管理命令(people / devices / usage)见 admin.py:python -m aac_companion help
+管理命令(people / devices / usage / mail)见 admin.py:python -m aac_companion help
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-    if len(sys.argv) > 1 and sys.argv[1] in ("people", "devices", "usage", "help", "-h", "--help"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("people", "devices", "usage", "mail", "help", "-h", "--help"):
         from .admin import main as admin_main
         sys.exit(admin_main(sys.argv[1:]))
     cfg = load()

@@ -1,6 +1,7 @@
 """网页访问(web.py、webauth.py;HH-15 到 HH-21):手机设凭据、口令 + 验证器登录、抄写码一次性、试错上限、
-会话(到时、登出、所有浏览器都登出、作废浏览器、关掉网页访问)、Host / Origin / X-AAC 检查、只看和问的接口、成员之间分开。
-模型是假的,不连真的模型服务。
+会话(到时、登出、所有浏览器都登出、作废浏览器、关掉网页访问)、Host / Origin / X-AAC 检查、只看和问的接口、成员之间分开;
+邮件验证码(设邮箱要先确认、登录时发码、一次性、发信上限、错满 5 次重来、信里没有记录内容)。
+模型是假的,不连真的模型服务;发信用本机的假邮件服务(tests/smtp_sink.py),什么都不往外发。
 
 跑法:cd companion && .venv/bin/python -m tests.web_test
 全在临时目录里,不碰 companion/data。
@@ -242,9 +243,124 @@ def test_web() -> None:
         check("登录记录里没有口令和码", PW not in log_text and codes[1] not in log_text and codes[1].replace("-", "") not in log_text)
 
 
+def test_email() -> None:
+    print("邮件验证码")
+    from fastapi.testclient import TestClient
+
+    from aac_companion import mailer as ml
+    from aac_companion.config import load
+    from aac_companion.household import Registry, http_token_of
+    from aac_companion.server import create_app
+    from aac_companion.web import create_web_app
+    from tests.smtp_sink import SmtpSink
+
+    # ---- 配置检查 ----
+    try:
+        ml.check_config({"host": "smtp.example.org", "security": "none", "sender": "a@example.org"})
+        check("不加密只许发给本机的发信服务", False)
+    except ValueError:
+        check("不加密只许发给本机的发信服务", True)
+    c1 = ml.check_config({"host": "smtp.example.org", "security": "ssl", "user": "me@example.org"})
+    check("端口按加密方式给默认值,发件人默认是登录名", c1["port"] == 465 and c1["sender"] == "me@example.org")
+    check("邮箱地址检查", ml.valid_address("a.b+c@mail.example.org") and not ml.valid_address("a@b")
+          and not ml.valid_address("a b@example.org") and not ml.valid_address("x@example.org\nBcc: y@example.org"))
+    check("网页上只显示遮住的地址", ml.mask_address("jet@example.org") == "j***@example.org")
+
+    d = Path(tempfile.mkdtemp(prefix="aac-mail-"))
+    reg = Registry(d, computer_name="测试电脑")
+    mom = reg.add_person("妈妈")
+    _, mk = reg.add_device(mom.id, "妈妈的手机")
+    M = {"Authorization": f"Bearer {http_token_of(mk)}"}
+    PW = "correct horse battery staple"
+    X = {"X-AAC": "1"}
+
+    with SmtpSink() as sink, TestClient(create_app(load(d), registry=reg)) as c:
+        auth = c.app.state.webauth
+        salt = b64(os.urandom(16))
+        verifier = hashlib.sha256(base64.urlsafe_b64decode(auth_of(PW, salt, wa.KDF) + "==")).hexdigest()
+        c.post("/v1/web/set", headers=M, json={"enabled": True, "password": {"salt": salt, "kdf": wa.KDF, "verifier": verifier}})
+        st = c.post("/v1/web/status", headers=M).json()
+        check("主人没配发信账户:手机上看得出来,设不了邮箱", st["mailConfigured"] is False
+              and c.post("/v1/web/email/start", headers=M, json={"address": "mom@example.org"}).json()["error"] == "no_mail")
+
+        auth.mailer.save({"host": "127.0.0.1", "port": sink.port, "security": "none", "sender": "aac@example.org"})
+        check("发信账户封着存(文件里看不到服务器地址),只有主人能读",
+              b"127.0.0.1" not in (d / "mail.sealed").read_bytes() and oct((d / "mail.sealed").stat().st_mode & 0o777) == "0o600")
+        check("配好以后手机上看得到", c.post("/v1/web/status", headers=M).json()["mailConfigured"] is True)
+
+        # ---- 手机上设邮箱:先确认 ----
+        check("地址不对不收", c.post("/v1/web/email/start", headers=M, json={"address": "not an address"}).json()["error"] == "bad_address")
+        auth._sent.clear()
+        r = c.post("/v1/web/email/start", headers=M, json={"address": "mom@example.org"}).json()
+        check("发了确认信,收件人对", r["ok"] and sink.messages[-1][0] == ["mom@example.org"])
+        body = sink.body()
+        code = "".join(ch for ch in body.split("确认码:")[1].split("\n")[0] if ch.isdigit())
+        check("确认信里有 8 位码", len(code) == 8)
+        check("还没确认:邮箱没设上,第二道里没有邮件", c.post("/v1/web/status", headers=M).json()["email"] is None
+              and c.post("/v1/web/status", headers=M).json()["emailPending"] == "mom@example.org")
+        check("30 秒内不能再发一封", c.post("/v1/web/email/start", headers=M, json={"address": "mom@example.org"}).json()["error"] == "wait")
+        wrong = "00000000" if code != "00000000" else "11111111"
+        check("确认码不对:不设", c.post("/v1/web/email/confirm", headers=M, json={"code": wrong}).json()["result"] == "wrong")
+        r = c.post("/v1/web/email/confirm", headers=M, json={"code": code[:4] + " " + code[4:]}).json()
+        check("确认码对了(带空格也行):设好了", r["ok"] and c.post("/v1/web/status", headers=M).json()["email"] == "mom@example.org")
+        check("确认码只能用一次", c.post("/v1/web/email/confirm", headers=M, json={"code": code}).json()["result"] == "expired")
+
+        # ---- 网页登录:口令 + 邮件验证码 ----
+        web = create_web_app(c.app, 8770)
+        w = TestClient(web, base_url=f"http://{HOST}")
+        r = w.post("/api/login/password", headers=X, json={"name": "妈妈", "auth": auth_of(PW, salt, wa.KDF)}).json()
+        check("口令对了:第二道可以用邮件,只给遮住的地址", r["factors"] == ["email"] and r["emailTo"] == "m***@example.org")
+        pend = r["pending"]
+        check("没要过码就填:不收", w.post("/api/login/second", headers=X, json={"pending": pend, "email": "12345678"}).status_code == 401)
+        auth._fails.clear()
+        auth._sent.clear()
+        n = len(sink.messages)
+        r = w.post("/api/login/email", headers=X, json={"pending": pend})
+        check("发了登录验证码的信", r.status_code == 200 and r.json()["to"] == "m***@example.org" and len(sink.messages) == n + 1)
+        body = sink.body()
+        code = "".join(ch for ch in body.split("验证码:")[1].split("\n")[0] if ch.isdigit())
+        check("信里有码、电脑名、浏览器;没有任何记录内容", len(code) == 8 and f"「{c.app.state.computer_name}」" in body and "Chrome" not in body and "研发" not in body)
+        check("马上再要一封:要等", w.post("/api/login/email", headers=X, json={"pending": pend}).status_code == 429)
+        r = w.post("/api/login/second", headers=X, json={"pending": pend, "email": "00000000" if code != "00000000" else "11111111"})
+        check("码不对:401,要等 3 秒,这次登录还在(不用重输口令)", r.status_code == 401 and r.json().get("retryAfter") in (3, 4)
+              and not r.json().get("restart"))
+        auth._fails.clear()
+        r = w.post("/api/login/second", headers=X, json={"pending": pend, "email": code})
+        check("码对了:登录", r.status_code == 200 and w.get("/api/me").status_code == 200)
+        log = c.post("/v1/web/status", headers=M).json()["log"]
+        check("登录记录:发了码、口令 + 邮件登录", any(e["event"] == "email_code_sent" for e in log)
+              and log[-1]["method"] == "password+email")
+        check("日志和记录里没有码和地址以外的东西", code not in json.dumps(log))
+
+        # ---- 一次性;错满 5 次从口令重来 ----
+        w2 = TestClient(web, base_url=f"http://{HOST}")
+        pend2 = w2.post("/api/login/password", headers=X, json={"name": "妈妈", "auth": auth_of(PW, salt, wa.KDF)}).json()["pending"]
+        check("用过的邮件码换一次登录就不收", w2.post("/api/login/second", headers=X, json={"pending": pend2, "email": code}).status_code == 401)
+        last = None
+        for _ in range(4):
+            auth._fails.clear()
+            last = w2.post("/api/login/second", headers=X, json={"pending": pend2, "email": "99999999"})
+        check("同一次登录错满 5 次:要从口令重来", last.json().get("restart") is True)
+        auth._fails.clear()
+        check("重来以前的那次登录作废了", w2.post("/api/login/email", headers=X, json={"pending": pend2}).status_code == 401)
+
+        # ---- 发不出去;去掉邮箱;去掉发信账户 ----
+        auth._sent.clear()
+        sink.refuse.add("mom@example.org")
+        pend3 = w2.post("/api/login/password", headers=X, json={"name": "妈妈", "auth": auth_of(PW, salt, wa.KDF)}).json()["pending"]
+        check("信发不出去:说发不出去", w2.post("/api/login/email", headers=X, json={"pending": pend3}).status_code == 502)
+        sink.refuse.clear()
+        auth.mailer.clear()
+        check("主人去掉发信账户:第二道里没有邮件了", auth.second_factors(mom.id) == [])
+        auth.mailer.save({"host": "127.0.0.1", "port": sink.port, "security": "none", "sender": "aac@example.org"})
+        c.post("/v1/web/email/remove", headers=M)
+        check("手机上去掉邮箱", c.post("/v1/web/status", headers=M).json()["email"] is None and auth.second_factors(mom.id) == [])
+
+
 def main() -> None:
     test_units()
     test_web()
+    test_email()
     print(f"✅ 网页访问测试全部通过({passed} 项)")
 
 

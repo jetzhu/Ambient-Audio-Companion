@@ -15,6 +15,12 @@
     python -m aac_companion people web <成员> [off]              看这个成员的网页访问(只有有没有,没有内容);off 是关掉
                                     (主人只能关,不能开、不能设口令:口令和抄写码只有本人在手机上设)
     python -m aac_companion usage                               每个成员占多少盘、有多少条(只有数字,没有内容)
+    python -m aac_companion mail set [--host H] [--port N] [--security starttls|ssl|none] [--user U] [--sender 地址] [--password-stdin]
+                                    配发信账户(网页登录的邮件验证码用)。没给的会一项项问;发信口令只在终端里问(不显示),
+                                    或者 --password-stdin 从标准输入读。存在 data/mail.sealed,只有主人能读
+    python -m aac_companion mail show                           看发信账户(不显示口令)
+    python -m aac_companion mail test <收件地址>                 发一封测试信
+    python -m aac_companion mail clear                          去掉发信账户(邮件验证码这一项跟着没了)
 
 设备码要碰头点、STUN、邀请码,和直连服务读的是同一组环境变量(AAC_LINK_MAILBOX 等,见 python -m aac_companion.link help);
 装成常驻服务的,用 bash link-service/install.sh admin devices add … 会自动读那里的 link.env。
@@ -33,6 +39,7 @@ from .archive import Archive, Archives
 from .config import DATA_DIR, load
 from .export import default_name, export_archive
 from .household import LEGACY_LINK, LEGACY_TOKEN, Registry
+from .mailer import Mailer, MailError, check_config
 from .webauth import WebAuth
 
 
@@ -95,7 +102,7 @@ def people(reg: Registry, argv: list[str]) -> int:
             return 0
         st = web.status(p.id)
         print(f"「{p.name}」的网页访问:{'开着' if st['enabled'] else '关着'};口令{'已设' if st['password'] else '没设'},"
-              f"抄写码还剩 {st['codesLeft']} 个,验证器{'已设' if st['totp'] else '没设'},登录过的浏览器 {len(st['browsers'])} 个")
+              f"抄写码还剩 {st['codesLeft']} 个,验证器{'已设' if st['totp'] else '没设'},邮箱{'已设' if st['email'] else '没设'},登录过的浏览器 {len(st['browsers'])} 个")
         return 0
     print(__doc__)
     return 2
@@ -279,6 +286,65 @@ def devices(reg: Registry, argv: list[str]) -> int:
     return 2
 
 
+def mail(argv: list[str]) -> int:
+    m = Mailer(DATA_DIR)
+    cmd = argv[0] if argv else "show"
+    if cmd == "show":
+        d = m.describe()
+        if d is None:
+            print("还没配发信账户(网页登录没有邮件验证码这一项)。配:mail set")
+        else:
+            print(f"发信服务器 {d['host']}:{d['port']}({d['security']}),登录名 {d['user'] or '(不登录)'},发件人 {d['sender']}")
+        return 0
+    if cmd == "clear":
+        m.clear()
+        print("去掉了发信账户。设了邮箱的人,网页登录时不再有邮件验证码这一项(验证器 App 和抄写码照旧)。")
+        return 0
+    if cmd == "test" and len(argv) >= 2:
+        try:
+            m.send(argv[1], "AAC 测试信 / AAC test email",
+                   "这是 AAC 电脑发的测试信,发信账户能用。\nThis is a test email from AAC; the sender account works.\n")
+        except MailError as e:
+            print(f"没发出去:{e}(connect = 连不上服务器,auth = 登录名或口令不对,tls = 加密握手失败,refused = 服务器不收)",
+                  file=sys.stderr)
+            return 1
+        print("发出去了。到收件箱(或者垃圾邮件)里看一眼。")
+        return 0
+    if cmd == "set":
+        tty = sys.stdin.isatty()
+
+        def ask(flag: str, prompt: str, default: str = "") -> str:
+            v = _opt(argv, flag)
+            if v is not None:
+                return v
+            if not tty:
+                return default
+            got = input(f"{prompt}{f' [{default}]' if default else ''}:").strip()
+            return got or default
+        host = ask("--host", "发信服务器(比如 smtp.example.org)")
+        security = ask("--security", "加密方式 starttls / ssl / none", "starttls").lower()
+        port = ask("--port", "端口", {"ssl": "465", "starttls": "587", "none": "25"}.get(security, "587"))
+        user = ask("--user", "登录名(多半是邮箱地址;不用登录就留空)")
+        sender = ask("--sender", "发件人地址", user)
+        if "--password-stdin" in argv:
+            password = sys.stdin.readline().rstrip("\n")
+        elif user and tty:
+            import getpass
+            password = getpass.getpass("发信口令(不显示;有的邮箱要用「应用专用密码」):")
+        else:
+            password = ""
+        try:
+            cfg = check_config({"host": host, "port": port, "security": security, "user": user, "password": password, "sender": sender})
+        except (ValueError, KeyError) as e:
+            print(f"错误: {e}", file=sys.stderr)
+            return 2
+        m.save(cfg)
+        print(f"存好了(data/mail.sealed)。发一封试试:mail test <你的邮箱>")
+        return 0
+    print(__doc__)
+    return 2
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -296,6 +362,8 @@ def main(argv: list[str]) -> int:
             return devices(reg, argv[1:])
         if argv[0] == "usage":
             return usage(reg)
+        if argv[0] == "mail":
+            return mail(argv[1:])
     except ValueError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2

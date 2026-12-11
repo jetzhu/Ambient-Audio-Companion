@@ -75,6 +75,7 @@ fun WebAccessSection(showTitle: Boolean = true) {
     var dialog by remember { mutableStateOf<String?>(null) }          // password / codes / totp
     var shownCodes by remember { mutableStateOf<List<String>?>(null) }
     var totp by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var emailDialog by remember { mutableStateOf(false) }
 
     fun reasonOf(e: Throwable): String = context.getString(R.string.web_failed, (e as? SyncError)?.message ?: e.javaClass.simpleName)
 
@@ -125,7 +126,8 @@ fun WebAccessSection(showTitle: Boolean = true) {
         ),
         style = small, color = dim,
     )
-    if (s.password && !s.totp) Text(stringResource(R.string.web_need_second), style = small, color = err)
+    Text(s.email?.let { stringResource(R.string.web_email_is, it) } ?: stringResource(R.string.web_email_none), style = small, color = dim)
+    if (s.password && !s.totp && (s.email == null || !s.mailConfigured)) Text(stringResource(R.string.web_need_second), style = small, color = err)
     if (s.enabled && s.codesLeft in 0..2) Text(stringResource(R.string.web_codes_low), style = small, color = err)
 
     OutlinedButton(onClick = { dialog = "password" }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("web_password")) {
@@ -138,6 +140,14 @@ fun WebAccessSection(showTitle: Boolean = true) {
         onClick = { if (s.totp) guarded { it.totpRemove(); it.status() } else guarded { c -> totp = c.totpStart(); null } },
         enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("web_totp"),
     ) { Text(stringResource(if (s.totp) R.string.web_totp_remove else R.string.web_totp_set)) }
+    if (s.email != null) {
+        OutlinedButton(onClick = { guarded { it.emailRemove(); it.status() } }, enabled = !busy,
+            modifier = Modifier.fillMaxWidth().testTag("web_email")) { Text(stringResource(R.string.web_email_remove)) }
+    } else {
+        OutlinedButton(onClick = { emailDialog = true }, enabled = !busy && s.mailConfigured,
+            modifier = Modifier.fillMaxWidth().testTag("web_email")) { Text(stringResource(R.string.web_email_set)) }
+    }
+    if (!s.mailConfigured) Text(stringResource(R.string.web_email_no_mail), style = small, color = dim)
 
     if (s.browsers.isNotEmpty()) {
         Text(stringResource(R.string.web_browsers), style = MaterialTheme.typography.bodyMedium)
@@ -156,7 +166,7 @@ fun WebAccessSection(showTitle: Boolean = true) {
             Text(stringResource(R.string.web_signout_all))
         }
     }
-    val signins = s.log.filter { it.event.startsWith("signin") || it.event == "code_used" || it.event == "paused" }.takeLast(5).reversed()
+    val signins = s.log.filter { it.event.startsWith("signin") || it.event == "code_used" || it.event == "paused" || it.event == "email_code_sent" }.takeLast(5).reversed()
     if (signins.isNotEmpty()) {
         Text(stringResource(R.string.web_recent), style = MaterialTheme.typography.bodyMedium)
         for (e in signins) {
@@ -249,6 +259,25 @@ fun WebAccessSection(showTitle: Boolean = true) {
         )
     }
 
+    // ---- 邮箱 ----
+    if (emailDialog) {
+        EmailDialog(
+            pending = s.emailPending,
+            onDone = { emailDialog = false; refresh++ },
+            guardedSend = { address, done ->
+                // 发确认码前先验明本人(和改别的凭据一样);没验过就不发
+                confirmUser(context, context.getString(R.string.web_confirm_title), onOk = {
+                    scope.launch {
+                        SyncRunner.onPinnedComputer(context) { t -> WebAccessClient(t).emailStart(address) }
+                            .onSuccess { done(it) }
+                            .onFailure { done("mail_" + ((it as? SyncError)?.message ?: it.javaClass.simpleName)) }
+                    }
+                }, onFail = { why -> done(if (why == "no_lock") "no_lock" else "not_confirmed") })
+            },
+            confirm = { c -> SyncRunner.onPinnedComputer(context) { t -> WebAccessClient(t).emailConfirm(c) } },
+        )
+    }
+
     // ---- 验证器 App ----
     totp?.let { (secret, uri) ->
         var code by remember { mutableStateOf("") }
@@ -296,6 +325,76 @@ fun WebAccessSection(showTitle: Boolean = true) {
     }
 }
 
+/** 设邮箱:填地址 → 先验明本人、电脑发确认码 → 填信里的 8 位码。 */
+@Composable
+private fun EmailDialog(pending: String?, onDone: () -> Unit, guardedSend: (String, (String?) -> Unit) -> Unit, confirm: suspend (String) -> Result<String>) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val small = MaterialTheme.typography.bodySmall
+    val err = MaterialTheme.colorScheme.error
+    var address by remember { mutableStateOf(pending.orEmpty()) }
+    var sentTo by remember { mutableStateOf(pending) }
+    var code by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf<String?>(null) }
+    var working by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(stringResource(R.string.web_email_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.web_email_explain), style = small)
+                OutlinedTextField(address, { address = it.trim(); note = null }, label = { Text(stringResource(R.string.web_email_address)) },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrect = false),
+                    modifier = Modifier.fillMaxWidth().testTag("web_email_address"))
+                TextButton(enabled = !working && address.contains('@'), onClick = {
+                    working = true
+                    note = null
+                    val a = address
+                    guardedSend(a) { why ->
+                        working = false
+                        if (why == null) { sentTo = a; code = "" } else note = emailError(context, why)
+                    }
+                }, modifier = Modifier.testTag("web_email_send")) { Text(stringResource(R.string.web_email_send)) }
+                sentTo?.let { to ->
+                    Text(stringResource(R.string.web_email_sent, to), style = small)
+                    OutlinedTextField(code, { code = it.filter(Char::isDigit).take(8); note = null },
+                        label = { Text(stringResource(R.string.web_email_code)) }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth().testTag("web_email_code"))
+                }
+                note?.let { Text(it, style = small, color = err) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !working && sentTo != null && code.length == 8, onClick = {
+                working = true
+                scope.launch {
+                    confirm(code)
+                        .onSuccess { r ->
+                            when (r) {
+                                "ok" -> onDone()
+                                "expired" -> { note = context.getString(R.string.web_email_expired); sentTo = null; code = "" }
+                                else -> note = context.getString(R.string.web_email_wrong)
+                            }
+                        }
+                        .onFailure { note = context.getString(R.string.web_failed, (it as? SyncError)?.message ?: it.javaClass.simpleName) }
+                    working = false
+                }
+            }, modifier = Modifier.testTag("web_email_save")) { Text(stringResource(R.string.web_save)) }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text(stringResource(android.R.string.cancel)) } },
+    )
+}
+
+private fun emailError(context: Context, why: String): String = when {
+    why == "bad_address" -> context.getString(R.string.web_email_err_bad_address)
+    why.startsWith("wait:") -> context.getString(R.string.web_email_err_wait, why.removePrefix("wait:").toIntOrNull() ?: 30)
+    why == "no_mail" -> context.getString(R.string.web_email_err_no_mail)
+    why == "no_lock" -> context.getString(R.string.web_need_lock)
+    why == "not_confirmed" -> context.getString(R.string.web_not_confirmed)
+    else -> context.getString(R.string.web_email_err_mail, why.removePrefix("mail_"))
+}
+
 private fun eventText(context: Context, event: String): String = context.getString(
     when (event) {
         "signin" -> R.string.web_ev_signin
@@ -303,6 +402,7 @@ private fun eventText(context: Context, event: String): String = context.getStri
         "signin_failed" -> R.string.web_ev_failed
         "code_used" -> R.string.web_ev_code
         "paused" -> R.string.web_ev_paused
+        "email_code_sent" -> R.string.web_ev_email
         else -> R.string.web_ev_other
     },
 )

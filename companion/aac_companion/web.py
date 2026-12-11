@@ -2,7 +2,8 @@
 
 - **只在本机监听**(默认 127.0.0.1:8770,AAC_COMPANION_WEB_PORT;0 = 不开)。经 Tailscale 来的由 `tailscale serve`
   转到这个口,它的名字要写进 AAC_COMPANION_WEB_HOSTS;别的 Host 一律不认(防 DNS rebinding)。
-- **登录**:口令(浏览器里先算好 auth,电脑见不到口令)+ 第二道验证(验证器动态码);或者一个抄写码(一次性,不要第二道)。
+- **登录**:口令(浏览器里先算好 auth,电脑见不到口令)+ 第二道验证(验证器动态码,或者发到本人邮箱的 8 位码);
+  或者一个抄写码(一次性,不要第二道)。第二道填错了不用重输口令(同一次登录最多错 5 次),试错节奏照算。
   名字不对、口令不对、码不对,一律"登录不成功"。试错有上限(webauth.py)。
 - **会话**:cookie 里一个随机号,服务器内存里记着;15 分钟不动、或者满 8 小时就失效;"所有浏览器都登出"、作废浏览器、
   关掉网页访问,都让已有的会话失效。重启以后都要重新登录。
@@ -29,13 +30,15 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import recordtools as rt
 from . import timeresolve as tr
-from .webauth import PAUSE_MAX_S, WebAuth, pause_after
+from .mailer import MailError, mask_address
+from .webauth import EMAIL_VALID_S, PAUSE_MAX_S, WebAuth, browser_name, clean_email_code, code_mail, email_code_hash, new_email_code, pause_after
 
 log = logging.getLogger("aac.web")
 
 IDLE_S = 15 * 60
 MAX_S = 8 * 3600
-PENDING_S = 5 * 60
+PENDING_S = 10 * 60                  # 口令对了以后,第二道验证要在 10 分钟内过(邮件码也是 10 分钟)
+SECOND_TRIES = 5
 SESSION_COOKIE = "aac_s"
 BROWSER_COOKIE = "aac_b"
 UI = Path(__file__).resolve().parent / "webui"
@@ -67,6 +70,9 @@ class Pending:
     pid: str
     source: str
     at: float = field(default_factory=time.monotonic)
+    tries: int = 0
+    email_hash: str | None = None        # 发出去的邮件码的散列(码本身不留)
+    email_at: float = 0.0
 
 
 def allowed_hosts(port: int) -> set[str]:
@@ -204,25 +210,75 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
             return err(403, "no_second_factor")
         token = secrets.token_urlsafe(24)
         pending[token] = Pending(pid, source_of(request))
-        return {"next": "second", "pending": token, "factors": factors}
+        out = {"next": "second", "pending": token, "factors": factors}
+        if "email" in factors:
+            out["emailTo"] = mask_address(auth.email_of(pid) or "")
+        return out
+
+    def pending_of(request: Request, token: str) -> Pending | None:
+        now = time.monotonic()
+        for k in [k for k, v in pending.items() if now - v.at > PENDING_S]:
+            pending.pop(k, None)
+        pe = pending.get(token)
+        return pe if pe is not None and pe.source == source_of(request) else None
+
+    @app.post("/api/login/email")
+    async def login_email(request: Request):
+        """口令对了以后:把 8 位码发到本人设好的邮箱。30 秒一封、一小时 10 封(按人算)。"""
+        o = await body(request)
+        pe = pending_of(request, str(o.get("pending") or ""))
+        if pe is None:
+            return err(401, "signin_failed")
+        to = auth.email_of(pe.pid)
+        if "email" not in auth.second_factors(pe.pid) or not to:
+            return err(400, "no_email")
+        if w := auth.send_wait_s(pe.pid):
+            return err(429, "wait_mail", {"retryAfter": w})
+        code = new_email_code()
+        pe.email_hash, pe.email_at = email_code_hash(code), time.monotonic()
+        auth.note_sent(pe.pid)
+        bname = browser_name(request.headers.get("user-agent") or "")
+        subject, text = code_mail("signin", code, getattr(st, "computer_name", "") or "", bname, source_of(request))
+        try:
+            await asyncio.to_thread(auth.mailer.send, to, subject, text)
+        except MailError as e:
+            pe.email_hash = None
+            log.warning("登录验证码的信没发出去(%s):%s", pe.pid[:8], e)
+            return err(502, "mail_failed")
+        auth.record(pe.pid, "email_code_sent", "email", bname, source_of(request))
+        log.info("发了登录验证码的信(%s)", pe.pid[:8])
+        return {"ok": True, "to": mask_address(to), "resendAfter": auth.send_wait_s(pe.pid)}
 
     @app.post("/api/login/second")
     async def login_second(request: Request):
         o = await body(request)
-        now = time.monotonic()
-        for k in [k for k, v in pending.items() if now - v.at > PENDING_S]:
-            pending.pop(k, None)
-        pe = pending.get(str(o.get("pending") or ""))
-        if pe is None or pe.source != source_of(request):
+        token = str(o.get("pending") or "")
+        pe = pending_of(request, token)
+        if pe is None:
             return err(401, "signin_failed")
         if (r := too_many(pe.pid, request)) is not None:
             return r
-        ok = await asyncio.to_thread(auth.check_totp, pe.pid, str(o.get("totp") or "")[:12])
+        if o.get("email") is not None:
+            method = "email"
+            c = clean_email_code(str(o.get("email"))[:20])
+            ok = (pe.email_hash is not None and c is not None and time.monotonic() - pe.email_at <= EMAIL_VALID_S
+                  and secrets.compare_digest(email_code_hash(c), pe.email_hash) and "email" in auth.second_factors(pe.pid))
+            if ok:
+                pe.email_hash = None              # 一次性
+        else:
+            method = "totp"
+            ok = await asyncio.to_thread(auth.check_totp, pe.pid, str(o.get("totp") or "")[:12])
         if not ok:
-            return failed(pe.pid, request, "totp")
-        pending.pop(str(o.get("pending")), None)
+            pe.tries += 1
+            if pe.tries >= SECOND_TRIES:          # 同一次登录错满 5 次:要从口令重来
+                pending.pop(token, None)
+            r = failed(pe.pid, request, method)
+            if pe.tries >= SECOND_TRIES:
+                r = err(401, "signin_failed", {"retryAfter": auth.wait_s(f"p:{pe.pid}", f"ip:{source_of(request)}"), "restart": True})
+            return r
+        pending.pop(token, None)
         auth.succeeded(f"p:{pe.pid}", f"ip:{source_of(request)}")
-        return start_session(request, pe.pid, "password+totp")
+        return start_session(request, pe.pid, f"password+{method}")
 
     @app.post("/api/login/code")
     async def login_code(request: Request):

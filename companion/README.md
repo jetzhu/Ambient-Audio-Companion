@@ -182,7 +182,7 @@ data/people/<成员编号>/
 
 前门启动时另开一个只听本机的端口:`http://localhost:8770`(`AAC_COMPANION_WEB_PORT`,0 = 关)。
 每个人在自己手机的 设置 →「我的电脑」→ 网页访问 里设口令、生成 10 个抄写码、设验证器 App,再打开;
-登录:口令 + 验证器上的 6 位码,或者一个抄写码(用一次就没了)。网页上只能提问、按天看笔记和日摘要、看某一刻前后的原文、听录音。
+登录:口令 + 验证器上的 6 位码(或者发到邮箱的 8 位码),或者一个抄写码(用一次就没了)。网页上只能提问、按天看笔记和日摘要、看某一刻前后的原文、听录音。
 
 ```bash
 .venv/bin/python -m aac_companion people web 妈妈        # 开没开、设了什么(没有内容)
@@ -190,7 +190,15 @@ data/people/<成员编号>/
 .venv/bin/python -m aac_companion devices list           # 登录过的浏览器也列在这里
 .venv/bin/python -m aac_companion devices revoke <浏览器编号>
 ```
-还没做:邮件验证码、通行密钥、经 Tailscale 从别处打开、登录时通知手机。
+**邮件验证码**要主人先配一个发信账户(不配就没有这一项)。发信口令只在终端里问、不上命令行;有的邮箱要用"应用专用密码":
+```bash
+bash link-service/install.sh admin mail set               # 一项项问:服务器、加密方式、端口、登录名、发件人、口令
+bash link-service/install.sh admin mail test <你的邮箱>    # 发一封测试信
+bash link-service/install.sh admin mail show | clear
+```
+然后本人在手机上 网页访问 →「设邮箱」:电脑先发确认码,填对了才算设好。邮件服务商看得到什么时候给哪个地址发了码,看不到记录内容。
+
+还没做:通行密钥、经 Tailscale 从别处打开、登录时通知手机。
 
 ### 问答时在电脑上找材料(2026-12-10)
 

@@ -7,9 +7,11 @@
 - **抄写码**:手机生成 10 个,每个 20 个字符(Crockford base32,19 个随机 + 1 个校验),电脑只存 SHA-256(规范化以后的码)。
   一次性:用了就删。
 - **验证器 App**(TOTP,RFC 6238:SHA-1、6 位、30 秒,前后各容一步,同一步不收两次):密钥电脑要存着才能核对。
+- **邮件验证码**:8 位数字,10 分钟有效,一次性。邮箱地址本人在手机上填,电脑先往那里发一个码、手机上填对了才算设好。
+  主人在电脑上配了发信账户(mailer.py)才有这一项。发信有上限:同一个人 30 秒一封、一小时 10 封。
 - **浏览器**:第一次登录成功的浏览器登记成这个人的一台设备,cookie 里放它的钥匙,这里只存散列;能单独作废。
 - **登录记录**:时间、方式、浏览器名、来源地址;没有内容。最多留 200 条。
-- **试错上限**:同一个人、同一个来源地址各自算:连错 5 次停 1 分钟,之后每错一次翻倍,最多 1 小时。
+- **试错上限**:同一个人、同一个来源地址各自算:每错一次,下一次至少等 3 秒,再错翻倍,最多 120 秒(见 pause_after)。
 
 日志里只有成员编号的开头和事件名,没有口令、码、密钥。
 """
@@ -27,6 +29,7 @@ import time
 from pathlib import Path
 
 from .archive import _master_key, _open, _seal, _write_private
+from .mailer import Mailer, valid_address
 
 KDF = {"name": "pbkdf2-sha256", "iter": 600_000}
 LOGIN_LABEL = b"aac-web-login"
@@ -35,6 +38,11 @@ CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"     # Crockford base32
 CODE_LEN = 20
 TOTP_STEP = 30
 TOTP_DIGITS = 6
+EMAIL_DIGITS = 8
+EMAIL_VALID_S = 10 * 60
+EMAIL_TRIES = 5                      # 一个邮件码最多试 5 次,再错就要重发
+EMAIL_GAP_S = 30                     # 同一个人两封信至少隔 30 秒
+EMAIL_PER_HOUR = 10
 LOG_MAX = 200
 # 试错的节奏(jet 2026-12-10 定):每错一次,下一次至少等 3 秒,再错翻倍(3、6、12、24、48、96),最多 120 秒;
 # 对了一次就清零。按成员和按来源地址各算一份,取长的那个。
@@ -83,6 +91,25 @@ def code_hash(normalized: str) -> str:
     return hashlib.sha256(b"aac-web-code:" + normalized.encode()).hexdigest()
 
 
+# ---------------------------------------------------------------- 邮件验证码
+
+def new_email_code() -> str:
+    return "".join(secrets.choice("0123456789") for _ in range(EMAIL_DIGITS))
+
+
+def email_code_hash(code: str) -> str:
+    return hashlib.sha256(b"aac-web-email:" + code.encode()).hexdigest()
+
+
+def clean_email_code(code: str) -> str | None:
+    c = "".join(ch for ch in (code or "") if ch.isdigit())
+    return c if len(c) == EMAIL_DIGITS else None
+
+
+def show_email_code(code: str) -> str:
+    return code[:4] + " " + code[4:]
+
+
 # ---------------------------------------------------------------- TOTP
 
 def totp_at(secret_b32: str, step: int) -> str:
@@ -118,6 +145,8 @@ class WebAuth:
         self.now = now
         self.lock = threading.RLock()
         self._fails: dict[str, tuple[int, float]] = {}        # "p:<编号>" / "ip:<地址>" → (连错次数, 停到什么时候)
+        self._sent: dict[str, list[float]] = {}                # 成员编号 → 最近一小时发信的时间
+        self.mailer = Mailer(data_dir)
 
     # ---- 存取 ----
     @property
@@ -159,7 +188,8 @@ class WebAuth:
     def status(self, pid: str) -> dict:
         d = self.load(pid)
         return {"enabled": d["enabled"], "password": d["password"] is not None, "codesLeft": len(d["codes"]),
-                "totp": d["totp"] is not None, "email": d["email"],
+                "totp": d["totp"] is not None, "email": d["email"], "mailConfigured": self.mailer.configured(),
+                "emailPending": (d.get("pendingEmail") or {}).get("address"),
                 "kdf": (d["password"] or {}).get("kdf") or KDF, "salt": (d["password"] or {}).get("salt"),
                 "browsers": [{"id": k, "name": b["name"], "created": b["created"], "lastSeen": b.get("lastSeen")}
                              for k, b in d["browsers"].items()],
@@ -210,6 +240,61 @@ class WebAuth:
         self._edit(pid, lambda d: d.update(totp=None, pendingTotp=None))
         self.record(pid, "totp_removed", "phone")
 
+    # ---- 邮箱(手机上设:先发码到这个地址,手机上填对了才算)----
+    def email_start(self, pid: str, address: str) -> str:
+        """记下要设的地址,返回要发出去的码(调用的负责发信)。地址不对抛 ValueError。"""
+        address = address.strip()
+        if not valid_address(address):
+            raise ValueError("bad address")
+        code = new_email_code()
+        self._edit(pid, lambda d: d.update(pendingEmail={"address": address, "hash": email_code_hash(code),
+                                                         "until": self.now() + EMAIL_VALID_S, "tries": 0}))
+        return code
+
+    def email_confirm(self, pid: str, code: str) -> str:
+        """ok / wrong / expired(过期、试满了、没有在等的)。"""
+        c = clean_email_code(code)
+
+        def f(d):
+            pe = d.get("pendingEmail")
+            if not pe or pe["until"] < self.now() or pe["tries"] >= EMAIL_TRIES:
+                d["pendingEmail"] = None
+                return "expired"
+            if c is None or not hmac.compare_digest(email_code_hash(c), pe["hash"]):
+                pe["tries"] += 1
+                return "wrong"
+            d["email"] = pe["address"]
+            d["pendingEmail"] = None
+            return "ok"
+        r = self._edit(pid, f)
+        if r == "ok":
+            self.record(pid, "email_set", "phone")
+        return r
+
+    def email_remove(self, pid: str) -> None:
+        self._edit(pid, lambda d: d.update(email=None, pendingEmail=None))
+        self.record(pid, "email_removed", "phone")
+
+    def email_of(self, pid: str) -> str | None:
+        return self.load(pid).get("email")
+
+    def send_wait_s(self, pid: str) -> int:
+        """这个人还要等几秒才能再发一封(30 秒一封、一小时 10 封)。"""
+        now = self.now()
+        with self.lock:
+            sent = [t for t in self._sent.get(pid, []) if now - t < 3600]
+            self._sent[pid] = sent
+            waits = [0]
+            if sent:
+                waits.append(int(sent[-1] + EMAIL_GAP_S - now) + 1)
+            if len(sent) >= EMAIL_PER_HOUR:
+                waits.append(int(sent[-EMAIL_PER_HOUR] + 3600 - now) + 1)
+            return max(0, *waits)
+
+    def note_sent(self, pid: str) -> None:
+        with self.lock:
+            self._sent.setdefault(pid, []).append(self.now())
+
     def revoke_browser(self, pid: str, bid: str) -> bool:
         def f(d):
             return d["browsers"].pop(bid, None) is not None
@@ -244,7 +329,8 @@ class WebAuth:
 
     def second_factors(self, pid: str) -> list[str]:
         d = self.load(pid)
-        return [f for f, on in (("totp", d["totp"] is not None), ("email", bool(d["email"]))) if on]
+        return [f for f, on in (("totp", d["totp"] is not None),
+                                ("email", bool(d["email"]) and self.mailer.configured())) if on]
 
     def check_totp(self, pid: str, code: str) -> bool:
         def f(d):
@@ -345,3 +431,33 @@ class WebAuth:
         with self.lock:
             for k in keys:
                 self._fails.pop(k, None)
+
+
+# ---------------------------------------------------------------- 信的内容(没有任何记录内容)
+
+def code_mail(purpose: str, code: str, computer: str, browser: str | None = None, source: str | None = None,
+              when: float | None = None) -> tuple[str, str]:
+    """(标题, 正文)。purpose:signin(网页登录的第二道验证)/ confirm(手机上设这个邮箱)。中英两段。"""
+    from datetime import datetime
+    t = datetime.fromtimestamp(when if when is not None else time.time()).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    shown = show_email_code(code)
+    if purpose == "confirm":
+        subject = "AAC 邮箱确认码 / AAC email confirmation code"
+        zh = (f"你在手机上把这个邮箱设成 AAC 网页登录的第二道验证(电脑「{computer}」)。\n"
+              f"确认码:{shown}\n10 分钟内在手机上填进去才算设好。\n"
+              f"不是你本人设的,不用理这封信,这个地址不会被用上。")
+        en = (f"You are setting this address as the second sign-in step for AAC web access (computer \"{computer}\").\n"
+              f"Confirmation code: {shown}\nEnter it on your phone within 10 minutes.\n"
+              f"If this was not you, ignore this email; the address will not be used.")
+    else:
+        where = " · ".join(x for x in (browser, source) if x)
+        subject = "AAC 网页登录验证码 / AAC sign-in code"
+        zh = (f"AAC 网页登录验证码:{shown}\n10 分钟内有效,只能用一次。\n"
+              f"电脑「{computer}」,{t}" + (f",来自 {where}" if where else "") + "。\n"
+              f"口令是对的才会发这封信。不是你本人在登录的话,别把码告诉任何人,并在手机上改口令"
+              f"(设置 → 我的电脑 → 网页访问)。")
+        en = (f"AAC web sign-in code: {shown}\nValid for 10 minutes, once.\n"
+              f"Computer \"{computer}\", {t}" + (f", from {where}" if where else "") + ".\n"
+              f"This email is only sent after the correct password. If this was not you, do not share the code, "
+              f"and change your password on your phone (Settings → 我的电脑 → 网页访问).")
+    return subject, zh + "\n\n" + en + "\n"

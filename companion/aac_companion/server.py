@@ -586,6 +586,48 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         await asyncio.to_thread(webauth.totp_remove, who[1].id)
         return {"ok": True}
 
+    # 邮箱:先往这个地址发一个确认码,手机上填对了才算设好。主人没配发信账户时没有这一项。
+    @app.post("/v1/web/email/start")
+    async def web_email_start(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        from .mailer import MailError
+        from .webauth import code_mail
+        pid = who[1].id
+        if not webauth.mailer.configured():
+            return {"ok": False, "error": "no_mail"}
+        if w := webauth.send_wait_s(pid):
+            return {"ok": False, "error": "wait", "retryAfter": w}
+        o = await _json(request)
+        try:
+            code = await asyncio.to_thread(webauth.email_start, pid, str(o.get("address") or "")[:254])
+        except ValueError:
+            return {"ok": False, "error": "bad_address"}
+        webauth.note_sent(pid)
+        subject, text = code_mail("confirm", code, cfg.name)
+        try:
+            await asyncio.to_thread(webauth.mailer.send, str(o.get("address")).strip(), subject, text)
+        except MailError as e:
+            log.warning("确认邮箱的信没发出去(%s):%s", pid[:8], e)
+            return {"ok": False, "error": f"mail_{e}"}
+        log.info("发了确认邮箱的信(%s)", pid[:8])
+        return {"ok": True}
+
+    @app.post("/v1/web/email/confirm")
+    async def web_email_confirm(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        o = await _json(request)
+        r = await asyncio.to_thread(webauth.email_confirm, who[1].id, str(o.get("code") or "")[:20])
+        return {"ok": r == "ok", "result": r}
+
+    @app.post("/v1/web/email/remove")
+    async def web_email_remove(who: tuple[Device, Person] = Depends(caller)):
+        if not _phone(who):
+            return _err(403, "phone_only")
+        await asyncio.to_thread(webauth.email_remove, who[1].id)
+        return {"ok": True}
+
     @app.post("/v1/web/browsers/revoke")
     async def web_browser_revoke(request: Request, who: tuple[Device, Person] = Depends(caller)):
         if not _phone(who):

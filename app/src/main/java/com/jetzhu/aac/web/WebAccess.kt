@@ -104,6 +104,12 @@ data class WebStatus(
     val log: List<Event>,
     /** 网页登录时填的名字(这台电脑上的成员名);老的电脑不给就是 null */
     val person: String? = null,
+    /** 收邮件验证码的邮箱(确认过的);没设是 null */
+    val email: String? = null,
+    /** 发了确认码、还在等手机上填的邮箱 */
+    val emailPending: String? = null,
+    /** 电脑的主人配了发信账户没有(没配就没有邮件验证码这一项) */
+    val mailConfigured: Boolean = false,
 ) {
     data class Browser(val id: String, val name: String, val lastSeen: Long)
     data class Event(val at: Long, val event: String, val method: String?, val browser: String?, val source: String?)
@@ -113,6 +119,9 @@ data class WebStatus(
             enabled = o.optBoolean("enabled"), password = o.optBoolean("password"), codesLeft = o.optInt("codesLeft"),
             totp = o.optBoolean("totp"),
             person = o.optString("person").ifEmpty { null }.takeIf { !o.isNull("person") },
+            email = o.optString("email").ifEmpty { null }.takeIf { !o.isNull("email") },
+            emailPending = o.optString("emailPending").ifEmpty { null }.takeIf { !o.isNull("emailPending") },
+            mailConfigured = o.optBoolean("mailConfigured"),
             browsers = (o.optJSONArray("browsers") ?: JSONArray()).let { a ->
                 List(a.length()) { a.getJSONObject(it).let { b -> Browser(b.getString("id"), b.optString("name"), b.optLong("lastSeen")) } }
             },
@@ -161,6 +170,16 @@ class WebAccessClient(private val t: SyncTransport) {
     suspend fun totpConfirm(code: String): Boolean = post("/v1/web/totp/confirm", JSONObject().put("code", code)).optBoolean("ok")
 
     suspend fun totpRemove() { post("/v1/web/totp/remove") }
+
+    /** 往 [address] 发确认码。返回 null 是发出去了;不然是原因(bad_address、wait:<秒>、no_mail、mail_<原因>) */
+    suspend fun emailStart(address: String): String? = post("/v1/web/email/start", JSONObject().put("address", address)).let {
+        if (it.optBoolean("ok")) null else it.optString("error").let { e -> if (e == "wait") "wait:${it.optInt("retryAfter", 30)}" else e }
+    }
+
+    /** ok / wrong / expired */
+    suspend fun emailConfirm(code: String): String = post("/v1/web/email/confirm", JSONObject().put("code", code)).optString("result", "wrong")
+
+    suspend fun emailRemove() { post("/v1/web/email/remove") }
 
     suspend fun revokeBrowser(id: String): Boolean = post("/v1/web/browsers/revoke", JSONObject().put("id", id)).optBoolean("ok")
 
