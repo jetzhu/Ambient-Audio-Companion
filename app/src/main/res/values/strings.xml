@@ -636,7 +636,8 @@
     <string name="web_browser_revoke">作废</string>
     <string name="web_signout_all">所有浏览器都登出</string>
     <string name="web_recent">最近的登录</string>
-    <string name="web_where">在存归档的那台电脑上打开 http://localhost:8770 。经 Tailscale 从别处打开以后才有。</string>
+    <string name="web_where">在存归档的那台电脑上打开 http://localhost:8770 。电脑上还没设 Tailscale,所以别的设备打不开(见运维手册 §4.5)。</string>
+    <string name="web_where_tailscale">在存归档的那台电脑上打开 http://localhost:8770 。别的设备(开着 Tailscale、在同一个 tailnet 里)打开:\n%1$s\n通行密钥按地址分开,在这个地址上要另加一把。</string>
     <string name="web_password_title">网页访问的口令</string>
     <string name="web_password_explain">口令只在这部手机上算成一个验证值交给电脑,电脑见不到口令本身。但主人拿着验证值可以一个一个地猜,所以口令要长:至少 12 个字符,用一句话最好。抄写码比口令更难猜。</string>
     <string name="web_password">口令</string>
@@ -700,7 +701,7 @@
     <string name="web_passkey_remove">删掉</string>
     <string name="web_passkey_add">在网页上加通行密钥</string>
     <string name="web_passkey_code_title">加通行密钥的码</string>
-    <string name="web_passkey_code_explain">在电脑上用这个名字登录网页(http://localhost:8770,不要用 127.0.0.1),打开「登录记录」,把下面的码填进「加通行密钥」。10 分钟内有效,只能加一把;填错 5 次作废。</string>
+    <string name="web_passkey_code_explain">在电脑上用这个名字登录网页(http://localhost:8770 或经 Tailscale 的地址,不要用 127.0.0.1;钥匙只在加它的那个地址上能用),打开「登录记录」,把下面的码填进「加通行密钥」。10 分钟内有效,只能加一把;填错 5 次作废。</string>
     <string name="web_passkey_code_cancel">作废这个码</string>
     <string name="web_passkey_code_done">好了</string>
     <string name="web_passkey_pending">有一个加钥匙码还没用,约 %1$d 分钟后过期。</string>

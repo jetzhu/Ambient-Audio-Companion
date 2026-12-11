@@ -61,5 +61,12 @@ class WebAccessTest {
         val old = WebStatus.from(org.json.JSONObject("""{"enabled":false,"password":false,"codesLeft":0,"totp":false,"browsers":[],"log":[],"passkeyEnrolUntil":null}"""))
         assertTrue(old.passkeys.isEmpty())
         assertNull(old.passkeyEnrolUntil)
+        assertTrue(old.addresses.isEmpty())
+    }
+
+    @Test fun status_readsPageAddresses() {
+        val st = WebStatus.from(org.json.JSONObject("""{"enabled":true,"password":true,"codesLeft":9,"totp":false,"browsers":[],"log":[],
+            "addresses":["http://localhost:8770","https://pc.example.ts.net:8770",""]}"""))
+        assertEquals(listOf("http://localhost:8770", "https://pc.example.ts.net:8770"), st.addresses)
     }
 }

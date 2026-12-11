@@ -205,7 +205,16 @@ fun WebAccessSection(showTitle: Boolean = true) {
             )
         }
     }
-    Text(stringResource(R.string.web_where), style = small, color = dim)
+    val remote = st?.addresses.orEmpty().filter { it.startsWith("https://") }
+    if (remote.isEmpty()) {
+        Text(stringResource(R.string.web_where), style = small, color = dim)
+    } else {
+        // 电脑上设了 Tailscale:把地址照着显示,可以长按复制
+        SelectionContainer {
+            Text(stringResource(R.string.web_where_tailscale, remote.joinToString("\n")), style = small, color = dim,
+                modifier = Modifier.testTag("web_where_tailscale"))
+        }
+    }
     st?.person?.let { name ->
         // 网页上「名字」一栏填这个;可以长按复制
         SelectionContainer {

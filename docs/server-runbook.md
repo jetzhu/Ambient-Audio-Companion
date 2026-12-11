@@ -139,8 +139,8 @@ and takes them off the list. It first offers an export and asks you to type the 
 
 ## 4. Web access (when the phone isn't at hand)
 
-The page is at **http://localhost:8770** on the archive PC. It can only read and ask. Nothing on it changes settings, forgets or erases.
-Access through Tailscale from elsewhere isn't built yet.
+The page is at **http://localhost:8770** on the archive PC, and from your other devices at **https://\<pc\>.\<tailnet\>.ts.net:8770** once Tailscale is set up (§4.5).
+It can only read and ask. Nothing on it changes settings, forgets or erases.
 
 **Each person sets their own sign-in on their phone:** 设置 → 我的电脑 → 网页访问.
 The owner of the PC can't set anyone's password and can't see it.
@@ -195,7 +195,7 @@ bash companion/link-service/install.sh admin mail clear
 5. Next time, choose **用通行密钥登录** on the sign-in page.
 
 Notes:
-- A passkey is tied to the address it was made on. One made on `localhost` won't work on a future Tailscale address; add another one there.
+- A passkey is tied to the address it was made on. One made on `localhost` won't work on the Tailscale address; add another one there (same steps, at the `.ts.net` address).
 - The phone lists your passkeys (where each was added, when last used, whether it syncs to other devices) and can remove them.
 - Passkeys need the phone's code to be added. Someone who steals your password and second factor still can't add a lasting way in.
 - Passkeys saved in a shared OS account can be used by anyone who uses that account. Use your own account, or a security key.
@@ -205,6 +205,33 @@ Notes:
 - **Lost the password?** Set a new one on the phone, or sign in with a written-down code.
 - **Lost the phone?** Sign in with a written-down code or a passkey. Then revoke the lost phone (§3.2) and pair a new one (§3.1).
 - **Waiting after mistakes?** The wait is at most 120 s and resets after one correct sign-in. A restart of the front door also clears it.
+
+### 4.5 Reaching the page through Tailscale
+
+The page itself only listens on this PC. `tailscale serve` gives it an HTTPS address in your tailnet, with a certificate Tailscale issues, and forwards to it.
+It must be HTTPS: on a plain `http://` address other than `localhost`, browsers switch off what sign-in uses (the password stretching and passkeys).
+
+Once, as the user that runs the services (that user must be Tailscale's operator: `sudo tailscale set --operator=$USER`, if `tailscale serve` says access is denied):
+
+```bash
+tailscale serve --bg --https=8770 http://127.0.0.1:8770     # --bg: stays across reboots
+tailscale status --json | python3 -c "import json,sys; print(json.load(sys.stdin)['Self']['DNSName'].rstrip('.'))"   # your .ts.net name
+```
+
+Add that name with the port to `~/srv/aac-link/frontdoor.env`, then restart and check:
+
+```bash
+AAC_COMPANION_WEB_HOSTS=<pc>.<tailnet>.ts.net:8770      # in frontdoor.env; several names: comma-separated
+bash companion/link-service/install.sh restart
+bash companion/link-service/install.sh status            # shows the https address, or says serve isn't forwarding
+```
+
+- Use port 8770 (or another free port), not 443, if another service already uses this PC's main `.ts.net` address. A path such as `/aac` on that address would share one web origin with the other service, so its pages could act as you on this one.
+- Every device in your tailnet can open the page; signing in is still needed. If others share your tailnet, limit port 8770 to your own devices in Tailscale's access rules.
+- The device you browse from needs Tailscale running and signed in to the same tailnet.
+- Passkeys are per address: add one again at the `.ts.net` address (§4.3).
+- The sign-in log shows the Tailscale address of the device that signed in.
+- To stop: `tailscale serve --https=8770 off`, and remove the name from `AAC_COMPANION_WEB_HOSTS`.
 
 ---
 
@@ -241,7 +268,9 @@ Notes:
 | Sync never starts | On the phone, 我的电脑 shows what is waiting and why (e.g. "音频等 Wi-Fi"). Has the person accepted the latest consent, and the "shared family computer" notice? | Join Wi-Fi, or allow text on mobile data. Open the app and accept consent and the notice. |
 | A new phone's audio arrives slowly | `logs 50 frontdoor` shows "一段音频收齐" lines per piece | Keep it on Wi-Fi; rounds follow each other every ~30 s. Pressing 立即同步 starts a round at once. |
 | No notes on the PC | `logs 100 frontdoor` for the note writer; `status` for the model address | Fix `AAC_COMPANION_MODEL_UPSTREAM`; check `AAC_COMPANION_NOTES` isn't 0; check the person allows a remote model if the model is remote. |
-| Web page says "unknown host" (421) | Which address did you open? | Use `http://localhost:8770` or `http://127.0.0.1:8770`. Other names must be listed in `AAC_COMPANION_WEB_HOSTS`. |
+| Web page says "unknown host" (421) | Which address did you open? | Use `http://localhost:8770` or `http://127.0.0.1:8770`. Other names, with their port, must be listed in `AAC_COMPANION_WEB_HOSTS` (§4.5). |
+| Tailscale address doesn't load | `tailscale serve status`; is Tailscale on and signed in on the device you browse from? | Run the `tailscale serve` line in §4.5. Use `https://`, not `http://`. |
+| Sign-in fails only on the Tailscale address | Is the front door the current version? | Upgrade (§8): older versions treated forwarded requests as plain HTTP and refused them. |
 | Web page doesn't load | `status` shows the web address, or "off" | Set `AAC_COMPANION_WEB_PORT` (default 8770) and restart. |
 | Email codes not offered | `admin mail show`; on the phone, is an email address set and confirmed? | `admin mail set`, then `admin mail test <address>`. |
 | Email not arriving | `admin mail test <address>` prints the reason: connect, auth, refused or tls | Check host and port; use an app password; check the spam folder. |

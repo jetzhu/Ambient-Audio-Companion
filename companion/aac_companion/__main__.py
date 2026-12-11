@@ -60,9 +60,8 @@ def main() -> None:
         uvicorn.Server(main_cfg).run()
         return
     # 网页访问(HH-15):另一个口,只在本机监听、不走 TLS(localhost 浏览器当作安全环境;经 Tailscale 来的由 tailscale serve 加 https)
-    from .web import create_web_app
-    web = uvicorn.Server(uvicorn.Config(create_web_app(app, web_port), host="127.0.0.1", port=web_port,
-                                        log_level="warning", lifespan="off"))
+    from .web import create_web_app, server_config
+    web = uvicorn.Server(server_config(create_web_app(app, web_port), web_port))
     web.install_signal_handlers = lambda: None          # 信号由前门那个接;它停了网页跟着停
     main = uvicorn.Server(main_cfg)
 

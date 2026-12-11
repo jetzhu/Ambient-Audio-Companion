@@ -114,6 +114,8 @@ data class WebStatus(
     val passkeys: List<Passkey> = emptyList(),
     /** 手机给过的加钥匙码什么时候过期(毫秒);没有在等的是 null */
     val passkeyEnrolUntil: Long? = null,
+    /** 网页的地址:本机的 http://localhost:端口,加上经 Tailscale 的 https 地址;老的电脑不给就是空的 */
+    val addresses: List<String> = emptyList(),
 ) {
     data class Browser(val id: String, val name: String, val lastSeen: Long)
     /** [rpId]:在哪个网址上加的(localhost、以后 Tailscale 的名字);[synced]:钥匙会同步到别的设备 */
@@ -137,6 +139,7 @@ data class WebStatus(
                 }
             },
             passkeyEnrolUntil = o.optLong("passkeyEnrolUntil").takeIf { !o.isNull("passkeyEnrolUntil") && it > 0 },
+            addresses = (o.optJSONArray("addresses") ?: JSONArray()).let { a -> List(a.length()) { a.optString(it) }.filter { it.isNotBlank() } },
             browsers = (o.optJSONArray("browsers") ?: JSONArray()).let { a ->
                 List(a.length()) { a.getJSONObject(it).let { b -> Browser(b.getString("id"), b.optString("name"), b.optLong("lastSeen")) } }
             },

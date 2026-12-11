@@ -90,6 +90,26 @@ class Challenge:
     at: float = field(default_factory=time.monotonic)
 
 
+def server_config(app, port: int):
+    """网页那个口的 uvicorn 设置。proxy_headers 要关:uvicorn 默认信本机来的 X-Forwarded-*,会先把来源地址
+    和 https 改掉,下面 _secure / source_of 就看不出是 tailscale serve 转来的(经 Tailscale 的 POST 都会被当成跨站拒掉)。
+    这两个头只由这里自己认,而且只认来自 127.0.0.1 的。"""
+    import uvicorn
+    return uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off", proxy_headers=False)
+
+
+def page_addresses(port: int) -> list[str]:
+    """给手机看的网页地址:本机那个,加上设置里经 Tailscale 的名字(tailscale serve 加的 https)。端口 0 = 网页关着。"""
+    if port <= 0:
+        return []
+    out = [f"http://localhost:{port}"]
+    for h in (os.environ.get("AAC_COMPANION_WEB_HOSTS") or "").split(","):
+        h = h.strip().lower()
+        if h:
+            out.append(f"https://{h.removesuffix(':443')}")
+    return out
+
+
 def allowed_hosts(port: int) -> set[str]:
     hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
     for h in (os.environ.get("AAC_COMPANION_WEB_HOSTS") or "").split(","):

@@ -225,6 +225,35 @@ def test_web() -> None:
               and c.app.state.webauth.codes_left(mom.id) == 9)
         c.app.state.webauth._fails.clear()
 
+        # ---- 经 Tailscale(tailscale serve 在本机加 https 再转过来)----
+        from aac_companion.web import server_config
+        check("网页那个口不让 uvicorn 自己改转发头", server_config(web, 8770).proxy_headers is False)
+        from aac_companion.web import page_addresses
+        os.environ["AAC_COMPANION_WEB_HOSTS"] = "pc.example.ts.net:8770, other.example.ts.net:443"
+        check("给手机的网页地址:本机的,加经 Tailscale 的 https", page_addresses(8770) == [
+            "http://localhost:8770", "https://pc.example.ts.net:8770", "https://other.example.ts.net"] and page_addresses(0) == [])
+        check("手机的状态里带网页地址", c.post("/v1/web/status", headers=M).json()["addresses"][1] == "https://pc.example.ts.net:8770")
+        os.environ.pop("AAC_COMPANION_WEB_HOSTS")
+        os.environ["AAC_COMPANION_WEB_HOSTS"] = "pc.example.ts.net:8770"
+        tweb = create_web_app(c.app, 8770)
+        os.environ.pop("AAC_COMPANION_WEB_HOSTS")
+        TSO = "https://pc.example.ts.net:8770"
+        FWD = {"X-AAC": "1", "Origin": TSO, "X-Forwarded-Proto": "https", "X-Forwarded-For": "100.64.0.7"}
+        ts = TestClient(tweb, base_url=TSO, client=("127.0.0.1", 40000))
+        check("经 Tailscale:https 的同源 POST 收", ts.post("/api/login/start", headers=FWD, json={"name": "妈妈"}).status_code == 200)
+        check("经 Tailscale:当成 http 的来源不收", ts.post("/api/login/start", headers={**FWD, "Origin": "http://pc.example.ts.net:8770"},
+                                                         json={"name": "妈妈"}).status_code == 403)
+        check("不是本机发来的 X-Forwarded-Proto 不认", TestClient(tweb, base_url=TSO, client=("100.64.0.9", 40000)).post(
+            "/api/login/start", headers=FWD, json={"name": "妈妈"}).status_code == 403)
+        check("经 Tailscale 来的名字没写进设置:不认", TestClient(web, base_url=TSO, client=("127.0.0.1", 40000)).get("/").status_code == 421)
+        r = ts.post("/api/login/code", headers=FWD, json={"name": "妈妈", "code": codes[9]})
+        ck = r.headers.get_list("set-cookie") if hasattr(r.headers, "get_list") else [r.headers.get("set-cookie", "")]
+        check("经 Tailscale 登录:cookie 只走 https", r.status_code == 200 and ck and all("secure" in x.lower() for x in ck))
+        log_src = json.dumps(c.post("/v1/web/status", headers=M).json()["log"], ensure_ascii=False)
+        check("登录记录里是 Tailscale 那头设备的地址", "100.64.0.7" in log_src)
+        ts.post("/api/logout", headers=FWD)
+        c.app.state.webauth._fails.clear()
+
         # ---- 关掉网页访问;会话到时 ----
         w5 = TestClient(web, base_url=f"http://{HOST}")
         w5.post("/api/login/code", headers=X, json={"name": "妈妈", "code": codes[3]})

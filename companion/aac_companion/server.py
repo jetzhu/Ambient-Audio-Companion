@@ -536,7 +536,9 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
 
     async def _web_status(person: Person) -> dict:
         # 带上网页登录要填的名字(就是这台电脑上的成员名),手机上照着显示
-        return {**await asyncio.to_thread(webauth.status, person.id), "person": person.name}
+        from .web import page_addresses
+        port = int(os.environ.get("AAC_COMPANION_WEB_PORT") or 8770)
+        return {**await asyncio.to_thread(webauth.status, person.id), "person": person.name, "addresses": page_addresses(port)}
 
     @app.post("/v1/web/status")
     async def web_status(who: tuple[Device, Person] = Depends(caller)):

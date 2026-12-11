@@ -124,7 +124,15 @@ cmd_status() {
   say "模型服务:    $(grep -E '^AAC_COMPANION_MODEL_UPSTREAM=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || echo '(没配)')"
   local wp; wp="$(grep -E '^AAC_COMPANION_WEB_PORT=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || true)"
   if [ "${wp:-8770}" -le 0 ] 2>/dev/null; then say "网页访问:    关(frontdoor.env 里 AAC_COMPANION_WEB_PORT=$wp)"
-  else say "网页访问:    http://localhost:${wp:-8770}(只在这台电脑上;每个人在手机上设口令、打开以后才能登录)"; fi
+  else say "网页访问:    http://localhost:${wp:-8770}(只在这台电脑上;每个人在手机上设口令、打开以后才能登录)"
+    # 经 Tailscale 的名字(AAC_COMPANION_WEB_HOSTS)要有 tailscale serve 转过来才到得了
+    local wh h; wh="$(grep -E '^AAC_COMPANION_WEB_HOSTS=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || true)"
+    for h in ${wh//,/ }; do
+      if command -v tailscale >/dev/null && tailscale serve status 2>/dev/null | grep -qF "https://${h%:*}:${h##*:}"; then
+        say "             https://$h(经 Tailscale,只在你的 tailnet 里)"
+      else say "             https://$h 写进了设置,但 tailscale serve 没在转 —— 见运维手册 §4.5"; fi
+    done
+  fi
   # 只数最近一次启动以来的(刚启动时日志可能还没写到,稍后再看一次 status)
   local waiting; waiting="$(journalctl --user -u "$UNIT" -n 500 --no-pager -o cat 2>/dev/null \
     | awk '/直连服务启动/ {n=0} /在碰头点上替设备/ {n++} END {print n+0}')"

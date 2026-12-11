@@ -636,7 +636,8 @@
     <string name="web_browser_revoke">Revoke</string>
     <string name="web_signout_all">Sign out all browsers</string>
     <string name="web_recent">Recent sign-ins</string>
-    <string name="web_where">On the computer that holds the archive, open http://localhost:8770. Access from elsewhere through Tailscale comes later.</string>
+    <string name="web_where">On the computer that holds the archive, open http://localhost:8770. Tailscale isn\'t set up on the computer yet, so other devices can\'t open it (see the server runbook, §4.5).</string>
+    <string name="web_where_tailscale">On the computer that holds the archive, open http://localhost:8770. From your other devices (with Tailscale on, in the same tailnet) open:\n%1$s\nPasskeys are per address: add another one at this address.</string>
     <string name="web_password_title">Password for web access</string>
     <string name="web_password_explain">The password is turned into a check value on this phone; the computer never sees the password itself. The owner could still try guesses against that value, so make it long: at least 12 characters, a sentence is best. Written-down codes are harder to guess than a password.</string>
     <string name="web_password">Password</string>
@@ -700,7 +701,7 @@
     <string name="web_passkey_remove">Remove</string>
     <string name="web_passkey_add">Add a passkey on the web</string>
     <string name="web_passkey_code_title">Code for adding a passkey</string>
-    <string name="web_passkey_code_explain">On the computer, sign in to the web page (http://localhost:8770, not 127.0.0.1), open \"Sign-ins\" and enter the code below under \"Add passkey\". It is valid for 10 minutes, adds one passkey, and stops working after 5 wrong tries.</string>
+    <string name="web_passkey_code_explain">On the computer, sign in to the web page (http://localhost:8770 or the Tailscale address, not 127.0.0.1; the passkey works only at the address where it is added), open \"Sign-ins\" and enter the code below under \"Add passkey\". It is valid for 10 minutes, adds one passkey, and stops working after 5 wrong tries.</string>
     <string name="web_passkey_code_cancel">Cancel this code</string>
     <string name="web_passkey_code_done">Done</string>
     <string name="web_passkey_pending">A passkey code is still unused; it expires in about %1$d min.</string>
