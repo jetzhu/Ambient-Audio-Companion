@@ -477,4 +477,23 @@ class SyncerTest {
             }
         }
     }
+
+    @Test
+    fun audioBudget_stopsTheRound_andSaysMoreIsWaiting_untilAllIsSent() = runBlocking {
+        val piece = ByteArray(300_000) { (it % 7).toByte() }
+        capture("a1", clock - 3 * 3_600_000, piece, "一")
+        capture("a2", clock - 2 * 3_600_000, piece, "二")
+        capture("a3", clock - 3_600_000, piece, "三")
+        // 一轮最多 400 KB:每轮传到超过上限为止(至少一段),剩下的说一声
+        val r1 = runSync(syncer(budget = 400_000))
+        assertEquals(2, r1.audio)
+        assertTrue("还有一段没传:要接着排一轮", r1.audioMore)
+        val r2 = runSync(syncer(budget = 400_000))
+        assertEquals(1, r2.audio)
+        assertFalse("都传完了:不用再排", r2.audioMore)
+        assertEquals(3, pc.audioDone.size)
+        val r3 = runSync(syncer(budget = 400_000))
+        assertEquals(0, r3.audio)
+        assertFalse(r3.audioMore)
+    }
 }

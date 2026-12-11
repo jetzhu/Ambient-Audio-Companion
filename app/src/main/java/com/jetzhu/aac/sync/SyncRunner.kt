@@ -162,6 +162,7 @@ object SyncRunner {
                     }
                 },
                 currentCaptureId = { RecordingController.currentCaptureId() },
+                audioBudgetBytes = SyncJob.debugAudioBudget(app) ?: Syncer.AUDIO_BUDGET_BYTES,
                 // 每一步(每一块音频)之前都按这一刻的网络再看一次
                 allowance = { SyncPolicy.allowance(SyncPolicy.current(app), textOnMobile || ApiKeyStore.getSyncTextOnMobile(app)) },
                 // HH-6:这个人的选择跟着人走,电脑照它决定替不替这个人写笔记;HH-12:给电脑多少
@@ -193,12 +194,15 @@ object SyncRunner {
                 }.apply()
             // 有东西因为网络留下了:排一个"连上不计费网络就跑"的一次性任务,App 不在前台、进程被杀了也能补交
             if (report.textHeld || report.audioHeld) SyncJob.scheduleWhenUnmetered(app)
+            // 一轮最多传 200 MB 音频;还有就马上接着排一轮(同样只在不计费的网络上),攒了很多的几分钟内就交完
+            if (report.audioMore && report.stoppedBy == null) SyncJob.scheduleContinue(app)
             Logger.i(TAG, "同步($reason,${t.label}):$result${if (report.notArchiving) "(只处理不留:只交忘掉的记号)" else ""};" +
                 "忘掉 ${report.forgotten} 段、采集 ${report.captures} 条" +
                 "(转写段 ${report.segments} 句)、笔记 ${report.notes}、页面 ${report.pages}、取回电脑写的笔记 ${report.pulledNotes}、" +
                 "页面 ${report.pulledPages}、音频 ${report.audio} 段 " +
                 "${report.audioBytes / 1024} KB${if (report.audioSkippedRelay) ",走中继没传音频" else ""}" +
-                "${if (report.textHeld) ",文字等 Wi-Fi" else ""}${if (report.audioHeld) ",音频等 Wi-Fi" else ""}")
+                "${if (report.textHeld) ",文字等 Wi-Fi" else ""}${if (report.audioHeld) ",音频等 Wi-Fi" else ""}" +
+                "${if (report.audioMore) ",音频还有,接着排一轮" else ""}")
             return report
         }
         prefs.edit().putString("last_result", lastError).apply()

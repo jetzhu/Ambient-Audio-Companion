@@ -34,6 +34,8 @@ class AacApplication : Application() {
         com.jetzhu.aac.sync.SyncJob.schedule(this)
         // 连上 Wi-Fi 就把等着的交给电脑;换网络时重新打洞
         com.jetzhu.aac.sync.NetworkWatch.start(this)
+        // 插上电就同步一次(交什么照样看网络)
+        com.jetzhu.aac.sync.PowerWatch.start(this)
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
             val db = AacDatabase.get(this@AacApplication)

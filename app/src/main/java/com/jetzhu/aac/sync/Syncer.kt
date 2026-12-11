@@ -71,6 +71,8 @@ data class SyncReport(
     var textHeld: Boolean = false,
     /** 音频有没交的,等不按流量计费的网络(Wi-Fi) */
     var audioHeld: Boolean = false,
+    /** 这一轮音频传到了上限([Syncer] 的 audioBudgetBytes),还有没传的:接着排一轮,别等半小时一次的定时 */
+    var audioMore: Boolean = false,
     /** 这次的应答里有走中继的 */
     var relayed: Boolean = false,
     /** 从电脑取回、收下的笔记和页面(电脑写的,§4c) */
@@ -107,7 +109,7 @@ class Syncer(
     /** 正在录的那一片:不交 */
     private val currentCaptureId: () -> String? = { null },
     /** 这一轮音频最多传多少字节(别的留给下一轮) */
-    private val audioBudgetBytes: Long = 200L * 1024 * 1024,
+    private val audioBudgetBytes: Long = AUDIO_BUDGET_BYTES,
     /** 刚结束这么久之内的采集先不交:迟到的实时段还会写进来 */
     private val settleMs: Long = SETTLE_MS,
     /** 这一刻允许交什么(看现在的网络和设置) */
@@ -343,12 +345,17 @@ class Syncer(
 
     private suspend fun pushAudio(report: SyncReport, maxChunk: Int) {
         var budget = audioBudgetBytes
-        while (budget > 0) {
+        while (true) {
+            if (budget <= 0) {
+                // 这一轮的量用完了:还有没传的就说一声,调用的接着排下一轮
+                report.audioMore = dao.capturesNeedingAudio(currentCaptureId().orEmpty(), 1).isNotEmpty()
+                return
+            }
             val caps = dao.capturesNeedingAudio(currentCaptureId().orEmpty(), 5)
             if (caps.isEmpty()) return
             var progressed = false
             for (c in caps) {
-                if (budget <= 0) return
+                if (budget <= 0) break
                 val audio = readAudio(c)
                 if (audio == null) {
                     Logger.w(TAG, "音频读不出来,跳过这一段")
@@ -436,6 +443,9 @@ class Syncer(
 
         /** 一段录音结束后等这么久再交它的文字(晚到的转写、重转改动跟着一起交) */
         const val SETTLE_MS = 2 * 60_000L
+
+        /** 一轮最多传多少音频;剩下的由 [SyncJob.scheduleContinue] 马上接着排的下一轮传 */
+        const val AUDIO_BUDGET_BYTES = 200L * 1024 * 1024
         /** 一批 JSON 的上限(字符数;中文一个字符三个字节,直连那条路一次最多 2 MB) */
         private const val MAX_JSON_CHARS = 300_000
 

@@ -481,6 +481,18 @@ class MainActivity : ComponentActivity() {
                         "路=${st.lastRoute};还没交的:采集 ${st.pendingCaptures}、音频 ${st.pendingAudio}(约 ${st.pendingAudioBytes / 1024} KB)、笔记 ${st.pendingNotes}")
                 }
             }
+            "sync_debug" -> {
+                // 只在模拟器上:--el budget N 一轮音频上限(0 = 200 MB);--el charging_again_ms M 插电任务隔多久再跑(0 = 15 分钟)
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) {
+                    Logger.w(TAG, "sync_debug: 只在模拟器上")
+                } else {
+                    val e = getSharedPreferences("sync_debug", MODE_PRIVATE).edit()
+                    if (intent.hasExtra("budget")) e.putLong("audio_budget", intent.getLongExtra("budget", 0L))
+                    if (intent.hasExtra("charging_again_ms")) e.putLong("charging_again_ms", intent.getLongExtra("charging_again_ms", 0L))
+                    e.apply()
+                    Logger.i(TAG, "sync_debug: 改好了")
+                }
+            }
             "computer_add" -> {
                 // 只在模拟器上:认一台电脑。设备码是钥匙,放在 App 自己的 files 目录下的文件里(--es code_file 文件名),读完删掉
                 if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) {
