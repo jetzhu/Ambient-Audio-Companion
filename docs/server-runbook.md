@@ -45,6 +45,8 @@ bash companion/link-service/install.sh stop
 bash companion/link-service/install.sh install         # install or UPGRADE (see below)
 ```
 
+- **Short command:** `install` also puts `aac` in `~/.local/bin`. `aac status`, `aac logs 100`, `aac restart` work like the lines above,
+  and `aac <anything else>` is `install.sh admin <anything else>` (e.g. `aac devices list`, `aac people add <name>`). `aac help` lists them.
 - **After changing code in the repository**, run `install` again. The services run the copy in `~/srv/aac-link`, not the repository.
   `install` copies the code, updates dependencies, and restarts both services.
 - **A restart cuts phones off for a few seconds.** They reconnect on their own.
@@ -77,13 +79,30 @@ bash companion/link-service/install.sh admin usage            # disk use and cou
 
 ### 3.1 Pairing a phone with this PC (QR code)
 
-1. On the PC, create a device code for the person and show it as a QR code in the terminal:
+The phone's **设置 → 我的电脑** page shows these steps and the command, with copy and "send to myself" buttons.
+
+1. On the PC, open **AAC · 添加手机** from the app menu, or run in a terminal:
 
    ```bash
-   bash companion/link-service/install.sh admin devices add <person> --qr
+   aac pair                       # or: aac pair <person> --name "<device name>"
    ```
 
-   Other ways to hand over the same code:
+   It asks which person the phone is for (none asked when there is only one; you can also add a new person there),
+   suggests a device name, shows the QR code, and waits. When the phone connects it clears the code from the screen
+   and says **已连上**. Ctrl-C cancels and revokes the code.
+2. On the phone: **设置 → 我的电脑 → 扫码添加电脑**, scan, and check that the computer and person shown are right.
+3. Press **立即同步** once on the phone.
+
+**Every device code must be used within 15 minutes.** A code no phone has connected with by then stops working on its own,
+so a code left on a screen, in a file or in terminal history doesn't stay a key. `devices list` shows codes still waiting.
+
+The older command still works, for scripts or when you need a file instead of a QR on screen:
+
+   ```bash
+   aac devices add <person> --qr          # = bash companion/link-service/install.sh admin devices add <person> --qr
+   ```
+
+   Ways to hand over that code:
 
    | Option | What you get |
    |---|---|
@@ -93,11 +112,9 @@ bash companion/link-service/install.sh admin usage            # disk use and cou
    | `--print` | The code printed as text. Avoid this in a shared or recorded terminal. |
    | `--name <device name>` | Names the device (default: "<person>的手机"). Shown in `devices list` and used by `devices revoke`. |
 
-2. On the phone: **设置 → 我的电脑 → 扫码添加电脑**, scan the code (or paste it), and check that the computer and person shown are right.
-3. On the phone, under 我的电脑, check that it says it hands records to that person, then press **立即同步** once.
-4. Clear the terminal (or delete the file).
+   Then scan or paste it on the phone as above, and clear the terminal (or delete the file).
 
-Each code works for one device. For a second phone, run `devices add` again; both phones then sync into the same archive.
+Each code works for one device. For a second phone, run `aac pair` again; both phones then sync into the same archive.
 
 The phone reaches the PC from anywhere (home Wi-Fi, office, mobile data) through the meeting point. On Wi-Fi it uses a direct path when it can.
 Audio only syncs on unmetered networks such as Wi-Fi. Text waits for Wi-Fi too, unless the person allows mobile data in 我的电脑.

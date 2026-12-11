@@ -8,6 +8,9 @@
 #   bash companion/link-service/install.sh admin people|devices|usage …   管理成员和设备(读 link.env 里的碰头点设置,好生成设备码)
 #   bash companion/link-service/install.sh restart | stop | logs [行数] [frontdoor] | uninstall
 #
+# install 还装一个短命令 ~/.local/bin/aac(aac pair 加手机、aac status、aac devices list …,
+# 就是这个脚本的 admin / status 等)和应用菜单里的「AAC · 添加手机」(开一个终端窗口跑 aac pair)。
+#
 # 第一次 install 之前,把设置写进 $AAC_LINK_DEST/link.env 和 frontdoor.env(install 会建只有自己能读的模板):
 #   link.env:      AAC_LINK_MAILBOX=https://<你的域名>/aac-mailbox
 #                  AAC_LINK_FRONTDOOR=https://127.0.0.1:8765      (转给前门;不设就照旧直接转给 AAC_LINK_UPSTREAM)
@@ -107,7 +110,52 @@ cmd_install() {
     journalctl --user -u "$UNIT" -n 30 --no-pager 2>/dev/null | grep -q "已经在碰头点上等着" && break
     sleep 0.5
   done
+  install_shortcuts
   cmd_status
+}
+
+BIN="$HOME/.local/bin/aac"
+DESKTOP="$HOME/.local/share/applications/aac-add-phone.desktop"
+
+# 短命令 aac 和应用菜单里的「AAC · 添加手机」:加手机不用记长命令、不用翻手册
+install_shortcuts() {
+  mkdir -p "$(dirname "$BIN")" "$(dirname "$DESKTOP")"
+  cat > "$BIN" <<WRAP
+#!/usr/bin/env bash
+# AAC 的短命令(由 companion/link-service/install.sh install 生成;仓库搬了家就再跑一次 install)
+I="$HERE/install.sh"
+case "\${1:-help}" in
+  install|status|restart|stop|logs|uninstall) exec bash "\$I" "\$@" ;;
+  pair-window)
+    # 应用菜单里点开的那个窗口:加完等人看清楚再关
+    shift; bash "\$I" admin pair "\$@"; echo; read -rp "按回车关掉这个窗口…" _ ;;
+  help|-h|--help)
+    echo "aac pair [成员] [--name 名字]   加一部手机:显示二维码,等手机扫完连上来"
+    echo "aac status | restart | logs [行数] [frontdoor]"
+    echo "aac devices list | revoke <名字或编号>    aac people list | add <名字>    aac usage    aac mail …"
+    echo "(就是 bash $HERE/install.sh admin …;详见 docs/server-runbook.md)" ;;
+  *) exec bash "\$I" admin "\$@" ;;
+esac
+WRAP
+  chmod 755 "$BIN"
+  # 二维码要大约 75 列 × 45 行:默认的 80×24 放不下,所以自己开一个够大的窗口
+  local exec_line="$BIN pair-window"
+  if command -v gnome-terminal >/dev/null; then exec_line="gnome-terminal --geometry=90x52 --title=AAC·添加手机 -- $BIN pair-window"
+  elif command -v x-terminal-emulator >/dev/null; then exec_line="x-terminal-emulator -geometry 90x52 -e $BIN pair-window"; fi
+  cat > "$DESKTOP" <<DESK
+[Desktop Entry]
+Type=Application
+Name=AAC · 添加手机
+Name[en]=AAC · Add a phone
+Comment=给这台电脑加一部手机:显示二维码,手机扫完就连上
+Comment[en]=Link a phone to this PC: shows a QR code for the phone to scan
+Exec=$exec_line
+Icon=phone
+Terminal=false
+Categories=Utility;
+DESK
+  command -v update-desktop-database >/dev/null && update-desktop-database -q "$(dirname "$DESKTOP")" 2>/dev/null || true
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) say "注意:$HOME/.local/bin 不在 PATH 里,aac 要写全路径 $BIN";; esac
 }
 
 cmd_status() {
@@ -149,7 +197,7 @@ case "${1:-status}" in
   admin)     shift
              # 设备码要碰头点的设置:从 link.env 读(不显示)
              ( set -a; . "$DEST/link.env"; set +a; cd "$DEST" && .venv/bin/python -m aac_companion "$@" ) ;;
-  uninstall) sc disable --now "$UNIT" "$FRONT" 2>/dev/null || true; rm -f "$UNIT_DIR/$UNIT" "$UNIT_DIR/$FRONT"; sc daemon-reload
+  uninstall) sc disable --now "$UNIT" "$FRONT" 2>/dev/null || true; rm -f "$UNIT_DIR/$UNIT" "$UNIT_DIR/$FRONT" "$BIN" "$DESKTOP"; sc daemon-reload
              say "服务已去掉。装的那份在 $DEST(里面的 link.env 有自己的设置),不要了可以自己删。" ;;
-  *) die "用法: install.sh install|status|admin …|restart|stop|logs [行数] [frontdoor]|uninstall" ;;
+  *) die "用法: install.sh install|status|admin …|restart|stop|logs [行数] [frontdoor]|uninstall(装好以后有短命令 aac,aac help 看用法)" ;;
 esac

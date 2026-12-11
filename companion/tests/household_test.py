@@ -231,6 +231,50 @@ def test_frontdoor(model: FakeModel) -> None:
     check("名单外的路径不转(404)", c.get("/v1/../admin", headers=auth).status_code in (404, 401)
           and c.get("/v1/admin", headers=auth).status_code == 404)
 
+    # ---- 设备码 15 分钟内要用上 ----
+    fresh, fkey = reg.add_device(mom.id, "妈妈的平板", claim_within_s=900)
+    check("新发的码:还没人用时也认(在时限里)", reg.device_by_token(http_token_of(fkey)) is not None and fresh.claim_by is not None)
+    r = c.get("/v1/whoami", headers={"Authorization": f"Bearer {http_token_of(fkey)}"})
+    reg.refresh(force=True)
+    check("第一次连上来:不再有时限", r.status_code == 200 and reg.devices[fresh.id].claim_by is None)
+    stale, skey = reg.add_device(mom.id, "妈妈的旧手机", claim_within_s=900)
+    data = json.loads((d / "devices.json").read_text())
+    for x in data["devices"]:
+        if x["id"] == stale.id:
+            x["claim_by"] = time.time() - 1                 # 假装 15 分钟过去了
+    (d / "devices.json").write_text(json.dumps(data))
+    reg.refresh(force=True)
+    check("到时没人用:前门不认", c.get("/v1/whoami", headers={"Authorization": f"Bearer {http_token_of(skey)}"}).status_code == 401)
+    check("……也不在碰头点上替它等着", stale.id not in [x.id for x in reg.link_devices()])
+    data["devices"][0]["future_field"] = 1                  # 新版本多写的字段,老版本读得了
+    (d / "devices.json").write_text(json.dumps(data))
+    check("名单里多了不认识的字段也读得了", Registry(d).device_by_token(http_token_of(key)) is not None)
+
+    from aac_companion import admin
+    wait = reg.add_device(mom.id, "等着的手机", claim_within_s=900)[0]
+    calls = []
+
+    def fake_sleep(_s):
+        calls.append(1)
+        if len(calls) == 2:
+            Registry(d).mark_claimed(wait.id)                # 另一个进程(前门)认出了它
+    check("pair 等到手机连上来", admin.wait_claimed(reg, wait.id, sleep=fake_sleep) == "claimed" and len(calls) == 2)
+    gone = reg.add_device(mom.id, "作废的手机", claim_within_s=900)[0]
+    Registry(d).revoke_device(gone.id)
+    check("pair 等着时码在别处作废了", admin.wait_claimed(reg, gone.id, sleep=lambda _s: None) == "revoked")
+    short = reg.add_device(mom.id, "过期的手机", claim_within_s=0.05)[0]
+    check("pair 等到时限", admin.wait_claimed(reg, short.id, sleep=lambda _s: time.sleep(0.03)) == "expired")
+
+    import io
+    two = Registry(tmpdir(), computer_name="两人电脑")
+    a, b = two.add_person("甲"), two.add_person("乙")       # 加上升级时自动建的「两人电脑」,一共 3 个
+    check("pair:好几个成员时按数字选", admin.pick_person(two, None, io.StringIO("x\n3\n"), io.StringIO()).id == b.id)
+    newp = admin.pick_person(two, None, io.StringIO("n\n丙\n"), io.StringIO())
+    check("pair:也能当场加新成员", newp.name == "丙" and two.find_person("丙") is not None)
+    one = Registry(tmpdir(), computer_name="一人电脑")      # 只有自动建的那一个
+    check("pair:只有一个成员就是 ta,不用问", admin.pick_person(one, None, io.StringIO(""), io.StringIO()).name == "一人电脑")
+    check("pair:给了名字就按名字找", admin.pick_person(two, "甲", io.StringIO(""), io.StringIO()).id == a.id)
+
     via_link = {LINK_AUTH_HEADER: link_auth, LINK_DEVICE_HEADER: phone.id}
     r = c.get("/v1/whoami", headers=via_link)
     check("直连服务转来的(本机、带对了那串字):按它认出的设备算", r.status_code == 200 and r.json()["person"] == "妈妈")

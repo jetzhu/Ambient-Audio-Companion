@@ -44,6 +44,7 @@ import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.sync.ArchiveLevel
 import com.jetzhu.aac.sync.ComputerCheck
 import com.jetzhu.aac.sync.NetKind
+import com.jetzhu.aac.sync.PairCommand
 import com.jetzhu.aac.sync.SyncRunner
 import com.jetzhu.aac.sync.SyncStatus
 import com.journeyapps.barcodescanner.ScanContract
@@ -116,11 +117,32 @@ fun ComputerSettingsSection(showTitle: Boolean = true) {
         }
     } else {
         Text(stringResource(R.string.computer_desc), style = small, color = dim)
+        // 第 1 步:电脑上要做的事就写在这里(不用翻手册);命令带上这部手机的名字,能复制、能分享给自己
+        val pairCmd = remember { PairCommand.forThisPhone(context) }
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        Text(stringResource(R.string.computer_step1), style = small)
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(pairCmd, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                modifier = Modifier.testTag("computer_pair_cmd"))
+        }
+        Row {
+            TextButton(onClick = {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(pairCmd))
+                android.widget.Toast.makeText(context, R.string.computer_cmd_copied, android.widget.Toast.LENGTH_SHORT).show()
+            }, modifier = Modifier.testTag("computer_cmd_copy")) { Text(stringResource(R.string.computer_cmd_copy)) }
+            TextButton(onClick = {
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(android.content.Intent.EXTRA_TEXT, pairCmd)
+                context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }, modifier = Modifier.testTag("computer_cmd_share")) { Text(stringResource(R.string.computer_cmd_share)) }
+        }
+        Text(stringResource(R.string.computer_step2), style = small)
         OutlinedButton(
             onClick = { problem = null; scanner.launch(LinkCodeScan.options(scanPrompt)) },
             enabled = !checking,
             modifier = Modifier.fillMaxWidth().testTag("computer_scan"),
         ) { Text(stringResource(R.string.computer_scan)) }
+        Text(stringResource(R.string.computer_step3), style = small, color = dim)
         OutlinedTextField(
             value = code,
             onValueChange = { code = it.trim(); problem = null },

@@ -7,8 +7,12 @@
     python -m aac_companion people remove <成员> [--export 文件.zip | --no-export] [--confirm <成员名字>]
                                     作废这个成员的全部设备,抹掉 ta 的归档(先删密钥再删文件),再从名单里去掉。
                                     有归档时先问要不要导出,再要你输入 ta 的名字确认;不在终端里跑时要带齐这几个参数
+    python -m aac_companion pair [<成员>] [--name 名字]
+                                    加一部手机,一步步来:选成员(只有一个就是 ta)、起名字、在屏幕上显示二维码,
+                                    等手机扫完连上来就清掉二维码、说「已连上」。15 分钟没人用,码作废(装好的常驻服务里就是 aac pair)
     python -m aac_companion devices add <成员> [--name 名字] [--qr | --qr-png 文件 | --print]
-                                    给成员加一台设备,发一个设备码(aaclink2.…)。默认写到 data/device-code.txt
+                                    给成员加一台设备,发一个设备码(aaclink2.…)。默认写到 data/device-code.txt。
+                                    15 分钟内要有手机用它连上来,不然作废
     python -m aac_companion devices list
     python -m aac_companion devices revoke <设备名或编号>        这台设备在所有路上马上失效
     python -m aac_companion devices revoke <浏览器编号>          网页访问登录过的浏览器也在 devices list 里,一样能作废
@@ -29,8 +33,10 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import sys
+import time
 from datetime import datetime
 
 from pathlib import Path
@@ -208,6 +214,141 @@ def usage(reg: Registry) -> int:
     return 0
 
 
+CLAIM_WITHIN_S = 15 * 60          # 设备码发出去以后多久内要用上
+
+
+def _device_code(reg: Registry, person, name: str):
+    """给成员加一台设备,做出设备码。返回 (设备, 设备码);碰头点等设置不全时抛 ValueError。"""
+    from .link import linkcode
+    from .link.service import load_settings
+    settings = load_settings(DATA_DIR)
+    cfg = load()
+    device, key = reg.add_device(person.id, name, claim_within_s=CLAIM_WITHIN_S)
+    code = linkcode.make_device_code(settings.mailbox, key, settings.stun_public, settings.invite,
+                                     settings.stun_own, cfg.instance_id, cfg.name)
+    return device, code
+
+
+def _ask(prompt: str, stdin, out) -> str:
+    out.write(prompt)
+    out.flush()
+    line = stdin.readline()
+    if not line:
+        raise EOFError
+    return line.strip()
+
+
+def pick_person(reg: Registry, ref: str | None, stdin, out):
+    """成员:给了就按名字找;只有一个就是 ta;好几个就列出来让人选,也可以新建一个。"""
+    if ref:
+        p = reg.find_person(ref)
+        if p is None:
+            raise ValueError(f"没有叫「{ref}」的成员(people list 看有哪些)")
+        return p
+    people = list(reg.people.values())
+    if len(people) == 1:
+        return people[0]
+    if people:
+        out.write("这部手机算在谁名下?\n")
+        for i, p in enumerate(people, 1):
+            out.write(f"  {i}. {p.name}\n")
+        out.write("  n. 新成员\n")
+        while True:
+            got = _ask("选一个:", stdin, out).lower()
+            if got.isdigit() and 1 <= int(got) <= len(people):
+                return people[int(got) - 1]
+            if got == "n":
+                break
+            out.write("输入上面的数字,或者 n\n")
+    while True:
+        name = _ask("新成员的名字:", stdin, out)
+        if name:
+            p = reg.add_person(name)
+            out.write(f"加了成员「{p.name}」。\n")
+            return p
+
+
+def wait_claimed(reg: Registry, device_id: str, tick=None, sleep=time.sleep, step: float = 1.0) -> str:
+    """等这台设备第一次连上来。返回 claimed(连上了)、expired(到时没人用)、revoked(在别处作废了)。
+    tick(还剩几秒) 每一步调一次,用来更新倒计时。Ctrl-C 由调用的人接。"""
+    while True:
+        reg.refresh()
+        d = reg.devices.get(device_id)
+        if d is None or d.revoked is not None:
+            return "revoked"
+        if d.claim_by is None:
+            return "claimed"
+        left = d.claim_by - time.time()
+        if left <= 0:
+            return "expired"
+        if tick:
+            tick(left)
+        sleep(step)
+
+
+def pair(reg: Registry, argv: list[str], stdin=None, out=None) -> int:
+    """aac pair:选成员、起名字、显示二维码、等手机连上来。要在终端里跑。"""
+    from .link import qr
+    stdin, out = stdin or sys.stdin, out or sys.stdout
+    if not (stdin.isatty() and out.isatty()):
+        print("pair 要在终端窗口里跑(它会显示二维码,等手机连上来)。不在终端里:devices add <成员> --print", file=sys.stderr)
+        return 2
+    ref = argv[0] if argv and not argv[0].startswith("--") else None
+    try:
+        person = pick_person(reg, ref, stdin, out)
+        name = _opt(argv, "--name")
+        if not name:
+            default = f"{person.name}的手机"
+            name = _ask(f"给这部手机起个名字(丢了手机时按它作废)[{default}]:", stdin, out) or default
+    except EOFError:
+        out.write("\n没加。\n")
+        return 1
+    if any(d.name == name and d.active for d in reg.devices.values()):
+        out.write(f"「{name}」这个名字已经有一台在用的设备了,换一个(或者先 devices revoke 掉旧的)。\n")
+        return 2
+    cols, rows = shutil.get_terminal_size()
+    try:
+        device, code = _device_code(reg, person, name)
+    except ValueError as exc:
+        print(f"错误: {exc}\n(设备码要碰头点等设置;常驻服务的用 aac pair 或 bash link-service/install.sh admin pair)", file=sys.stderr)
+        return 2
+    need_cols, need_rows = qr.needed_size(code)
+    if cols < need_cols or rows < need_rows + 4:
+        reg.revoke_device(device.id)
+        out.write(f"终端窗口太小:二维码要 {need_cols} 列 × {need_rows + 4} 行,现在是 {cols} × {rows}。"
+                  f"把窗口拉大(或者字号调小)再运行一次。\n")
+        return 3
+    lines = qr.half_block_lines(code)
+    out.write("\x1b[?1049h\x1b[H\x1b[2J")                 # 另一块屏幕:退出时二维码不留在终端历史里
+    result = "cancelled"
+    try:
+        out.write(f"给「{person.name}」加手机「{name}」。在手机上:设置 →「我的电脑」→「扫码添加电脑」,扫下面的二维码。\n")
+        out.write("它是钥匙,别让别人拍到。只能用一次。\n")
+        out.write("\n".join(lines) + "\n")
+        out.flush()
+
+        def tick(left: float) -> None:
+            m, s_ = divmod(int(left), 60)
+            out.write(f"\r等手机连上来… 还剩 {m}:{s_:02d}(Ctrl-C 取消)  ")
+            out.flush()
+        try:
+            result = wait_claimed(reg, device.id, tick)
+        except KeyboardInterrupt:
+            result = "cancelled"
+    finally:
+        out.write("\x1b[?1049l")
+        out.flush()
+    if result == "claimed":
+        out.write(f"已连上:「{name}」,算在「{person.name}」名下。手机上接着按提示同意,就开始同步了。\n")
+        return 0
+    if result != "revoked":
+        reg.revoke_device(device.id)
+    out.write({"expired": f"{CLAIM_WITHIN_S // 60} 分钟里没有手机用这个码,它已经作废。要加就再运行一次。\n",
+               "revoked": "这个码在别处被作废了。\n",
+               "cancelled": "取消了,这个码已经作废。\n"}[result])
+    return 1
+
+
 def devices(reg: Registry, argv: list[str]) -> int:
     cmd = argv[0] if argv else "list"
     if cmd == "add" and len(argv) >= 2 and not argv[1].startswith("--"):
@@ -217,20 +358,16 @@ def devices(reg: Registry, argv: list[str]) -> int:
             return 2
         name = _opt(argv, "--name") or f"{person.name}的手机"
         qr_png = _opt(argv, "--qr-png")
+        from .link import qr
         try:
-            from .link.service import load_settings
-            settings = load_settings(DATA_DIR)
+            device, code = _device_code(reg, person, name)
         except ValueError as exc:
             print(f"错误: {exc}\n(设备码要碰头点等设置;常驻服务的用 bash link-service/install.sh admin …)", file=sys.stderr)
             return 2
-        from .link import linkcode, qr
         cfg = load()
-        device, key = reg.add_device(person.id, name)
-        code = linkcode.make_device_code(settings.mailbox, key, settings.stun_public, settings.invite,
-                                         settings.stun_own, cfg.instance_id, cfg.name)
         print(f"给「{person.name}」加了设备「{device.name}」(编号 {device.id[:8]})。"
-              f"用这个码的手机,记录交给这台电脑「{cfg.name}」,算在「{person.name}」名下;手机上会先显示这两个名字让人确认。",
-              file=sys.stderr)
+              f"用这个码的手机,记录交给这台电脑「{cfg.name}」,算在「{person.name}」名下;手机上会先显示这两个名字让人确认。"
+              f"{CLAIM_WITHIN_S // 60} 分钟内要有手机用它连上来,不然作废。", file=sys.stderr)
         print("在手机上:设置 →「我的电脑」→ 扫码添加电脑(或粘贴设备码)。", file=sys.stderr)
         if qr_png:
             qr.save_png(code, qr_png)
@@ -250,7 +387,16 @@ def devices(reg: Registry, argv: list[str]) -> int:
         shared = False
         for d in reg.devices.values():
             owner = reg.people.get(d.person)
-            state = f"作废于 {d.revoked[:10]}" if d.revoked else ("成员已去掉" if owner is None else "有效")
+            if d.revoked:
+                state = f"作废于 {d.revoked[:10]}"
+            elif d.unclaimed_expired:
+                state = "没有手机用它连上来,码过期作废"
+            elif owner is None:
+                state = "成员已去掉"
+            elif d.claim_by is not None:
+                state = f"等手机用码连上来(还剩 {max(0, int((d.claim_by - time.time()) // 60))} 分钟)"
+            else:
+                state = "有效"
             kind = {LEGACY_LINK: "  旧式:整台电脑共用的直连密钥", LEGACY_TOKEN: "  旧式:PIN 配对的 token"}.get(d.kind, "")
             if d.kind == LEGACY_LINK and d.active:
                 shared = True
@@ -360,6 +506,8 @@ def main(argv: list[str]) -> int:
             return people(reg, argv[1:])
         if argv[0] == "devices":
             return devices(reg, argv[1:])
+        if argv[0] == "pair":
+            return pair(reg, argv[1:])
         if argv[0] == "usage":
             return usage(reg)
         if argv[0] == "mail":

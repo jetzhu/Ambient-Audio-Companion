@@ -24,7 +24,7 @@ import socket
 import stat
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -85,14 +85,20 @@ class Device:
     token: str | None = None          # 只有 legacy-token 有:升级前发的 token 原文
     created: str = field(default_factory=now_iso)
     revoked: str | None = None
+    claim_by: float | None = None     # 设备码发出去以后要在这之前(epoch 秒)第一次连上来,不然作废;连上过就是 None
 
     @property
     def legacy(self) -> bool:
         return self.kind in (LEGACY_TOKEN, LEGACY_LINK)
 
     @property
+    def unclaimed_expired(self) -> bool:
+        """发了码,到时候还没有手机拿它连上来:这个码不再认(扫过屏幕、留在终端历史里的码不会一直有效)。"""
+        return self.claim_by is not None and time.time() > self.claim_by
+
+    @property
     def active(self) -> bool:
-        return self.revoked is None
+        return self.revoked is None and not self.unclaimed_expired
 
     def http_token(self) -> str | None:
         if self.kind == LEGACY_TOKEN:
@@ -174,7 +180,8 @@ class Registry:
         people = json.loads(self.people_path.read_text(encoding="utf-8")) if self.people_path.exists() else {}
         devices = json.loads(self.devices_path.read_text(encoding="utf-8")) if self.devices_path.exists() else {}
         self.people = {p["id"]: Person(**p) for p in people.get("people", [])}
-        self.devices = {d["id"]: Device(**d) for d in devices.get("devices", [])}
+        known = {f.name for f in fields(Device)}       # 新版本多写的字段,老版本读的时候跳过
+        self.devices = {d["id"]: Device(**{k: v for k, v in d.items() if k in known}) for d in devices.get("devices", [])}
         self._by_token = {}
         for d in self.devices.values():
             if d.active and d.person in self.people:
@@ -252,17 +259,29 @@ class Registry:
             self._save()
             return p
 
-    def add_device(self, person_id: str, name: str, kind: str = KIND_PHONE) -> tuple[Device, str]:
-        """加一台设备,返回 (设备, 钥匙)。钥匙只在这时候给出去(装进设备码或 PIN 配对的应答)。"""
+    def add_device(self, person_id: str, name: str, kind: str = KIND_PHONE,
+                   claim_within_s: float | None = None) -> tuple[Device, str]:
+        """加一台设备,返回 (设备, 钥匙)。钥匙只在这时候给出去(装进设备码或 PIN 配对的应答)。
+        claim_within_s:给了就要在这么多秒内有手机拿它第一次连上来,不然这台设备作废(设备码用的;PIN 配对当场就连着,不用)。"""
         with _FileLock(self._lock_path):
             self.refresh()
             if person_id not in self.people:
                 raise ValueError("没有这个成员")
             key = new_key()
-            d = Device(device_id_of(key), person_id, name.strip() or "手机", kind=kind, key=key)
+            d = Device(device_id_of(key), person_id, name.strip() or "手机", kind=kind, key=key,
+                       claim_by=time.time() + claim_within_s if claim_within_s else None)
             self.devices[d.id] = d
             self._save()
             return d, key
+
+    def mark_claimed(self, device_id: str) -> None:
+        """这台设备第一次连上来了:不再有「到时候没人认就作废」。只有前门在认出设备时调。"""
+        with _FileLock(self._lock_path):
+            self.refresh()
+            d = self.devices.get(device_id)
+            if d is not None and d.claim_by is not None and d.active:
+                d.claim_by = None
+                self._save()
 
     def revoke_device(self, device_id: str) -> Device:
         with _FileLock(self._lock_path):

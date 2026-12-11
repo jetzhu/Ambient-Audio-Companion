@@ -198,6 +198,9 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         if found is None:
             raise _Unauthorized()
         try:
+            if found[0].claim_by is not None:
+                registry.mark_claimed(found[0].id)        # 设备码第一次被用上:不再到时作废
+                log.info("设备第一次连上来了:%s(%s)", found[0].name, found[0].id[:8])
             registry.mark_seen(found[0].id)
         except OSError:
             pass
