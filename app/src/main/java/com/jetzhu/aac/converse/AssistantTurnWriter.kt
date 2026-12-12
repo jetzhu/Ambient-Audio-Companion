@@ -68,7 +68,12 @@ class AssistantTurnWriter(
     /** 要停下了(在 [SpeechOut.stop] 之前调):还有没念完的,就只记念到的 */
     fun onStopped() {
         if (!SpeechOut.speaking.value) return
-        synchronized(this) { interrupted = true; dirty = true }
+        val nothingSaid = synchronized(this) { interrupted = true; dirty = true; played.isEmpty() }
+        if (nothingSaid) {
+            // 一句都没念出来就停了:之前按"整段"存过的那一行删掉(正在念的那半句播停时还会再存)
+            scope.launch { lock.withLock { try { RecordStore.get(app).dropAssistantTurn(id) } catch (ex: Exception) { Logger.w(TAG, "删 AAC 的话出错: ${ex.javaClass.simpleName}") } } }
+            return
+        }
         save()
     }
 

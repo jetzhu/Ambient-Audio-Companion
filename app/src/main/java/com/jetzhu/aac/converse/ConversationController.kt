@@ -150,6 +150,13 @@ object ConversationController {
     /** 这条线里的下一轮(从 1 起) */
     @Synchronized private fun nextSeq(threadId: String): Int = (seqs[threadId] ?: 0).plus(1).also { seqs[threadId] = it }
 
+    /** 开口打断:在途文字至少两个字(词),而且不是 AAC 自己正在念的话(文字过滤) */
+    private fun bargeIn(interim: String): Boolean {
+        if (EchoTextFilter.tokens(interim).size < 2) return false
+        val now = System.currentTimeMillis()
+        return EchoTextFilter.judge(interim, SpeechOut.spokenAround(now - 5_000, now)) == EchoTextFilter.Verdict.Keep
+    }
+
     fun stopSpeaking() { val ch = events; if (ch != null) ch.trySend(Event.StopSpeaking) else SpeechOut.stop() }
 
     private suspend fun run(app: Context, ch: Channel<Event>, byHotWord: Boolean = false) {
@@ -178,7 +185,11 @@ object ConversationController {
         var lastTick = startedAt
 
         ConversationFeed.attach(sink)
-        Logger.i(TAG, "对话开始,等识别器")
+        // 回声消除(C7):开着时 AAC 出声也照常识别(吃消过回声的那一份),可以开口打断;关着时半双工
+        val echoOn = ApiKeyStore.isConvEchoCancel(app)
+        val canceller = if (echoOn) EchoCanceller(PlaybackTap::fill) else null
+        if (canceller != null) { ConversationFeed.setEchoStage(canceller); SpeechOut.echoCancelling = true }
+        Logger.i(TAG, "对话开始,等识别器" + if (echoOn) "(回声消除开着)" else "")
         var live = false   // 识别器真的在听了(刚开始录音时它要先载入,模拟器上要十来秒)
         var heardUpTo = 0L  // 识别器处理到的那一帧的采集时刻:10 秒的钟按它走,识别落后时钟也跟着慢
         var lastVoiceEventAt = 0L
@@ -204,7 +215,7 @@ object ConversationController {
                     is Event.Interim -> {
                         lastInterim = e.text
                         detector.onInterim(e.text, System.currentTimeMillis())
-                        if (!thinking && !collecting && detector.started && e.text.isNotBlank()) _state.value = State.Hearing(e.text)
+                        if (!thinking && !answering && !collecting && detector.started && e.text.isNotBlank()) _state.value = State.Hearing(e.text)
                     }
                     is Event.Sentence -> if (!ignoreSentences && !thinking && (detector.started || collecting)) sentences += e.text
                     is Event.Speaking -> {
@@ -241,6 +252,18 @@ object ConversationController {
                             scope.launch { ConversationFeed.flush(); ch.trySend(Event.FlushDone(supported = true, drop = true)) }
                             continue
                         }
+                        // 回声消除开着、回答已经出完、AAC 还在念:有人开口(而且说的不是 AAC 自己的话)就停下来听
+                        if (canceller != null && answering && !thinking && !collecting) {
+                            detector.onVoice(e.speech, e.at)
+                            if (detector.started && bargeIn(lastInterim)) {
+                                Logger.i(TAG, "开口打断(回声衰减 ${"%.0f".format(canceller.erleDb)} dB)")
+                                writer?.onStopped()
+                                SpeechOut.stop()
+                                answering = false
+                                _state.value = State.Hearing(lastInterim)
+                            }
+                            continue
+                        }
                         if (thinking || answering || collecting || ignoreSentences) continue
                         when (detector.onVoice(e.speech, e.at)) {
                             TurnDetector.Verdict.ENDED -> endTurn(drop = false)
@@ -262,6 +285,8 @@ object ConversationController {
                             continue
                         }
                         thinking = true
+                        // 这一轮的话已经取出来了:重新开始看有没有人开口(开口打断要从零看起)
+                        detector.reset(); lastInterim = ""
                         _state.value = State.Thinking
                         val locked = (app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
                         val recordsAllowed = !(locked && ApiKeyStore.isConvLockedChatOnly(app))
@@ -337,7 +362,8 @@ object ConversationController {
                 }
             }
         } finally {
-            ConversationFeed.detach(sink)
+            ConversationFeed.detach(sink); SpeechOut.echoCancelling = false
+            canceller?.let { c -> if (c.frames > 0) Logger.i(TAG, "回声消除:${c.frames} 帧,平均每帧 ${"%.2f".format(c.nanos / 1e6 / c.frames)} ms,回声衰减 ${"%.0f".format(c.erleDb)} dB,重来 ${c.resets} 次") }
             ticker.cancel()
             speakingWatch.cancel()
         }

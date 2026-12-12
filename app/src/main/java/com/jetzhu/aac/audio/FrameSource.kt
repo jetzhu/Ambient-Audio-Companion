@@ -34,6 +34,9 @@ object CaptureStats {
     val recognitionDropped = AtomicLong()
     /** AAC 自己出声时给识别的那一份换成了静音的帧数(半双工,第 8.2 节) */
     val recognitionGated = AtomicLong()
+    /** 文字过滤(第 8.4 节)丢掉的整段 / 去掉一截的段:AAC 自己的话被认成了有人说的 */
+    val echoTextDropped = AtomicLong()
+    val echoTextTrimmed = AtomicLong()
 
     fun snapshot(): Map<String, Long> = mapOf(
         "captured" to captured.get(), "sourceDropped" to sourceDropped.get(), "encoded" to encoded.get(),

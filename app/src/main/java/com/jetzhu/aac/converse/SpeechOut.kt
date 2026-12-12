@@ -64,8 +64,14 @@ object SpeechOut {
     @Volatile private var playingSince = 0L      // 正在播的那一句的开始时刻;0 = 没在播
     private val recent = ArrayDeque<LongArray>()  // 最近播过的 [开始, 结束]
 
-    /** 这一帧(采集时刻 [atMs])是不是在 AAC 出声的时候 */
-    fun gated(atMs: Long): Boolean {
+    /** 回声消除开着(C7):AAC 出声时识别照常,吃消过回声的那一份;闸不关 */
+    @Volatile var echoCancelling = false
+
+    /** 这一帧(采集时刻 [atMs])是不是在 AAC 出声的时候(回声消除开着时永远不关闸) */
+    fun gated(atMs: Long): Boolean = !echoCancelling && playing(atMs)
+
+    /** 这一刻 AAC 在不在出声(加尾音) */
+    fun playing(atMs: Long): Boolean {
         val since = playingSince
         if (since != 0L && atMs >= since - 100) return true
         synchronized(recent) { for (r in recent) if (atMs >= r[0] - 100 && atMs <= r[1] + TAIL_MS) return true }
@@ -74,12 +80,25 @@ object SpeechOut {
 
     init { com.jetzhu.aac.audio.ConversationFeed.playbackGate = ::gated }
 
-    private fun played(start: Long, end: Long) {
+    private val recentText = ArrayDeque<Triple<Long, Long, String>>()
+
+    private fun played(start: Long, end: Long, text: String) {
         synchronized(recent) {
             recent.addLast(longArrayOf(start, end))
             while (recent.size > 20) recent.removeFirst()
+            recentText.addLast(Triple(start, end, text))
+            while (recentText.size > 20) recentText.removeFirst()
         }
     }
+
+    /** [from]..[to] 前后各放宽 1 秒内 AAC 念过的话(文字过滤用,第 8.4 节);正在念的那句也算 */
+    fun spokenAround(from: Long, to: Long): List<String> = synchronized(recent) {
+        val out = recentText.filter { it.first <= to + 1_000 && it.second >= from - 1_000 }.map { it.third }.toMutableList()
+        nowSaying?.let { if (playingSince != 0L && playingSince <= to + 1_000) out += it }
+        out
+    }
+
+    @Volatile private var nowSaying: String? = null
 
     /** 最后一句播完(加尾音)的时刻;没播过 = 0 */
     fun lastEndMs(): Long = synchronized(recent) { recent.lastOrNull()?.get(1)?.plus(TAIL_MS) ?: 0L }
@@ -212,7 +231,13 @@ object SpeechOut {
             var start = 0L
             fun write(bytes: ByteArray, rate: Int) {
                 if (generation.get() != gen) return
-                val tr = track ?: newTrack(app, rate).also { track = it; current = it; it.play(); start = System.currentTimeMillis(); playingSince = start }
+                val tr = track ?: newTrack(app, rate).also {
+                    track = it; current = it; it.play(); start = System.currentTimeMillis(); playingSince = start
+                    nowSaying = item.text
+                    PlaybackTap.begin(it, start)
+                }
+                // 先记参考再写:写会阻塞到缓冲有空,那时前面的样本已经在出声
+                PlaybackTap.append(tr, bytes)
                 tr.write(bytes, 0, bytes.size)
                 frames += bytes.size / 2
             }
@@ -225,10 +250,15 @@ object SpeechOut {
             val tr = track ?: return false
             val rate = tr.sampleRate
             // 等到最后一个样本播完(或者被停掉)
-            while (generation.get() == gen && tr.playbackHeadPosition < frames && System.currentTimeMillis() - start < frames * 1000 / rate + 2_000) delay(20)
+            while (generation.get() == gen && tr.playbackHeadPosition < frames && System.currentTimeMillis() - start < frames * 1000 / rate + 2_000) {
+                PlaybackTap.refresh(tr)
+                delay(20)
+            }
             val end = System.currentTimeMillis()
+            PlaybackTap.end(tr)
             playingSince = 0L
-            played(start, end)
+            nowSaying = null
+            played(start, end, item.text)
             try { tr.stop() } catch (_: Exception) {}
             tr.release()
             if (current === tr) current = null
@@ -239,6 +269,7 @@ object SpeechOut {
             return !stopped
         } finally {
             playingSince = 0L
+            nowSaying = null
             file.delete()
         }
     }

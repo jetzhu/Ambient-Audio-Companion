@@ -81,6 +81,7 @@ object ApiKeyStore {
     private const val KEY_CONV_RECORDS_TEXT_ONLY = "conv_records_text_only" // 来自记录的回答外放时只显示文字(默认关)
     private const val KEY_CONV_HOTWORD_ON = "conv_hotword_on"           // 唤醒词(CONV-18;开关在「对话」页上,默认关)
     private const val KEY_CONV_HOTWORDS = "conv_hotwords"               // 唤醒词表:一行一种识别器会写成的样子
+    private const val KEY_CONV_ECHO_CANCEL = "conv_echo_cancel"         // 外放时开口打断(回声消除,C7;真机量过之前默认关)
     private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
@@ -384,6 +385,11 @@ object ApiKeyStore {
     fun isConvStartOnOpen(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_START_ON_OPEN, false)
 
     fun setConvStartOnOpen(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_START_ON_OPEN, on).apply() }
+
+    /** 回声消除(C7):开着时 AAC 外放说话的时候识别照常、可以开口打断;关着时 AAC 出声就不听(半双工) */
+    fun isConvEchoCancel(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_ECHO_CANCEL, false)
+
+    fun setConvEchoCancel(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_ECHO_CANCEL, on).apply() }
 
     /** 唤醒词开着(默认关):录音期间任何人说出它都会开始对话,熄屏时也一样 */
     fun isConvHotWordOn(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_HOTWORD_ON, false)

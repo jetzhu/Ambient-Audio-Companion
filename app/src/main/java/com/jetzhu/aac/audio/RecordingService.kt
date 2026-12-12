@@ -941,8 +941,17 @@ class RecordingService : Service() {
             // 段回调:从任意线程(sherpa 同步 / Google 主线程回调)都安全地异步写库。
             // 时间基准用这一路会话自己的开始时间(闭包里的 sessionStartMs),不读会变的成员变量:
             // 会话换了之后才回来的迟到段,时间不会被算到新会话头上
-            val onSeg: (LiveTranscriber.Seg) -> Unit = { seg ->
-                if (!discard.get()) {
+            val onSeg: (LiveTranscriber.Seg) -> Unit = { raw ->
+                // 文字过滤(第 8.4 节):和 AAC 出声重叠的段,和它那时念的话比;是 AAC 自己的话就不当成有人说的
+                val seg = if (raw.pending || raw.text.isBlank()) raw else {
+                    val said = com.jetzhu.aac.converse.SpeechOut.spokenAround(sessionStartMs + raw.startMs, sessionStartMs + raw.endMs)
+                    when (val v = com.jetzhu.aac.converse.EchoTextFilter.judge(raw.text, said)) {
+                        com.jetzhu.aac.converse.EchoTextFilter.Verdict.Keep -> raw
+                        com.jetzhu.aac.converse.EchoTextFilter.Verdict.Drop -> { CaptureStats.echoTextDropped.incrementAndGet(); null }
+                        is com.jetzhu.aac.converse.EchoTextFilter.Verdict.Trim -> { CaptureStats.echoTextTrimmed.incrementAndGet(); raw.copy(text = v.text) }
+                    }
+                }
+                if (seg != null && !discard.get()) {
                     serviceScope.launch { writeLiveSegment(seg, sessionStartMs) }
                     // 也给对话(有人接时);占位段没有可用的字
                     if (!seg.pending && seg.text.isNotBlank()) ConversationFeed.sink?.let { s ->

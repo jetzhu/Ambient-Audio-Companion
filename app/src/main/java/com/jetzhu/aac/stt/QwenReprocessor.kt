@@ -43,6 +43,9 @@ class QwenReprocessor(
      * 连续跑 [runOnce] 直到无待重转段(或非 Done 结果/达 [maxRounds])。返回累计处理段数。
      * @param shouldContinue 每轮前回调:返回 false 提前停(如充电/Wi-Fi 条件变化)。
      */
+    /** AAC 一句播完后喇叭的尾音和房间回响(和 SpeechOut 的闸一样) */
+    private val AAC_TAIL_MS = 300L
+
     suspend fun drain(
         forceCloud: Boolean = false,
         maxRounds: Int = 100,
@@ -142,6 +145,9 @@ class QwenReprocessor(
                     }
                     tmpOgg.delete()
                     val sr = 16_000
+                    // AAC 外放说话的时间段(第 8.7 节):存下来的音频里有它的声音,和它重叠的段不拿原始音频重转
+                    val aac = db.assistantTurnDao().listBetween(rec.startTime - 60_000, rec.startTime + pcm.size * 1000L / sr + 60_000)
+                        .filter { it.spoken }.map { (it.startMs - rec.startTime) to (it.endMs + AAC_TAIL_MS - rec.startTime) }
                     for (seg in segs) {
                         if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
                             Logger.i(TAG, "协程被取消,本轮处理 $processed 段后退出")
@@ -149,8 +155,21 @@ class QwenReprocessor(
                         }
                         // 段时间窗前后加 500ms buffer(防切句误差),从父录音 PCM 截
                         val bufMs = 500
-                        val i0 = ((seg.startMs - bufMs).coerceAtLeast(0L) * sr / 1000).toInt()
-                        val i1 = ((seg.endMs + bufMs) * sr / 1000).toInt().coerceAtMost(pcm.size)
+                        if (aac.any { (a, b) -> a < seg.endMs && b > seg.startMs }) {
+                            // 和 AAC 外放说话重叠:留着端侧当时的文字,记成"转过了"(不然每轮都白排一次、音频也清不掉)
+                            db.transcriptDao().updateQwenText(seg.id, "", System.currentTimeMillis(), "skip-aac")
+                            Logger.i(TAG, "段 ${seg.id} 和 AAC 说话重叠,不重转")
+                            continue
+                        }
+                        // 放宽的范围截在 AAC 说话的时间段之外
+                        var from = (seg.startMs - bufMs).coerceAtLeast(0L)
+                        var to = seg.endMs + bufMs
+                        for ((a, b) in aac) {
+                            if (b in (from + 1)..seg.startMs) from = b
+                            if (a in seg.endMs until to) to = a
+                        }
+                        val i0 = (from * sr / 1000).toInt()
+                        val i1 = (to * sr / 1000).toInt().coerceAtMost(pcm.size)
                         if (i1 - i0 < sr / 2) {  // < 500ms 太短跳过
                             Logger.w(TAG, "段 ${seg.id} 切片过短 ${i1 - i0} samples,跳过")
                             continue

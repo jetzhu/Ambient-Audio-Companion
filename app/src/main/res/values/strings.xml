@@ -836,4 +836,6 @@
     <string name="conv_hotword_off_hint">关着:只有点上面的按钮才开始对话。</string>
     <string name="set_conv_hotwords">唤醒词的写法(一行一种)</string>
     <string name="set_conv_hotwords_hint">语音识别把唤醒词写成什么,就把那种写法加进来;不分大小写,空格和标点不算。开关在「对话」页上。</string>
+    <string name="set_conv_echo">外放时可以开口打断(回声消除,试验)</string>
+    <string name="set_conv_echo_hint">开着:AAC 从喇叭说话时照常听,开口就能打断它,旁人的话也照常有文字;存下的录音不受影响。关着:AAC 出声时不听,只能点「停」。下一次对话起生效。</string>
 </resources>

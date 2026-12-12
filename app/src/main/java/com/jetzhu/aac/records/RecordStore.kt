@@ -157,6 +157,12 @@ class RecordStore(
     }
 
     /** AAC 说的话:和这段时间有交集的 */
+    /** AAC 一句都没念出来就被停了:这一轮不算它说过(删掉已经存的那一行和它的索引) */
+    suspend fun dropAssistantTurn(id: String) {
+        db.withTransaction { turnDao.deleteIds(listOf(id)) }
+        indexer.removeAssistant(id)
+    }
+
     suspend fun assistantTurnsBetween(fromMs: Long, toMs: Long) = turnDao.listBetween(fromMs, toMs)
 
     fun observeAssistantTurnsBetween(fromMs: Long, toMs: Long) = turnDao.observeBetween(fromMs, toMs)
