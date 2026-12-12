@@ -31,7 +31,7 @@ object ForgetDebug {
     suspend fun preview(context: Context, startMs: Long, endMs: Long): String {
         val p = ForgetRunner.preview(context, startMs, endMs)
         return "${(p.endMs - p.startMs) / 1000} 秒: 转写 ${p.segments} 句, 笔记 ${p.notes} 条, 页面 ${p.pages} 个, 音频 ${p.audioFiles} 片(${p.audioBytes}B), " +
-            "连带删掉这一段之外的音频 ${p.extraAudioMs / 1000} 秒, 其中还没转出文字的 ${p.untranscribedOutside} 句"
+            "连带删掉这一段之外的音频 ${p.extraAudioMs / 1000} 秒, 其中还没转出文字的 ${p.untranscribedOutside} 句, AAC 的话 ${p.aacTurns} 条"
     }
 
     /**
@@ -42,7 +42,7 @@ object ForgetDebug {
         if (!NotesDebug.isEmulator()) return "只在模拟器上做,这台不是模拟器,什么都没删"
         val r = ForgetRunner.forget(context, startMs, endMs, settle)
         return "${(r.endMs - r.startMs) / 1000} 秒: 转写 ${r.segments} 句, 笔记 ${r.notes} 条, 页面 ${r.pages} 个, 音频 ${r.audioFiles} 片(${r.audioBytes}B), " +
-            "没删掉的音频 ${r.audioFailed} 片, 涉及 ${r.days.size} 天"
+            "没删掉的音频 ${r.audioFailed} 片, 涉及 ${r.days.size} 天, AAC 的话 ${r.aacTurns} 条"
     }
 
     /** 真的抹掉手机上的全部记录。只在模拟器上做。 */

@@ -125,6 +125,8 @@ object AskRunner {
                 val tagged = r.copy(
                     answeredBy = model.chosen?.let { AskModels.label(app, it) },
                     fallbackFrom = model.fallbackFrom.map { AskModels.label(app, it) },
+                    generator = model.chosen?.let { com.jetzhu.aac.query.LlmRouter.describe(app, it) },
+                    fallbackGenerator = model.fallbackFrom.firstOrNull()?.let { com.jetzhu.aac.query.LlmRouter.describe(app, it) },
                 )
                 // 答上了的,引擎已经放进对话里:换成带着"谁答的"的那一份;没答上的也放进来,好让人看见为什么
                 val i = s.turns.indexOfLast { it === r }
@@ -141,12 +143,17 @@ object AskRunner {
         return true
     }
 
+    /** 当前这条线的 id(AAC 说的话记进记录时用,CONV-7);新对话、忘掉或抹掉、App 重启时换 */
+    @Volatile var threadId: String = java.util.UUID.randomUUID().toString()
+        private set
+
     /** 同一个问题,一定先查记录,重答一遍(没查记录的回答旁边的「查记录再答」) */
     fun askAgainWithLookup(context: Context, turn: AskResult): Boolean = ask(context, turn.question, turn.spoken, forceLookup = true)
 
     /** 开一个新对话(旧的问答和材料都扔掉)。正在回答时也可以:那个回答回来后不会出现在新对话里。 */
     fun reset() {
         session = AskSession()
+        threadId = java.util.UUID.randomUUID().toString()
         _turns.value = emptyList()
     }
 

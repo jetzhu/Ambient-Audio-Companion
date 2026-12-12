@@ -129,6 +129,36 @@ class RecordStore(
 
     val indexer = SearchIndexer(db, now)
 
+    // ------------------------------------------------------------------ AAC 说的话(CONV-7)
+
+    private val turnDao = db.assistantTurnDao()
+
+    /**
+     * 记下(或更新)AAC 在对话里说的一条话。说话的时间、它回答的那一轮、给模型看过的任何一段记录碰到忘掉的时间段,
+     * 就不写(检查和写入在同一个事务里,FGT-1);已经写过的那一行这时也删掉。返回写了没有。
+     */
+    suspend fun saveAssistantTurn(t: com.jetzhu.aac.data.AssistantTurnEntity): Boolean = db.withTransaction {
+        if (touchesForgotten(t)) {
+            turnDao.deleteIds(listOf(t.id))
+            return@withTransaction false
+        }
+        val old = turnDao.getById(t.id)
+        turnDao.upsert(t.copy(createdAt = old?.createdAt ?: t.createdAt, syncedAt = old?.syncedAt))
+        true
+    }
+
+    private suspend fun touchesForgotten(t: com.jetzhu.aac.data.AssistantTurnEntity): Boolean {
+        if (forgetDao.overlaps(t.startMs, t.endMs)) return true
+        val rs = t.replyToStartMs; val re = t.replyToEndMs
+        if (rs != null && re != null && forgetDao.overlaps(rs, re)) return true
+        return assistantSpans(t.sources).any { (a, b) -> forgetDao.overlaps(a, b) }
+    }
+
+    /** AAC 说的话:和这段时间有交集的 */
+    suspend fun assistantTurnsBetween(fromMs: Long, toMs: Long) = turnDao.listBetween(fromMs, toMs)
+
+    fun observeAssistantTurnsBetween(fromMs: Long, toMs: Long) = turnDao.observeBetween(fromMs, toMs)
+
     // ------------------------------------------------------------------ 笔记
 
     /**
@@ -523,6 +553,18 @@ class RecordStore(
          * 条目的默认标识:有证据时间的用"类型@时间"(同一段转写重新生成时,模型多半还是指着同一句话);
          * 没有的用"类型#文字的指纹"。只要求在一条笔记里唯一、同样的输入算出同样的结果。
          */
+        /** AAC 说的话的 sources(JSON [[start,end],…])→ 区间;读不了的当没有 */
+        fun assistantSpans(json: String): List<Pair<Long, Long>> = try {
+            kotlinx.serialization.json.Json.parseToJsonElement(json).let { it as kotlinx.serialization.json.JsonArray }.mapNotNull { e ->
+                val arr = e as? kotlinx.serialization.json.JsonArray ?: return@mapNotNull null
+                val a = (arr.getOrNull(0) as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                val b = (arr.getOrNull(1) as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                if (a != null && b != null) a to b else null
+            }
+        } catch (_: Exception) { emptyList() }
+
+        fun assistantSpansJson(spans: List<Pair<Long, Long>>): String = spans.joinToString(",", "[", "]") { "[${it.first},${it.second}]" }
+
         internal fun itemKeyOf(kind: String, text: String, atMs: Long?): String =
             if (atMs != null) "$kind@$atMs" else "$kind#" + Integer.toHexString(plain(text).hashCode())
 

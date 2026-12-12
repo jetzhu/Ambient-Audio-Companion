@@ -159,7 +159,7 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
   每传一块音频前都按这一刻的网络再看一次:中途离开 Wi-Fi 就停在那一块,下次从电脑说的位置接着传。
   在按流量计费的网络上按「立即同步」,先说这次要用多少(估算),同意才用移动数据交文字。
   要先同意过当前版本的告知内容(第 5 版起写明了同步)。
-- **顺序**:忘掉的时间段 → 采集和转写段 → 笔记、页面、链接 → 取回电脑写的(§4c)→ 音频。正在录的那一片、结束不到 2 分钟的先不交(迟到的实时段还会写进来)。
+- **顺序**:忘掉的时间段 → 采集和转写段 → AAC 说的话(2026-12-12)→ 笔记、页面、链接 → 取回电脑写的(§4c)→ 音频。AAC 说的话排在笔记前面,电脑写笔记时才看得到它。正在录的那一片、结束不到 2 分钟的先不交(迟到的实时段还会写进来)。
 - **走中继时不传音频**(中继每天有流量限额);文字照传。音频等下次打通直连或在局域网里再传。
   hello 或之前的应答已经是走中继的,就不开始传音频(2026-12-10 之前要等第一块音频的应答才知道,那一块已经从中继过去了)。
 - **回执记在手机上**:`capture_archive.textConfirmedAt` = 读出这一版**之前**的时刻(之后又重转的,下次重交);`audioConfirmedAt`;
@@ -240,9 +240,13 @@ body = 解密后的音频原样(`application/octet-stream`),一块不超过 `max
 ```json
 请求 → { "notes": [ {整条笔记连同 items;墓碑只有 id、startMs、endMs、updatedAt、deletedAt} ],
          "pages": [ {整页;墓碑同上} ],
-         "links": [ { "fromKind": "page", "fromId": "…", "relation": "contains", "toKind": "note", "toId": "…" } ] }
-200  → { "notes": [ { "id": "…", "result": "ok" | "stale" | "forgotten", "updatedAt": … } ], "pages": [ … ] }
+         "links": [ { "fromKind": "page", "fromId": "…", "relation": "contains", "toKind": "note", "toId": "…" } ],
+         "assistantTurns": [ {AAC 说的一条话,字段见 records.md §3a;sources 是 [[startMs, endMs], …]} ] }   ← 2026-12-12 起,可以没有
+200  → { "notes": [ { "id": "…", "result": "ok" | "stale" | "forgotten", "updatedAt": … } ], "pages": [ … ],
+         "assistantTurns": [ { "id": "…", "result": "ok" | "stale" | "forgotten", "updatedAt": … } ] }
 ```
+- `assistantTurns`:手机单独交一轮(只带这一组,另三组为空)。老版本的前门不认识它、应答里没有这一组:手机当没交成,下次再交,不算出错。
+  电脑照 records.md §5a 判定它是否碰到忘掉的时间段(`forgotten`),收下时把它那一天记成要重写笔记。电脑不产生这种记录,不经 §4c 回到手机。
 - `updatedAt` 新的为准(`stale` = 电脑上的更新,手机这一版不用了);墓碑也是一个版本。
 - 收到一条笔记:和它严格重叠的、生成的、不是墓碑的旧笔记删掉(规则 6;手机上的生成器换切法时就是这样删的,不留墓碑)。
 - 自然键 `(kind, key)` 相同而 id 不同的页面:旧的那页拿掉。交上来的记录发出的链接整组替换。

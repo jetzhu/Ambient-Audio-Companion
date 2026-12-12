@@ -824,4 +824,9 @@
     <string name="set_conv_voice_settings">Install voices in system settings</string>
     <string name="set_conv_records_text_only">Show answers from records as text only on the loudspeaker</string>
     <string name="set_conv_records_text_only_hint">When on, answers that used your records aren\'t read aloud, so people nearby don\'t hear them; other answers still are.</string>
+    <string name="timeline_aac_label">AAC</string>
+    <string name="forget_preview_aac">Also removes %1$d things AAC said in conversations (said during this span, answering something said in it, or drawing on it), and notes that mention them.</string>
+    <string name="erase_body_aac">The %1$d things AAC said in conversations are removed too.</string>
+    <string name="consent_do_5">5. Conversation: on the Conversation page, tap Start conversation (or say \u201cEA Vision\u201d if you turned the wake word on) to talk to AAC; it reads its answers aloud. The timeline keeps recording during a conversation</string>
+    <string name="consent_data_conv">⚠ Conversation — once a conversation is on, every time you pause, what you just said (with record excerpts when needed) is sent automatically to the chosen AI, without a tap. What people nearby or a TV say is taken as a question too. If the chosen model does not answer, the next one in the order set in Settings is tried; if you allow cloud models, that can be a cloud one. The answer text goes to the phone\u2019s speech engine (offline voices only) and is read aloud, so people nearby can hear it, including anything from your records. With the wake word on, anyone saying it while recording starts a conversation, also with the screen off or locked. What AAC said stays in the timeline (marked AAC), can be searched, goes into notes, and goes to your computer if one is connected; forgetting a span removes it too. Starting a conversation starts recording if it was off</string>
 </resources>

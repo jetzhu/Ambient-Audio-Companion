@@ -223,7 +223,7 @@ class ThreadEngine(
             uncited = lookedUp && !notFound && known.isEmpty() && answer.isNotBlank(),
             toolCalls = toolCalls, toolLog = log, looseFormat = false, truncated = truncated,
             excerptsShown = shown.size, elapsedMs = now() - t0, zh = zh, coverage = tools.coverage(),
-            spoken = spoken, lookedUp = lookedUp,
+            spoken = spoken, lookedUp = lookedUp, shownSpans = mergeSpans(shown.values.map { it.startMs to it.endMs }),
         )
         session.turns += result
         Logger.i(TAG, "回答: ${if (spoken) "说" else "打"}的一轮, 查记录=$lookedUp, 工具 $toolCalls 次 $log, 材料 ${shown.size} 条, " +
@@ -265,6 +265,17 @@ class ThreadEngine(
          * 整条是 JSON;```json 包着的 JSON;<tool_call> 包着的 JSON 或 <function=…><parameter=…> 那种写法。
          * 老格式 {"answer": …} 当回答。别的都是回答原文。
          */
+        /** 合并重叠、相邻(1 秒内)的时间区间 */
+        fun mergeSpans(spans: List<Pair<Long, Long>>): List<Pair<Long, Long>> {
+            val out = ArrayList<Pair<Long, Long>>()
+            for ((a, b) in spans.sortedBy { it.first }) {
+                val last = out.lastOrNull()
+                if (last != null && a <= last.second + 1_000) out[out.size - 1] = last.first to maxOf(last.second, b)
+                else out += a to b
+            }
+            return out
+        }
+
         fun classify(reply: String): Move {
             val t = reply.trim()
             val head = t.firstOrNull()

@@ -428,12 +428,13 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     async def sync_records(request: Request, who: tuple[Device, Person] = Depends(caller)):
         obj = await _json(request)
         notes, pages, links = _list(obj, "notes"), _list(obj, "pages"), obj.get("links") or []
+        turns = _list(obj, "assistantTurns")
         if not isinstance(links, list) or len(links) > 20 * SYNC_BATCH:
             raise ArchiveError("links")
         if not archives.exists(who[1].id):
             return _no_archive()
-        r = await asyncio.to_thread(archives.get(who[1].id).put_records, notes, pages, links)
-        log.info("同步:笔记 %d 条、页面 %d 页(%s)", len(notes), len(pages), who[0].name)
+        r = await asyncio.to_thread(archives.get(who[1].id).put_records, notes, pages, links, turns)
+        log.info("同步:笔记 %d 条、页面 %d 页、AAC 的话 %d 条(%s)", len(notes), len(pages), len(turns), who[0].name)
         notes_worker.kick()
         return r
 

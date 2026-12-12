@@ -406,4 +406,79 @@ class ForgetterTest {
 
         assertTrue(forgetter.preview(at(8, 0), at(8, 30)).isEmpty)
     }
+
+    // ---------------------------------------------------------------- AAC 说的话(CONV-15)
+
+    private suspend fun aac(
+        id: String, startMs: Long, endMs: Long = startMs + 5_000, thread: String = "t1", seq: Int = 1,
+        replyTo: Pair<Long, Long>? = null, sources: List<Pair<Long, Long>> = emptyList(),
+    ) {
+        db.assistantTurnDao().upsert(com.jetzhu.aac.data.AssistantTurnEntity(
+            id = id, threadId = thread, seq = seq, startMs = startMs, endMs = endMs,
+            replyToStartMs = replyTo?.first, replyToEndMs = replyTo?.second, text = "AAC 说的 $id", language = "zh",
+            spoken = true, interrupted = false, lookedUp = sources.isNotEmpty(), sources = RecordStore.assistantSpansJson(sources),
+            generator = "LOCAL/m", fallbackFrom = null, promptVersion = "conv-1", createdAt = clock, updatedAt = clock))
+    }
+
+    private suspend fun aacIds() = db.assistantTurnDao().listAll().map { it.id }.toSet()
+
+    @Test
+    fun aac_replies_said_in_the_span_or_answering_it_go_and_later_turns_of_that_thread_follow() = runBlocking {
+        slice("a", at(10, 0), lengthMs = 30 * min, audio = false)
+        aac("said-inside", at(10, 12))                                                   // 1:说话的时间在里面
+        aac("answers-inside", at(10, 25), thread = "t2", replyTo = at(10, 19) to at(10, 20, 30))  // 2:回答的那句话说进了这一段
+        aac("after-it", at(10, 26), thread = "t2", seq = 2)                               // 4:同一条线后面的
+        aac("before-it", at(10, 5), thread = "t2", seq = 0)                               // 同一条线、前面的:留着
+        aac("ends-at-start", at(10, 9, 55), at(10, 10))                                   // 正好在开始那一刻说完:留着
+        aac("unrelated", at(10, 40), thread = "t3")
+
+        val preview = forgetter.preview(at(10, 10), at(10, 20))
+        assertEquals(3, preview.aacTurns)
+        val r = forgetter.forget(at(10, 10), at(10, 20))
+
+        assertEquals(3, r.aacTurns)
+        assertEquals(setOf("before-it", "ends-at-start", "unrelated"), aacIds())
+    }
+
+    @Test
+    fun an_aac_reply_drawing_on_the_span_goes_and_so_does_one_drawing_on_that_reply() = runBlocking {
+        slice("a", at(10, 0), lengthMs = 30 * min, audio = false)
+        // 昨天的回答复述了这一段(3);今天的回答引用了昨天那一条说话的时间(5)
+        aac("yesterday", at(9, 0, dayOffset = 1), thread = "y", sources = listOf(at(10, 11) to at(10, 12)))
+        aac("today", at(9, 0, dayOffset = 2), thread = "z", sources = listOf(at(9, 0, 2, dayOffset = 1) to at(9, 0, 3, dayOffset = 1)))
+        aac("elsewhere", at(9, 30, dayOffset = 2), thread = "w", sources = listOf(at(11, 0) to at(11, 5)))
+
+        forgetter.forget(at(10, 10), at(10, 20))
+
+        assertEquals(setOf("elsewhere"), aacIds())
+    }
+
+    @Test
+    fun notes_overlapping_a_forgotten_aac_reply_are_removed_too() = runBlocking {
+        slice("a", at(10, 0), lengthMs = 30 * min, audio = false)
+        aac("recap", at(15, 0), thread = "r", sources = listOf(at(10, 11) to at(10, 12)))
+        generatedNote(at(14, 58), at(15, 2), "下午问 AAC 预算")
+        generatedNote(at(16, 0), at(16, 5), "无关")
+
+        val r = forgetter.forget(at(10, 10), at(10, 20))
+
+        assertEquals(1, r.notes)
+        assertEquals(listOf("无关"), store.notesBetween(0, Long.MAX_VALUE).map { it.note.title })
+    }
+
+    @Test
+    fun an_aac_reply_arriving_after_the_span_was_forgotten_is_not_written() = runBlocking {
+        slice("a", at(10, 0), lengthMs = 30 * min, audio = false)
+        forgetter.forget(at(10, 10), at(10, 20))
+        fun turn(id: String, start: Long, sources: List<Pair<Long, Long>> = emptyList()) = com.jetzhu.aac.data.AssistantTurnEntity(
+            id = id, threadId = "t", seq = 1, startMs = start, endMs = start + 1_000, replyToStartMs = null, replyToEndMs = null,
+            text = "x", language = "zh", spoken = true, interrupted = false, lookedUp = false,
+            sources = RecordStore.assistantSpansJson(sources), generator = null, fallbackFrom = null, promptVersion = null,
+            createdAt = clock, updatedAt = clock)
+
+        assertFalse(store.saveAssistantTurn(turn("late", at(10, 15))))
+        assertFalse(store.saveAssistantTurn(turn("late-source", at(11, 0), listOf(at(10, 12) to at(10, 13)))))
+        assertTrue(store.saveAssistantTurn(turn("fine", at(11, 0))))
+        assertEquals(setOf("fine"), aacIds())
+    }
 }

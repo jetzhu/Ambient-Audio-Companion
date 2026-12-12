@@ -36,6 +36,33 @@ class AacDatabaseMigrationTest {
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun upgrade_from_v8_keeps_recordings_and_transcripts() = upgradeFrom(8)
+
+    /** v9 新建的 assistant_turns(AAC 在对话里说的话)在升级上来的库里能写能读 */
+    @Test
+    fun upgrade_from_v8_adds_the_assistant_turns() {
+        val name = "upgrade-turns-from-8.db"
+        createOldDatabase(name, 8)
+        val db = Room.databaseBuilder(ctx, AacDatabase::class.java, name)
+            .addMigrations(*AacDatabase.ALL_MIGRATIONS)
+            .build()
+        try {
+            runBlocking {
+                assertEquals(0, db.assistantTurnDao().count())
+                db.assistantTurnDao().upsert(com.jetzhu.aac.data.AssistantTurnEntity(
+                    id = "t1", threadId = "th", seq = 1, startMs = 10, endMs = 20, replyToStartMs = 1, replyToEndMs = 5,
+                    text = "一千米。", language = "zh", spoken = true, interrupted = false, lookedUp = false, sources = "[]",
+                    generator = "LOCAL/m", fallbackFrom = null, promptVersion = "conv-1", createdAt = 1, updatedAt = 1))
+                assertEquals("一千米。", db.assistantTurnDao().getById("t1")!!.text)
+                assertEquals("迁移前的预算讨论", db.transcriptDao().listByRecording("rec-1").single().text)
+            }
+        } finally {
+            db.close()
+            ctx.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun upgrade_from_v7_keeps_recordings_and_transcripts() = upgradeFrom(7)
 
     /** v8 新建的 model_calls(发给模型的记账)在升级上来的库里能写能读 */

@@ -26,8 +26,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ForgottenSpanEntity::class,
         // v8 起:模型调用的记账(COST-1),只有长度和时间,没有内容
         ModelCallEntity::class,
+        // v9 起:AAC 在对话里说的话(CONV-7),见 protocol/records.md §3a
+        AssistantTurnEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true, // 导出到 app/schemas/,用于校验 Migration SQL
 )
 abstract class AacDatabase : RoomDatabase() {
@@ -52,6 +54,8 @@ abstract class AacDatabase : RoomDatabase() {
     abstract fun modelCallDao(): ModelCallDao
 
     abstract fun syncDao(): SyncDao
+
+    abstract fun assistantTurnDao(): AssistantTurnDao
 
     companion object {
         private const val DB_NAME = "aac.db"
@@ -202,9 +206,22 @@ abstract class AacDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8 → v9:只新建 assistant_turns(AAC 在对话里说的话,CONV-7),别的不动。
+         * 建表语句逐字取自 Room 导出的 app/schemas/…/9.json;AacDatabaseMigrationTest 会校验。
+         */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `assistant_turns` (`id` TEXT NOT NULL, `threadId` TEXT NOT NULL, `seq` INTEGER NOT NULL, `startMs` INTEGER NOT NULL, `endMs` INTEGER NOT NULL, `replyToStartMs` INTEGER, `replyToEndMs` INTEGER, `text` TEXT NOT NULL, `language` TEXT, `spoken` INTEGER NOT NULL, `interrupted` INTEGER NOT NULL, `lookedUp` INTEGER NOT NULL, `sources` TEXT NOT NULL, `generator` TEXT, `fallbackFrom` TEXT, `promptVersion` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `syncedAt` INTEGER, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assistant_turns_startMs` ON `assistant_turns` (`startMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assistant_turns_threadId` ON `assistant_turns` (`threadId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_assistant_turns_updatedAt` ON `assistant_turns` (`updatedAt`)")
+            }
+        }
+
         /** 全部 Migration。测试(MigrationTestHelper)也用这一份,保证测的就是线上跑的。 */
         val ALL_MIGRATIONS: Array<Migration>
-            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
 
         @Volatile
         private var INSTANCE: AacDatabase? = null

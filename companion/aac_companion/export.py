@@ -11,6 +11,7 @@
     records/pages.jsonl       页面(日摘要等)
     records/links.jsonl       笔记和页面之间的链接
     records/forgotten.jsonl   忘掉过的时间段(只有时间)
+    records/assistant_turns.jsonl  AAC 在对话里说的话(CONV-7);text/ 里按时间插进去,行首标"AAC:"
     text/2026-12-10.txt       每天一个文件:时刻 + 这句话(最好的那一版)
     notes/2026-12-10.md       每天一个文件:当天的摘要和笔记
     audio/2026/12/10/<采集>.opus   解密后的音频(能直接播放)
@@ -78,7 +79,8 @@ def export_archive(archive: Archive, out: Path, person: str, computer: str) -> d
     tmp = out.with_name(out.name + f".part{os.getpid()}")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)
-    counts = {"captures": 0, "segments": 0, "audio": 0, "audioBytes": 0, "notes": 0, "pages": 0, "links": 0, "forgotten": 0}
+    counts = {"captures": 0, "segments": 0, "audio": 0, "audioBytes": 0, "notes": 0, "pages": 0, "links": 0, "forgotten": 0,
+              "assistantTurns": 0}
     try:
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
             _write_all(archive, z, counts)
@@ -129,6 +131,17 @@ def _write_all(a: Archive, z: zipfile.ZipFile, counts: dict) -> None:
                 at = start + int(s["startMs"])
                 days_text.setdefault(day_key(at, tz), []).append((at, f"{_local(at, tz):%H:%M:%S}  {text}"))
     z.writestr("records/captures.jsonl", "".join(cap_lines))
+    # AAC 说的话:按时间插进每天的文本,行首标 AAC(不是在场的人说的)
+    turns = a.assistant_turns()
+    for t in turns:
+        at = int(t["startMs"])
+        with a.lock:
+            tz = a._tz_at(at)
+        text = " ".join(str(t.get("text") or "").split())
+        if text:
+            days_text.setdefault(day_key(at, tz), []).append((at, f"{_local(at, tz):%H:%M:%S}  AAC:{text}"))
+    z.writestr("records/assistant_turns.jsonl", "".join(_jl(t) for t in turns))
+    counts["assistantTurns"] = len(turns)
     for day, lines in sorted(days_text.items()):
         z.writestr(f"text/{day}.txt", "".join(line + "\n" for _, line in sorted(lines)))
 

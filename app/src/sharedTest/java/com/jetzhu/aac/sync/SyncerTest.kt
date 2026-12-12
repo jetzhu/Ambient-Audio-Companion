@@ -132,6 +132,33 @@ class SyncerTest {
     }
 
     @Test
+    fun aacReplies_goToThePc_andAnOldPcThatIgnoresThemIsNotAnError() = runBlocking {
+        capture("c1", clock - 3_600_000, null, "问了 AAC 一句")
+        val turn = com.jetzhu.aac.data.AssistantTurnEntity(
+            id = "t1", threadId = "th", seq = 1, startMs = clock - 3_500_000, endMs = clock - 3_495_000,
+            replyToStartMs = clock - 3_510_000, replyToEndMs = clock - 3_505_000, text = "一千米。", language = "zh",
+            spoken = true, interrupted = false, lookedUp = true,
+            sources = com.jetzhu.aac.records.RecordStore.assistantSpansJson(listOf((clock - 7_000_000) to (clock - 6_900_000))),
+            generator = "LOCAL/m", fallbackFrom = null, promptVersion = "conv-1", createdAt = clock, updatedAt = clock)
+        assertTrue(store.saveAssistantTurn(turn))
+
+        // 老版本的前门:没回执,不算出错,下次再交
+        val old = runSync()
+        assertNull(old.stoppedBy)
+        assertEquals(0, old.aacTurns)
+        assertEquals(1, db.assistantTurnDao().countUnsynced())
+
+        pc.knowsTurns = true
+        val r = runSync()
+        assertNull(r.stoppedBy)
+        assertEquals(1, r.aacTurns)
+        assertEquals(0, db.assistantTurnDao().countUnsynced())
+        val sent = pc.turns.getValue("t1")
+        assertEquals("一千米。", sent.getString("text"))
+        assertEquals(clock - 7_000_000, sent.getJSONArray("sources").getJSONArray(0).getLong(0))
+    }
+
+    @Test
     fun interruptedAudio_resumesWhereThePcSays() = runBlocking {
         val audio = ByteArray(2_200_000) { (it % 7).toByte() }
         capture("c1", clock - 3_600_000, audio, "话")
@@ -370,6 +397,9 @@ class SyncerTest {
         val captures = HashMap<String, Cap>()
         val forgotten = ArrayList<String>()
         val notes = HashMap<String, JSONObject>()
+        /** 新版前门认识 assistantTurns;false = 老版本(应答里没有这一组) */
+        var knowsTurns = false
+        val turns = HashMap<String, JSONObject>()
         val pages = HashMap<String, JSONObject>()
         val links = HashSet<String>()
         val parts = HashMap<String, java.io.ByteArrayOutputStream>()
@@ -453,7 +483,14 @@ class SyncerTest {
                     o.getJSONArray("pages").let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { p ->
                         pages[p.getString("id")] = p; rp.put(JSONObject().put("id", p.getString("id")).put("result", "ok").put("updatedAt", p.getLong("updatedAt"))) } }
                     o.getJSONArray("links").let { a -> for (i in 0 until a.length()) links += a.getJSONObject(i).toString() }
-                    ok(JSONObject().put("notes", rn).put("pages", rp))
+                    val out = JSONObject().put("notes", rn).put("pages", rp)
+                    if (knowsTurns) {
+                        val rt = JSONArray()
+                        o.optJSONArray("assistantTurns")?.let { a -> for (i in 0 until a.length()) a.getJSONObject(i).let { t ->
+                            turns[t.getString("id")] = t; rt.put(JSONObject().put("id", t.getString("id")).put("result", "ok").put("updatedAt", t.getLong("updatedAt"))) } }
+                        out.put("assistantTurns", rt)
+                    }
+                    ok(out)
                 }
                 "/v1/sync/audio" -> {
                     if (relayed) return ok(JSONObject().put("received", 0).put("done", false))

@@ -65,6 +65,8 @@ data class SyncReport(
     var segments: Int = 0,
     var notes: Int = 0,
     var pages: Int = 0,
+    /** AAC 在对话里说的话(CONV-7) */
+    var aacTurns: Int = 0,
     var audio: Int = 0,
     var audioBytes: Long = 0,
     /** 这次走的是中继:音频不传(中继每天有限额,文字很小照传) */
@@ -171,9 +173,11 @@ class Syncer(
             }
             if (allowance().text) {
                 pushCaptures(report, hello.batch.coerceAtMost(50))
+                // AAC 说的话排在转写后面、笔记前面:电脑写笔记时才看得到它
+                pushAssistantTurns(report, hello.batch.coerceAtMost(50))
                 pushRecords(report, hello.batch.coerceAtMost(50))
                 pullRecords(report, hello)
-            } else if (dao.countTextPending() > 0 || dao.countNotesPending() > 0) {
+            } else if (dao.countTextPending() > 0 || dao.countNotesPending() > 0 || db.assistantTurnDao().countUnsynced() > 0) {
                 report.textHeld = true
             }
             when {
@@ -221,6 +225,7 @@ class Syncer(
         dao.clearCaptureConfirmations()
         dao.clearNotesSynced()
         dao.clearPagesSynced()
+        db.assistantTurnDao().clearSynced()
         db.searchDao().deleteMeta(MetaKeys.pullCursor(computerId))
     }
 
@@ -278,6 +283,25 @@ class Syncer(
     }
 
     // ---- 3. 笔记、页面、链接 ----
+
+    /**
+     * AAC 说的话(CONV-7;sync-protocol.md §4b)。走 /v1/sync/records,只带 assistantTurns 这一组。
+     * 老版本的前门不认识这一组、应答里没有它:当没交成,下次再交,不算出错。
+     */
+    private suspend fun pushAssistantTurns(report: SyncReport, batch: Int) {
+        val turns = db.assistantTurnDao()
+        repeat(MAX_ROUNDS) {
+            val list = turns.listUnsynced(batch)
+            if (list.isEmpty()) return
+            val body = JSONObject().put("notes", JSONArray()).put("pages", JSONArray()).put("links", JSONArray())
+                .put("assistantTurns", JSONArray().apply { list.forEach { put(turnJson(it)) } })
+            val o = postJson("/v1/sync/records", body)
+            val r = o.optJSONArray("assistantTurns") ?: return
+            for (i in 0 until r.length()) r.getJSONObject(i).let { turns.markSynced(it.getString("id"), it.getLong("updatedAt")) }
+            report.aacTurns += r.length()
+            if (r.length() == 0 || list.size < batch) return
+        }
+    }
 
     private suspend fun pushRecords(report: SyncReport, batch: Int) {
         repeat(MAX_ROUNDS) {
@@ -465,6 +489,17 @@ class Syncer(
                         .put("needsQwen", s.needsQwen ?: JSONObject.NULL))
                 }
             })
+
+        internal fun turnJson(t: com.jetzhu.aac.data.AssistantTurnEntity): JSONObject = JSONObject()
+            .put("id", t.id).put("threadId", t.threadId).put("seq", t.seq)
+            .put("startMs", t.startMs).put("endMs", t.endMs)
+            .put("replyToStartMs", t.replyToStartMs ?: JSONObject.NULL).put("replyToEndMs", t.replyToEndMs ?: JSONObject.NULL)
+            .put("text", t.text).put("language", t.language ?: JSONObject.NULL)
+            .put("spoken", t.spoken).put("interrupted", t.interrupted).put("lookedUp", t.lookedUp)
+            .put("sources", JSONArray(com.jetzhu.aac.records.RecordStore.assistantSpans(t.sources).map { JSONArray().put(it.first).put(it.second) }))
+            .put("generator", t.generator ?: JSONObject.NULL).put("fallbackFrom", t.fallbackFrom ?: JSONObject.NULL)
+            .put("promptVersion", t.promptVersion ?: JSONObject.NULL)
+            .put("createdAt", t.createdAt).put("updatedAt", t.updatedAt)
 
         internal fun noteJson(n: NoteEntity, items: List<NoteItemEntity>): JSONObject {
             val o = JSONObject().put("id", n.id).put("startMs", n.startMs).put("endMs", n.endMs)

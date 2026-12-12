@@ -225,8 +225,48 @@ def test_day_key() -> None:
     check("按录的时候的时区算(同一刻在伦敦还是 9 号晚上)", day_key(sh_0330 + 3_600_000, "Europe/London") == "2025-12-09")
 
 
+def test_assistant_turns() -> None:
+    print("AAC 在对话里说的话(CONV-7、CONV-15)")
+    d = tmpdir()
+    a = Archive(d, "p1")
+    a.put_captures("dev1", [capture("c1", T0, minutes=30)])
+    M = 60_000
+
+    def turn(tid, start, thread="t1", seq=1, reply=None, sources=(), text=None, u=1):
+        return {"id": tid, "threadId": thread, "seq": seq, "startMs": start, "endMs": start + 5_000,
+                "replyToStartMs": reply[0] if reply else None, "replyToEndMs": reply[1] if reply else None,
+                "text": text or f"AAC 答的 {tid}", "language": "zh", "spoken": True, "interrupted": False,
+                "lookedUp": bool(sources), "sources": [list(x) for x in sources], "generator": "LOCAL/m",
+                "updatedAt": u, "createdAt": u}
+
+    r = a.put_records([], [], [], [
+        turn("inside", T0 + 12 * M, text="AAC:" + SECRET_WORDS),
+        turn("answers", T0 + 25 * M, thread="t2", reply=(T0 + 19 * M, T0 + 20 * M + 30_000)),
+        turn("after", T0 + 26 * M, thread="t2", seq=2),
+        turn("before", T0 + 5 * M, thread="t2", seq=0),
+        turn("recap", T0 + 2 * 24 * 60 * M, thread="y", sources=[(T0 + 11 * M, T0 + 12 * M)]),
+        turn("cites-recap", T0 + 3 * 24 * 60 * M, thread="z", sources=[(T0 + 2 * 24 * 60 * M + 1000, T0 + 2 * 24 * 60 * M + 2000)]),
+        turn("unrelated", T0 + 40 * M, thread="t3"),
+    ])
+    check("收下了,每条都有回执", [x["result"] for x in r["assistantTurns"]] == ["ok"] * 7 and a.stats()["assistantTurns"] == 7)
+    check("旧版本晚到:不覆盖新的", a.put_records([], [], [], [turn("inside", T0 + 12 * M, u=0)])["assistantTurns"][0]["result"] == "stale")
+    check("盘上是密文", SECRET_WORDS.encode() not in all_bytes(a.root))
+    a.put_records([{"id": "n-recap", "startMs": T0 + 2 * 24 * 60 * M - M, "endMs": T0 + 2 * 24 * 60 * M + M, "title": "问 AAC",
+                    "summary": "x", "updatedAt": 1, "items": []}], [], [])
+
+    a.forget([{"id": "f1", "startMs": T0 + 10 * M, "endMs": T0 + 20 * M}])
+    left = sorted(t["id"] for t in a.assistant_turns())
+    check("五条规则:说在里面的、回答这一段的、同一条线后面的、看过这一段的、看过被删那条的,都删了",
+          left == ["before", "unrelated"])
+    check("写到被删的那条 AAC 的话的笔记一起删", a.note("n-recap") is None)
+    r = a.put_records([], [], [], [turn("late", T0 + 50 * M, sources=[(T0 + 15 * M, T0 + 16 * M)])])
+    check("之后再交看过忘掉那一段的:不收", r["assistantTurns"][0]["result"] == "forgotten")
+    a.close()
+
+
 if __name__ == "__main__":
     test_day_key()
+    test_assistant_turns()
     test_archive()
     test_forget()
     test_records()

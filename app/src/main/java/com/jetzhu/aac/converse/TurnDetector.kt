@@ -21,6 +21,9 @@ class TurnDetector(private val pauseMs: Long = DEFAULT_PAUSE_MS) {
     private var voicedMs = 0L
     private var startedAt = 0L
     private var lastSpeechAt = 0L
+
+    /** 这一轮开口和最后有人声的时刻(采集时间);没开口为 null */
+    val turnSpan: Pair<Long, Long>? get() = if (started) startedAt to maxOf(startedAt, lastSpeechAt) else null
     private var interim = ""
     private var interimChangedAt = 0L
 

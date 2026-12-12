@@ -391,6 +391,7 @@ private fun ConfirmStep(startMs: Long, endMs: Long?, onCancel: () -> Unit, onCon
                                 )
                             )
                         }
+                        if (p.aacTurns > 0) Text(stringResource(R.string.forget_preview_aac, p.aacTurns), style = small)
                         if (p.pages > 0) Text(stringResource(R.string.forget_preview_digest), style = small)
                         if (p.extraAudioMs >= 1000) {
                             Text(stringResource(R.string.forget_preview_extra_audio, duration(context, p.extraAudioMs)), style = small)
@@ -472,6 +473,7 @@ fun EraseDialog(onDismiss: () -> Unit, onDone: (String) -> Unit) {
                                 c.audioFiles, Formatter.formatShortFileSize(context, c.audioBytes), c.segments, c.notes, c.pages,
                             )
                         )
+                        if (c.aacTurns > 0) Text(stringResource(R.string.erase_body_aac, c.aacTurns), style = small)
                         Spacer(Modifier.height(8.dp))
                         val sy = sync
                         if (sy?.computer != null && sy.pcKept != false) {

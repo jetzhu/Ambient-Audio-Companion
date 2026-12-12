@@ -21,6 +21,9 @@ object RecordKind {
     /** d 层:页面 */
     const val PAGE = "page"
 
+    /** AAC 在对话里说的话(assistant_turns;不属于 a–d 哪一层,挨着 b 层)。只作检索文档的 kind,不是链接端点 */
+    const val ASSISTANT = "assistant"
+
     /**
      * 笔记里的一条条目(人物 / 决定 / 待办 / 事实)。只作检索文档的 kind,不是链接端点:
      * 条目单独进索引,时间是它出自的那句话的时间,所以问"什么时候说的"能直接落到那一刻。

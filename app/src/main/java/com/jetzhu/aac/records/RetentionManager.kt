@@ -317,6 +317,13 @@ class RetentionManager(
             }
             pages += ids.size
         }
+        // AAC 说的话:和笔记一样,电脑确认过的才清(CONV-7)
+        while (true) {
+            val ids = db.assistantTurnDao().prunableIds(through, batchSize)
+            if (ids.isEmpty()) break
+            for (id in ids) searchDao.deleteDoc(RecordKind.ASSISTANT, id)
+            db.assistantTurnDao().deleteIds(ids)
+        }
         // 写笔记的记账(哪些段问过模型但没有笔记):转写都清掉了,这些行也没用了
         db.noteSectionDao().deleteThrough(through)
         return notes to pages

@@ -89,7 +89,8 @@ object ForgetRunner {
         Logger.i(
             TAG,
             "忘掉了一段(${(result.endMs - result.startMs) / 1000} 秒): 转写 ${result.segments} 句, 笔记 ${result.notes} 条, " +
-                "页面 ${result.pages} 个, 音频 ${result.audioFiles} 片, 没删掉的音频 ${result.audioFailed} 片, 涉及 ${result.days.size} 天"
+                "页面 ${result.pages} 个, 音频 ${result.audioFiles} 片, 没删掉的音频 ${result.audioFailed} 片, 涉及 ${result.days.size} 天, " +
+                "AAC 的话 ${result.aacTurns} 条"
         )
         // 那几天剩下的转写要重新写笔记和摘要:能写就现在写(受触发时机设置约束,自己限频)
         if (result.days.isNotEmpty()) scope.launch { NotesRunner.maybeRun(app, "forget") }

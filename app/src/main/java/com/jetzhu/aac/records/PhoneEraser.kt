@@ -12,8 +12,10 @@ data class EraseCounts(
     val segments: Int,
     val notes: Int,
     val pages: Int,
+    /** AAC 在对话里说的话 */
+    val aacTurns: Int = 0,
 ) {
-    val isEmpty: Boolean get() = captures == 0 && segments == 0 && notes == 0 && pages == 0 && audioFiles == 0
+    val isEmpty: Boolean get() = captures == 0 && segments == 0 && notes == 0 && pages == 0 && audioFiles == 0 && aacTurns == 0
 }
 
 data class EraseResult(
@@ -52,6 +54,7 @@ class PhoneEraser(
             segments = db.transcriptDao().count(),
             notes = db.noteDao().count(),
             pages = db.pageDao().count(),
+            aacTurns = db.assistantTurnDao().count(),
         )
     }
 
@@ -69,6 +72,7 @@ class PhoneEraser(
                 dao.deleteAllSections()
                 dao.deleteAllMarks()
                 dao.deleteAllCaptures()     // 转写段随外键一起删
+                db.assistantTurnDao().deleteAll()  // AAC 在对话里说的话
                 db.modelCallDao().deleteAll()  // 发给模型的记账:没有内容,但记着哪段时间的记录发出去过
                 val epoch = db.searchDao().getMeta(MetaKeys.ERASE_EPOCH)?.toLongOrNull() ?: 0L
                 // 从电脑取回到哪了:留着(不然下次同步会把电脑写的笔记又下回这部刚抹干净的手机)

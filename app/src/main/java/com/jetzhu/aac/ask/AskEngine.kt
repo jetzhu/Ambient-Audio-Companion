@@ -62,6 +62,12 @@ data class AskResult(
     val fallbackFrom: List<String> = emptyList(),
     /** 这一轮是说的(要念出来)还是打的(CONV-1) */
     val spoken: Boolean = false,
+    /** 这一轮给模型看过的记录各是哪段时间(合并成区间;只有时间,忘掉一段时用,CONV-15) */
+    val shownSpans: List<Pair<Long, Long>> = emptyList(),
+    /** 答的模型:服务商/模型(记进 AAC 的话,和笔记的 generator 一样);没问到模型为 null */
+    val generator: String? = null,
+    /** 本来选的、出字前就不行的第一个模型(服务商/模型) */
+    val fallbackGenerator: String? = null,
     /** 查没查过记录(CONV-10);问答那边每次都先查,所以默认 true */
     val lookedUp: Boolean = true,
 )

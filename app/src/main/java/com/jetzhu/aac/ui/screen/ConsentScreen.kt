@@ -79,6 +79,7 @@ fun ConsentScreen(
                         stringResource(R.string.consent_do_2) to false,
                         stringResource(R.string.consent_do_3) to false,
                         stringResource(R.string.consent_do_4) to false,
+                        stringResource(R.string.consent_do_5) to false,
                     )
                 )
 
@@ -91,6 +92,7 @@ fun ConsentScreen(
                         stringResource(R.string.consent_data_3) to false,
                         stringResource(R.string.consent_data_4) to false,
                         stringResource(R.string.consent_data_5) to false,
+                        stringResource(R.string.consent_data_conv) to false,
                         stringResource(R.string.consent_data_6) to false,
                         stringResource(R.string.consent_data_7) to false,
                     )

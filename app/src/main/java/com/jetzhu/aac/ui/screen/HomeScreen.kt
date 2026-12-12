@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -66,9 +67,14 @@ fun HomeScreen() {
         .observeRecentWithTime()
         .collectAsState(initial = emptyList())
 
+    // AAC 在对话里说的话(CONV-7):从显示的最老一段起(没有转写时看最近一天),按时间插进来
+    val aacFrom = transcripts.lastOrNull()?.absoluteStartMs ?: remember { System.currentTimeMillis() - 24 * 3600_000L }
+    val aacTurns by remember(aacFrom) { db.assistantTurnDao().observeBetween(aacFrom, Long.MAX_VALUE) }
+        .collectAsState(initial = emptyList())
+
     val interim by RecordingController.interim.collectAsState()
     val listState = rememberLazyListState()
-    val rows = remember(transcripts) { buildTranscriptRows(transcripts) }
+    val rows = remember(transcripts, aacTurns) { buildTranscriptRows(transcripts, aacTurns) }
     val scope = rememberCoroutineScope()
     fun lastIndex() = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
 
@@ -87,12 +93,13 @@ fun HomeScreen() {
     val transMode by TranslationManager.mode.collectAsState()
     val translating = transEnabled && transMode.translate
     val anchorKey: String = when {
-        translating -> (rows.lastOrNull() as? TranscriptRow.Seg)?.let { "s${it.ts.id}" }
+        translating -> (rows.lastOrNull { it is TranscriptRow.Seg } as? TranscriptRow.Seg)?.let { "s${it.ts.id}" }
             ?: if (interim.isNotBlank()) "__interim__" else ""
         interim.isNotBlank() -> "__interim__"
         else -> when (val r = rows.lastOrNull()) {
             is TranscriptRow.Seg -> "s${r.ts.id}"
             is TranscriptRow.Marker -> "m${r.ms}"
+            is TranscriptRow.Aac -> "a${r.turn.id}"
             null -> ""
         }
     }
@@ -164,12 +171,14 @@ fun HomeScreen() {
                         when (row) {
                             is TranscriptRow.Marker -> "m${row.ms}"
                             is TranscriptRow.Seg -> "s${row.ts.id}"
+                            is TranscriptRow.Aac -> "a${row.turn.id}"
                         }
                     },
                 ) { row ->
                     when (row) {
                         is TranscriptRow.Marker -> TimeMarker(row.ms)
                         is TranscriptRow.Seg -> SegmentRow(row.ts)
+                        is TranscriptRow.Aac -> AacRow(row.turn)
                     }
                 }
                 if (interim.isNotBlank()) {
@@ -197,24 +206,52 @@ private const val MAX_STEP_PX = 30f
 /** 翻译模式锚点离视口底留的 margin(px),让灰色实时行(原文)在底部露头。 */
 private const val ANCHOR_MARGIN_PX = 64
 
-/** 转写流的显示行:时间条 或 语音段。 */
+/** 转写流的显示行:时间条、语音段、AAC 说的话。 */
 private sealed interface TranscriptRow {
     data class Marker(val ms: Long) : TranscriptRow
     data class Seg(val ts: TranscriptWithTime) : TranscriptRow
+    data class Aac(val turn: com.jetzhu.aac.data.AssistantTurnEntity) : TranscriptRow
 }
 
-/** newestFirst(DAO 倒序)→ 旧到新的显示行,首段及 >5min 跳跃前插时间条。 */
-private fun buildTranscriptRows(newestFirst: List<TranscriptWithTime>): List<TranscriptRow> {
-    val out = ArrayList<TranscriptRow>(newestFirst.size + 8)
+/** newestFirst(DAO 倒序)+ AAC 的话 → 旧到新的显示行,首段及 >5min 跳跃前插时间条。 */
+private fun buildTranscriptRows(
+    newestFirst: List<TranscriptWithTime>,
+    aac: List<com.jetzhu.aac.data.AssistantTurnEntity> = emptyList(),
+): List<TranscriptRow> {
+    val timed = ArrayList<Pair<Long, TranscriptRow>>(newestFirst.size + aac.size)
+    for (ts in newestFirst.asReversed()) timed += ts.absoluteStartMs to TranscriptRow.Seg(ts)
+    for (t in aac) timed += t.startMs to TranscriptRow.Aac(t)
+    timed.sortBy { it.first }   // 稳定排序:同一时刻转写在前
+    val out = ArrayList<TranscriptRow>(timed.size + 8)
     var prevMs = -1L
-    for (ts in newestFirst.asReversed()) {
-        if (prevMs < 0L || ts.absoluteStartMs - prevMs > 5 * 60_000L) {
-            out.add(TranscriptRow.Marker(ts.absoluteStartMs))
-        }
-        out.add(TranscriptRow.Seg(ts))
-        prevMs = ts.absoluteStartMs
+    for ((ms, row) in timed) {
+        if (prevMs < 0L || ms - prevMs > 5 * 60_000L) out.add(TranscriptRow.Marker(ms))
+        out.add(row)
+        prevMs = ms
     }
     return out
+}
+
+/** AAC 在对话里说的一段:另一种样式,前面写"AAC",不是有人说的话 */
+@Composable
+private fun AacRow(t: com.jetzhu.aac.data.AssistantTurnEntity) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = stringResource(R.string.timeline_aac_label),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.padding(top = 3.dp, end = 8.dp),
+        )
+        Text(
+            text = t.text + if (t.interrupted) " …" else "",
+            style = MaterialTheme.typography.bodyLarge,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            color = MaterialTheme.colorScheme.tertiary,
+        )
+    }
 }
 
 /** 时间条:大时间跳跃处显示一行紧凑时间(居中、淡)。 */

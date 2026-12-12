@@ -93,7 +93,7 @@ object ConversationController {
         data class Interim(val text: String) : Event
         data class Sentence(val text: String) : Event
         data class FlushDone(val supported: Boolean, val drop: Boolean) : Event
-        data class AnswerDone(val answer: String?, val lookedUp: Boolean) : Event
+        data class AnswerDone(val answer: String?, val lookedUp: Boolean, val result: com.jetzhu.aac.ask.AskResult? = null) : Event
         data class Speaking(val on: Boolean) : Event
         data object StopSpeaking : Event
         data object CaptureEnded : Event
@@ -144,6 +144,12 @@ object ConversationController {
     fun dropTurn() { events?.trySend(Event.DropTurn) }
 
     /** 「停」:AAC 停下这段话,回到在听 */
+    private val seqs = HashMap<String, Int>()
+    @Volatile private var currentWriter: AssistantTurnWriter? = null
+
+    /** 这条线里的下一轮(从 1 起) */
+    @Synchronized private fun nextSeq(threadId: String): Int = (seqs[threadId] ?: 0).plus(1).also { seqs[threadId] = it }
+
     fun stopSpeaking() { val ch = events; if (ch != null) ch.trySend(Event.StopSpeaking) else SpeechOut.stop() }
 
     private suspend fun run(app: Context, ch: Channel<Event>) {
@@ -161,6 +167,8 @@ object ConversationController {
         var answering = false      // 这一轮的回答还在念(或者排着)
         var spoke = false
         var chunker = SentenceChunker()
+        var writer: AssistantTurnWriter? = null   // 这一轮 AAC 说的话,边念边记(CONV-7)
+        var turnSpan: Pair<Long, Long>? = null
         var ignoreSentences = true  // 开始时先定稿一次:那之前环境里没说完的半句单独成段,不算进第一轮
         val startedAt = System.currentTimeMillis()
         var idleSince = startedAt
@@ -207,6 +215,7 @@ object ConversationController {
                         }
                     }
                     Event.StopSpeaking -> {
+                        writer?.onStopped()
                         SpeechOut.stop()
                         Logger.i(TAG, "用户让 AAC 停下")
                     }
@@ -236,6 +245,7 @@ object ConversationController {
                     is Event.FlushDone -> {
                         if (ignoreSentences) { ignoreSentences = false; sentences.clear(); continue }
                         collecting = false
+                        turnSpan = detector.turnSpan ?: turnSpan
                         val text = (if (e.supported) sentences.joinToString(" ") else lastInterim).trim()
                         if (e.drop || !TurnDetector.enoughText(text)) {
                             Logger.i(TAG, if (e.drop) "这一轮不发(用户点了不发)" else "这一轮太短,不算")
@@ -249,6 +259,9 @@ object ConversationController {
                         val t0 = System.currentTimeMillis()
                         chunker = SentenceChunker()
                         spoke = false
+                        val w = AssistantTurnWriter(app, AskRunner.threadId, nextSeq(AskRunner.threadId), turnSpan?.first, turnSpan?.second)
+                        writer = w
+                        currentWriter = w
                         val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
                         val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(text) >= 0.3f
                         var fillerSaid = false
@@ -263,12 +276,12 @@ object ConversationController {
                                 // 回答边出边念;"来自记录的回答只显示文字"开着时等回答完了再看要不要念
                                 if (!textOnly && partial.isNotBlank()) for (sentence in chunker.feed(partial)) {
                                     if (firstSound == 0L) { firstSound = System.currentTimeMillis(); Logger.i(TAG, "第一句开始排上(说完后 ${firstSound - t0} ms)") }
-                                    SpeechOut.say(app, sentence); spoke = true
+                                    SpeechOut.say(app, sentence) { a, b, done -> w.onPlayed(sentence, a, b, done) }; spoke = true
                                 }
                             },
                         ) { r ->
                             Logger.i(TAG, "这一轮回答完了(${System.currentTimeMillis() - t0} ms)")
-                            ch.trySend(Event.AnswerDone(r?.answer, r?.lookedUp == true))
+                            ch.trySend(Event.AnswerDone(r?.answer, r?.lookedUp == true, r))
                         }
                         if (!sent) { Logger.w(TAG, "正在回答别的问题,这一轮没发"); thinking = false; backToListening() }
                     }
@@ -276,11 +289,17 @@ object ConversationController {
                         thinking = false
                         val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
                         val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(e.answer ?: sentences.joinToString("")) >= 0.3f
+                        val w = writer
+                        fun sayLogged(s: String, into: AssistantTurnWriter?) { SpeechOut.say(app, s) { a, b, done -> into?.onPlayed(s, a, b, done) }; spoke = true }
                         when {
-                            e.answer == null -> { SpeechOut.say(app, if (zh) "现在答不上来,请看屏幕上的说明。" else "I can't answer right now. See the screen for why."); spoke = true }
-                            textOnly && e.lookedUp -> {}
-                            textOnly -> { SentenceChunker().finish(e.answer).forEach { SpeechOut.say(app, it) }; spoke = true }
-                            else -> chunker.finish(e.answer).forEach { SpeechOut.say(app, it); spoke = true }
+                            e.answer == null -> {
+                                // 出错的提示也记一条(没有模型),时间线上看得到 AAC 当时说了什么
+                                val ew = AssistantTurnWriter(app, AskRunner.threadId, nextSeq(AskRunner.threadId), turnSpan?.first, turnSpan?.second, fromModel = false)
+                                sayLogged(if (zh) "现在答不上来,请看屏幕上的说明。" else "I can't answer right now. See the screen for why.", ew)
+                            }
+                            textOnly && e.lookedUp -> w?.onAnswer(e.result, e.answer)
+                            textOnly -> { w?.onAnswer(e.result, e.answer); SentenceChunker().finish(e.answer).forEach { sayLogged(it, w) } }
+                            else -> { w?.onAnswer(e.result, e.answer); chunker.finish(e.answer).forEach { sayLogged(it, w) } }
                         }
                         if (spoke && SpeechOut.speaking.value) {
                             answering = true
@@ -322,6 +341,8 @@ object ConversationController {
     }
 
     private fun finish(reason: EndReason) {
+        currentWriter?.onStopped()
+        currentWriter = null
         SpeechOut.stop()
         events?.close()
         events = null

@@ -57,7 +57,8 @@ object SpeechOut {
     /** 有没有在念(或者还有排着的句子) */
     val speaking: StateFlow<Boolean> = _speaking.asStateFlow()
 
-    private class Item(val text: String, val gen: Int, val done: CompletableDeferred<Boolean>?)
+    /** [onPlayed]:这一句真的出声了(开始、结束时刻,念完了没有);没出声(没语音、被扔掉)不调 */
+    private class Item(val text: String, val gen: Int, val done: CompletableDeferred<Boolean>?, val onPlayed: ((Long, Long, Boolean) -> Unit)? = null)
 
     // ---- 回声闸(HalfDuplexGate) ----
     @Volatile private var playingSince = 0L      // 正在播的那一句的开始时刻;0 = 没在播
@@ -84,13 +85,13 @@ object SpeechOut {
     fun lastEndMs(): Long = synchronized(recent) { recent.lastOrNull()?.get(1)?.plus(TAIL_MS) ?: 0L }
 
     /** 排上一句;返回的结果在念完(true)或者没念(false)时给出 */
-    fun say(context: Context, sentence: String): CompletableDeferred<Boolean> {
+    fun say(context: Context, sentence: String, onPlayed: ((startMs: Long, endMs: Long, completed: Boolean) -> Unit)? = null): CompletableDeferred<Boolean> {
         val done = CompletableDeferred<Boolean>()
         if (sentence.isBlank()) { done.complete(false); return done }
         ensureWorker(context.applicationContext)
         pending.incrementAndGet()
         _speaking.value = true
-        queue.trySend(Item(sentence, generation.get(), done))
+        queue.trySend(Item(sentence, generation.get(), done, onPlayed))
         return done
     }
 
@@ -232,6 +233,7 @@ object SpeechOut {
             tr.release()
             if (current === tr) current = null
             val stopped = generation.get() != gen
+            try { item.onPlayed?.invoke(start, end, !stopped) } catch (_: Exception) {}
             Logger.d(TAG, "念了一句(${if (chinese) "中文" else "英文"},${end - start} ms,${if (gotChunks) "边合成边播" else "合成完再播"}," +
                 "提交到出声 ${start - submitted} ms${if (stopped) ",被停了" else ""})")
             return !stopped

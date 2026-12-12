@@ -95,6 +95,14 @@ CREATE TABLE IF NOT EXISTS note_book (      -- 问过模型、但没有笔记的
   start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, outcome TEXT NOT NULL, source_stamp INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0, tried_at INTEGER NOT NULL, detail TEXT, PRIMARY KEY (start_ms, end_ms)
 );
+CREATE TABLE IF NOT EXISTS assistant_turns (  -- AAC 在对话里说的话(CONV-7;records.md §3a);时间是明文,文字加密
+  id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, seq INTEGER NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+  reply_start_ms INTEGER, reply_end_ms INTEGER,
+  sources TEXT NOT NULL DEFAULT '[]',       -- 给模型看过的记录的时间区间 [[start,end],…],只有时间
+  updated_at INTEGER NOT NULL,
+  body BLOB NOT NULL                        -- 加密的 JSON:同步协议交上来的整条
+);
+CREATE INDEX IF NOT EXISTS assistant_turns_start ON assistant_turns(start_ms);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER);
 CREATE TABLE IF NOT EXISTS dirty_days (day TEXT PRIMARY KEY, since INTEGER NOT NULL);
@@ -130,6 +138,23 @@ def day_key(ms: int, tz: str | None) -> str:
 def _overlaps(a0: int, a1: int, b0: int, b1: int) -> bool:
     """严格重叠(规则 6):一条的结束等于另一条的开始不算。"""
     return a0 < b1 and b0 < a1
+
+
+def _spans(v) -> list[tuple[int, int]]:
+    """AAC 说的话的 sources:[[start,end],…](列表或 JSON 字符串);读不了的当没有。"""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return []
+    out = []
+    for x in v or []:
+        if isinstance(x, (list, tuple)) and len(x) >= 2:
+            try:
+                out.append((int(x[0]), int(x[1])))
+            except (TypeError, ValueError):
+                pass
+    return out
 
 
 def _segment_hits(abs_start: int, abs_end: int, f0: int, f1: int) -> bool:
@@ -404,10 +429,12 @@ class Archive:
 
     # ---- 笔记、页面、链接 ----
 
-    def put_records(self, notes: list[dict], pages: list[dict], links: list[dict]) -> dict:
-        out = {"notes": [], "pages": []}
+    def put_records(self, notes: list[dict], pages: list[dict], links: list[dict], turns: list[dict] | None = None) -> dict:
+        out = {"notes": [], "pages": [], "assistantTurns": []}
         with self.lock, self._tx():
             forgotten = self._forgotten()
+            for t in turns or []:
+                out["assistantTurns"].append(self._put_turn(t, forgotten))
             for n in notes:
                 out["notes"].append(self._put_note(n, forgotten))
             for p in pages:
@@ -451,6 +478,59 @@ class Archive:
         if deleted is not None:
             self.db.execute("DELETE FROM links WHERE (from_kind='note' AND from_id=?) OR (to_kind='note' AND to_id=?)", (nid, nid))
         return {"id": nid, "result": "ok", "updatedAt": updated}
+
+    def _put_turn(self, t: dict, forgotten) -> dict:
+        """AAC 说的一条话。说话的时间、回答的那一轮、看过的任何一段记录碰到忘掉的时间段就不收(§5a)。"""
+        tid = _id(t.get("id"))
+        start, end, updated = int(t["startMs"]), int(t["endMs"]), int(t["updatedAt"])
+        rs, re_ = t.get("replyToStartMs"), t.get("replyToEndMs")
+        spans = _spans(t.get("sources"))
+        def hit(a, b):
+            return any(_segment_hits(a, b, f0, f1) for f0, f1 in forgotten)
+        if hit(start, end) or (rs is not None and re_ is not None and hit(int(rs), int(re_))) or any(hit(a, b) for a, b in spans):
+            return {"id": tid, "result": "forgotten", "updatedAt": updated}
+        cur = self.db.execute("SELECT updated_at FROM assistant_turns WHERE id=?", (tid,)).fetchone()
+        if cur and cur[0] > updated:
+            return {"id": tid, "result": "stale", "updatedAt": updated}
+        self._mark_day(day_key(start, self._tz_at(start)))     # 那一天的笔记要看得到它
+        self.db.execute(
+            "INSERT OR REPLACE INTO assistant_turns(id, thread_id, seq, start_ms, end_ms, reply_start_ms, reply_end_ms, sources, updated_at, body) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (tid, str(t.get("threadId") or ""), int(t.get("seq") or 0), start, end,
+             None if rs is None else int(rs), None if re_ is None else int(re_),
+             json.dumps(spans), updated, self._enc(t, f"turn/{tid}")))
+        return {"id": tid, "result": "ok", "updatedAt": updated}
+
+    def assistant_turns(self, from_ms: int = 0, to_ms: int = 2**62) -> list[dict]:
+        """和这段时间有交集的 AAC 说的话(解密后的整条),按时间。"""
+        with self.lock:
+            rows = self.db.execute("SELECT id, body FROM assistant_turns WHERE start_ms<=? AND end_ms>=? ORDER BY start_ms",
+                                   (to_ms, from_ms)).fetchall()
+        return [self._dec(b, f"turn/{tid}") for tid, b in rows]
+
+    def _turns_to_forget(self, f0: int, f1: int) -> list[tuple[str, int, int]]:
+        """§5a 第 9.6 节的五条(和手机的 Forgetter.assistantTurnsToForget 一样)。返回 (id, start, end)。"""
+        rows = self.db.execute("SELECT id, thread_id, seq, start_ms, end_ms, reply_start_ms, reply_end_ms, sources FROM assistant_turns").fetchall()
+        spans = {r[0]: _spans(r[7]) for r in rows}
+        out: set[str] = set()
+        for tid, _th, _seq, a, b, rs, re_, _src in rows:
+            if (_segment_hits(a, b, f0, f1) or (rs is not None and re_ is not None and _segment_hits(rs, re_, f0, f1))
+                    or any(_segment_hits(x, y, f0, f1) for x, y in spans[tid])):
+                out.add(tid)
+        while True:
+            before = len(out)
+            gone = [r for r in rows if r[0] in out]
+            first: dict[str, int] = {}
+            for r in gone:
+                first[r[1]] = min(first.get(r[1], 1 << 30), r[2])
+            for r in rows:
+                if r[0] not in out and first.get(r[1], 1 << 30) < r[2]:
+                    out.add(r[0])
+            for r in rows:
+                if r[0] not in out and any(_segment_hits(x, y, g[3], g[4] + 1) for g in gone for x, y in spans[r[0]]):
+                    out.add(r[0])
+            if len(out) == before:
+                return [(r[0], r[3], r[4]) for r in rows if r[0] in out]
 
     def _delete_note(self, nid: str):
         self.db.execute("DELETE FROM notes WHERE id=?", (nid,))
@@ -515,8 +595,17 @@ class Archive:
             if _segment_hits(a0, a1, f0, f1):
                 self.db.execute("DELETE FROM segments WHERE capture_id=? AND abs_start_ms=?", (cid, a0))
                 days.add(day_key(a0, tz))
+        # AAC 说的话(CONV-15):照五条删;和它们说话的时间重叠的笔记一起删、重写
+        turn_spans = []
+        for tid, a, b in self._turns_to_forget(f0, f1):
+            self.db.execute("DELETE FROM assistant_turns WHERE id=?", (tid,))
+            days.add(day_key(a, self._tz_at(a)))
+            turn_spans.append((a, max(b, a + 1)))
         # 笔记:严格重叠的,包括用户改过的,真删不留墓碑;已有的墓碑不动
         notes = self.db.execute("SELECT id, start_ms FROM notes WHERE start_ms<? AND end_ms>? AND deleted_at IS NULL", (f1, f0)).fetchall()
+        for a, b in turn_spans:
+            notes += self.db.execute("SELECT id, start_ms FROM notes WHERE start_ms<? AND end_ms>? AND deleted_at IS NULL", (b, a)).fetchall()
+        notes = list(dict.fromkeys(notes))
         note_ids = {nid for nid, _ in notes}
         for nid, start in notes:
             days.add(day_key(start, self._tz_at(start)))
@@ -839,6 +928,7 @@ class Archive:
                 "audio": q("SELECT COUNT(*) FROM captures WHERE audio_path IS NOT NULL"),
                 "audioBytes": q("SELECT COALESCE(SUM(audio_size),0) FROM captures"),
                 "notes": q("SELECT COUNT(*) FROM notes WHERE deleted_at IS NULL"),
+                "assistantTurns": q("SELECT COUNT(*) FROM assistant_turns"),
                 "pages": q("SELECT COUNT(*) FROM pages WHERE deleted_at IS NULL"),
                 "forgotten": q("SELECT COUNT(*) FROM forgotten"),
                 "firstMs": q("SELECT MIN(start_ms) FROM captures"),

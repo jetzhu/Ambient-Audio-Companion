@@ -26,8 +26,10 @@ data class ForgetPreview(
     val extraAudioMs: Long,
     /** 这一段外面、还没转出文字的话有几句:音频一删,这几句就什么都不剩了 */
     val untranscribedOutside: Int,
+    /** 会连带删掉几条 AAC 在对话里说的话(CONV-15) */
+    val aacTurns: Int = 0,
 ) {
-    val isEmpty: Boolean get() = segments == 0 && notes == 0 && audioFiles == 0
+    val isEmpty: Boolean get() = segments == 0 && notes == 0 && audioFiles == 0 && aacTurns == 0
 }
 
 data class ForgetResult(
@@ -44,6 +46,8 @@ data class ForgetResult(
     val audioFailed: Int,
     /** 涉及哪几天(那几天的笔记和摘要要重新看一遍) */
     val days: List<String>,
+    /** 删掉了几条 AAC 说的话 */
+    val aacTurns: Int = 0,
 ) {
     val complete: Boolean get() = audioFailed == 0
 }
@@ -80,6 +84,7 @@ class Forgetter(
     private val linkDao = db.recordLinkDao()
     private val searchDao = db.searchDao()
     private val retentionDao = db.retentionDao()
+    private val turnDao = db.assistantTurnDao()
 
     /**
      * 把要忘掉的时间段收拾成能用的:结束时间不能在将来(忘掉的是已经发生的;将来的事用暂停),开始必须早于结束。
@@ -93,7 +98,9 @@ class Forgetter(
     /** 看一眼会删掉多少,不删任何东西。 */
     suspend fun preview(startMs: Long, endMs: Long): ForgetPreview {
         val (s, e) = normalize(startMs, endMs) ?: return ForgetPreview(startMs, endMs, 0, 0, 0, 0, 0, 0, 0)
-        val notes = liveNotesIn(s, e)
+        val turns = turnDao.listAll()
+        val doomed = turns.filter { it.id in assistantTurnsToForget(turns, s, e) }
+        val notes = (liveNotesIn(s, e) + doomed.flatMap { liveNotesIn(it.startMs, it.endMs) }).distinctBy { it.id }
         val audio = dao.audioOverlapping(s, e)
         return ForgetPreview(
             startMs = s,
@@ -108,6 +115,7 @@ class Forgetter(
                 ((a.endTime - a.startTime) - inside).coerceAtLeast(0L)
             },
             untranscribedOutside = dao.countUntranscribedOutside(s, e),
+            aacTurns = doomed.size,
         )
     }
 
@@ -133,6 +141,7 @@ class Forgetter(
             segments = text.segments, notes = text.notes, pages = text.pages,
             audioFiles = audio.deleted, audioBytes = audio.bytes, audioFailed = audio.failed,
             days = text.days,
+            aacTurns = text.aacTurns,
         )
     }
 
@@ -158,7 +167,7 @@ class Forgetter(
 
     // ------------------------------------------------------------------ 内部
 
-    private data class TextRemoved(val segments: Int, val notes: Int, val pages: Int, val days: List<String>)
+    private data class TextRemoved(val segments: Int, val notes: Int, val pages: Int, val days: List<String>, val aacTurns: Int = 0)
 
     private data class AudioRemoved(val deleted: Int, val bytes: Long, val failed: Int)
 
@@ -177,7 +186,17 @@ class Forgetter(
         searchDao.deleteSegmentDocsBetween(RecordKind.SEGMENT, s, e)
         val segments = dao.deleteSegments(s, e)
 
-        val notes = liveNotesIn(s, e)
+        // AAC 说的话(CONV-15,第 9.6 节的五条):连带它们说话那段时间的笔记一起删、重写
+        val turns = turnDao.listAll()
+        val doomedIds = assistantTurnsToForget(turns, s, e)
+        val doomed = turns.filter { it.id in doomedIds }
+        if (doomedIds.isNotEmpty()) {
+            for (id in doomedIds) searchDao.deleteDoc(RecordKind.ASSISTANT, id)
+            turnDao.deleteIds(doomedIds.toList())
+        }
+        for (t in doomed) days += DayClock.dayKey(t.startMs, DayClock.zone(dao.timeZoneAt(t.startMs), fallback))
+
+        val notes = (liveNotesIn(s, e) + doomed.flatMap { liveNotesIn(it.startMs, it.endMs) }).distinctBy { it.id }
         val pages = pagesDrawingOn(notes)
         for (n in notes) days += dayOf(n, fallback)
         for (pageId in pages) {
@@ -194,7 +213,7 @@ class Forgetter(
 
         // 本来就没有音频、现在话也删光了的采集:行也删掉
         for (id in captures) dropIfEmpty(id, liveCaptureId)
-        return TextRemoved(segments, notes.size, pages.size, days.toList())
+        return TextRemoved(segments, notes.size, pages.size, days.toList(), doomed.size)
     }
 
     /** 删和这段时间有交集的音频切片(整片)。先删文件再改库:中途被杀只会留下"路径指着已经没有的文件",下次补清。 */
@@ -241,6 +260,39 @@ class Forgetter(
             pageDao.getByKey(PageKind.DAY, dayOf(n, fallback))?.let { ids += it.id }
         }
         return ids.filter { pageDao.getById(it)?.deletedAt == null }
+    }
+
+    companion object {
+        /**
+         * 忘掉 [s, e) 时要删的 AAC 的话(protocol/records.md §5a;设计第 9.6 节)。满足任何一条就删:
+         * 1. 它说话的时间和这一段重叠;2. 它回答的那一轮用户的话和这一段重叠;3. 给模型看过的记录碰到这一段;
+         * 4. 同一条线里排在被删的某一条后面的;5. 给模型看过的记录碰到**被删的某一条说话的时间**(一直查到没有新的)。
+         * 宁可多删。
+         */
+        fun assistantTurnsToForget(all: List<com.jetzhu.aac.data.AssistantTurnEntity>, s: Long, e: Long): Set<String> {
+            // 和转写段同一个算法:开始在结束之前,并且说进了这一段(没有长度的,开始在这一段里)
+            fun hit(a: Long, b: Long, x: Long, y: Long) = a < y && (b > x || a >= x)
+            val spans = all.associate { it.id to RecordStore.assistantSpans(it.sources) }
+            val out = LinkedHashSet<String>()
+            for (t in all) {
+                val r1 = hit(t.startMs, t.endMs, s, e)
+                val rs = t.replyToStartMs; val re = t.replyToEndMs
+                val r2 = rs != null && re != null && hit(rs, re, s, e)
+                val r3 = spans[t.id].orEmpty().any { (a, b) -> hit(a, b, s, e) }
+                if (r1 || r2 || r3) out += t.id
+            }
+            while (true) {
+                val before = out.size
+                val gone = all.filter { it.id in out }
+                // 4:同一条线里后面的
+                val firstSeq = HashMap<String, Int>()
+                for (g in gone) firstSeq[g.threadId] = minOf(firstSeq[g.threadId] ?: Int.MAX_VALUE, g.seq)
+                for (t in all) if (t.id !in out && (firstSeq[t.threadId] ?: Int.MAX_VALUE) < t.seq) out += t.id
+                // 5:引用了被删的那一条说话的时间
+                for (t in all) if (t.id !in out && gone.any { g -> spans[t.id].orEmpty().any { (a, b) -> hit(a, b, g.startMs, g.endMs + 1) } }) out += t.id
+                if (out.size == before) return out
+            }
+        }
     }
 
     /** 这条笔记算哪一天:按它开始那一刻录音时的时区(和写笔记时的算法一致)。 */
