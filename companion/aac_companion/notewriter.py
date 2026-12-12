@@ -28,7 +28,8 @@ from .archive import Archive, DAY_START_HOUR, day_key
 
 log = logging.getLogger("aac.notes")
 
-NOTE_VERSION = "note-2"
+NOTE_VERSION = "note-3"
+AAC_TAIL_MS = 120_000          # 回答在一段结尾之后才说完:这么久之内、回答的是这一段里的话的,也算这一段的(和手机一样)
 DIGEST_VERSION = "digest-2"
 
 GAP_MS = 5 * 60_000
@@ -150,20 +151,33 @@ def _at(ms: int, tz: str | None) -> datetime:
     return datetime.fromtimestamp(ms / 1000, _zone(tz))
 
 
-def note_user(s: Section) -> str:
+def note_user(s: Section, aac: list[dict] | None = None) -> str:
+    """AAC 说的话(CONV-7)按时间插进去,开头写 AAC:、不编行号(条目不从它出)。和手机的 NotePrompts.noteUser 一样。"""
     sp = s.spoken
     tz = s.lines[0].tz
     a, b = _at(s.start, tz), _at(s.end, tz)
     out = [f"这一段的时间:{a.date().isoformat()}({WEEKDAYS[a.weekday()]}){a:%H:%M} 到 {b:%H:%M},时区 {tz or 'UTC'}。\n\n",
-           "转写(每行开头是 [行号 时间]):\n"]
+           "转写(每行开头是 [行号 时间];开头写着 AAC: 的是语音助手 AAC 说的,没有行号):\n"]
+    turns = sorted(aac or [], key=lambda t: int(t["startMs"]))
+    k = 0
+
+    def aac_up_to(ms):
+        nonlocal k
+        while k < len(turns) and int(turns[k]["startMs"]) <= ms:
+            t = turns[k]
+            k += 1
+            out.append(f"[AAC {_at(int(t['startMs']), tz):%H:%M:%S}] AAC:{str(t.get('text') or '').strip().replace(chr(10), ' ')}\n")
+
     used = 0
     for i, l in enumerate(sp):
+        aac_up_to(l.start - 1)
         text = l.text.strip().replace("\n", " ")
         if used + len(text) > MAX_TRANSCRIPT_CHARS:
             out.append(f"(后面还有 {len(sp) - i} 行,太长没有给出)\n")
             break
         used += len(text)
         out.append(f"[{i + 1} {_at(l.start, l.tz):%H:%M:%S}] {text}\n")
+    aac_up_to(1 << 62)
     return "".join(out)
 
 
@@ -491,7 +505,9 @@ class NoteWriter:
         if self.a.forgotten_overlaps(s.start, s.end):
             return "kept", None
         try:
-            text, source = self.ask(self.note_system, note_user(s))
+            aac = [t for t in self.a.assistant_turns(s.start, s.end + AAC_TAIL_MS)
+                   if int(t["startMs"]) <= s.end or (t.get("replyToStartMs") is not None and s.start <= int(t["replyToStartMs"]) <= s.end)]
+            text, source = self.ask(self.note_system, note_user(s, aac))
         except ModelError as e:
             why = str(e)[:200]
             self._book(s, "failed", why)

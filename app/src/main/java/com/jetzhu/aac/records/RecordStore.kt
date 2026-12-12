@@ -140,10 +140,12 @@ class RecordStore(
     suspend fun saveAssistantTurn(t: com.jetzhu.aac.data.AssistantTurnEntity): Boolean = db.withTransaction {
         if (touchesForgotten(t)) {
             turnDao.deleteIds(listOf(t.id))
+            indexer.removeAssistant(t.id)
             return@withTransaction false
         }
         val old = turnDao.getById(t.id)
         turnDao.upsert(t.copy(createdAt = old?.createdAt ?: t.createdAt, syncedAt = old?.syncedAt))
+        indexer.indexAssistant(t)
         true
     }
 
@@ -510,6 +512,7 @@ class RecordStore(
         val segs = if (segIds.isEmpty()) emptyMap() else searchDao.segmentTexts(segIds).associateBy { it.id.toString() }
         val notes = if (noteIds.isEmpty()) emptyMap() else noteDao.listWithItemsByIds(noteIds).associateBy { it.note.id }
         val pages = if (pageIds.isEmpty()) emptyMap() else pageDao.listByIds(pageIds).associateBy { it.id }
+        val turns = top.filter { it.first.kind == RecordKind.ASSISTANT }.mapNotNull { turnDao.getById(it.first.refId) }.associateBy { it.id }
 
         // 源转写段已被删、索引里还留着:清一次孤儿条目(全表扫描,只在真的遇到时才做)
         if (segIds.any { it.toString() !in segs }) indexer.pruneOrphans()
@@ -528,6 +531,9 @@ class RecordStore(
                 }
                 RecordKind.ITEM -> items[hit.refId]?.let {
                     SearchHit(hit.kind, hit.refId, hit.timeMs, score, title = it.kind, text = it.text)
+                }
+                RecordKind.ASSISTANT -> turns[hit.refId]?.let {
+                    SearchHit(hit.kind, hit.refId, it.startMs, score, title = "AAC", text = it.text)
                 }
                 else -> null
             }

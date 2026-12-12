@@ -508,6 +508,11 @@ class Archive:
                                    (to_ms, from_ms)).fetchall()
         return [self._dec(b, f"turn/{tid}") for tid, b in rows]
 
+    def assistant_turn(self, tid: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT body FROM assistant_turns WHERE id=?", (tid,)).fetchone()
+        return self._dec(row[0], f"turn/{tid}") if row else None
+
     def _turns_to_forget(self, f0: int, f1: int) -> list[tuple[str, int, int]]:
         """§5a 第 9.6 节的五条(和手机的 Forgetter.assistantTurnsToForget 一样)。返回 (id, start, end)。"""
         rows = self.db.execute("SELECT id, thread_id, seq, start_ms, end_ms, reply_start_ms, reply_end_ms, sources FROM assistant_turns").fetchall()
@@ -848,7 +853,7 @@ class Archive:
 
     def _index_notes_and_pages(self):
         idx = self._index
-        for kind in ("note", "item", "page"):
+        for kind in ("note", "item", "page", "assistant"):
             idx.db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM docs WHERE kind=?)", (kind,))
             idx.db.execute("DELETE FROM docs WHERE kind=?", (kind,))
         for nid, start, body in self.db.execute(
@@ -862,6 +867,9 @@ class Archive:
                 # 条目单独一条(手机端 2026-12-09 起也这样):时间是说这句话的那一刻
                 idx.put("item", f"{nid}/{i['id']}", i.get("atMs") or start,
                         (i.get("text") or "") + (" " + i["owner"] if i.get("owner") else ""))
+        # AAC 说的话(CONV-7):单独一类,找到时标着"AAC 当时说"
+        for tid, start, body in self.db.execute("SELECT id, start_ms, body FROM assistant_turns").fetchall():
+            idx.put("assistant", tid, start, str(self._dec(body, f"turn/{tid}").get("text") or ""))
         for pid, start, updated, body in self.db.execute(
                 "SELECT id, start_ms, updated_at, body FROM pages WHERE deleted_at IS NULL AND body IS NOT NULL").fetchall():
             pg = self._dec(body, f"page/{pid}")

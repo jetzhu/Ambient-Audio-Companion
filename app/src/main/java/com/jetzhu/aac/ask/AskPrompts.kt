@@ -10,7 +10,7 @@ import java.time.LocalDate
  * 工具的执行、轮数和材料多少的上限都在代码里(QA-2)。
  */
 object AskPrompts {
-    const val VERSION = "ask-3"
+    const val VERSION = "ask-4"
 
     /** 回答问题的系统提示:两端共用的文件 protocol/prompts/aac-ask-N.txt(打包进 APK 的 Java 资源;电脑端 ask.py 读同一份) */
     val SYSTEM: String by lazy {

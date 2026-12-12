@@ -92,6 +92,7 @@ class PcRecords private constructor(private val app: Context) : PcRecordsApi {
                 "item" -> Excerpt.Kind.ITEM
                 "note" -> Excerpt.Kind.NOTE
                 "day" -> Excerpt.Kind.DAY
+                "assistant" -> Excerpt.Kind.ASSISTANT
                 else -> return null
             }
             val ref = o.optString("ref").ifEmpty { return null }
@@ -114,6 +115,7 @@ class PcRecords private constructor(private val app: Context) : PcRecordsApi {
             Excerpt.Kind.ITEM -> "item"
             Excerpt.Kind.NOTE -> "note"
             Excerpt.Kind.DAY -> "day"
+            Excerpt.Kind.ASSISTANT -> "assistant"
         }
 
         private fun JSONObject.optStringOrNull(key: String): String? =

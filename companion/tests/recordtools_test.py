@@ -170,8 +170,28 @@ def test_endpoints() -> None:
         check("列笔记、列条目、某天:都通", r.status_code == r2.status_code == r3.status_code == 200 and r3.json()["digest"] is False)
 
 
+def test_assistant_turns() -> None:
+    print("AAC 以前说的话(CONV-7):找得到,标着 AAC")
+    d, a = setup()
+    turn = {"id": "t1", "threadId": "th", "seq": 1, "startMs": T0 + 60_000, "endMs": T0 + 65_000,
+            "replyToStartMs": T0 + 10_000, "replyToEndMs": T0 + 18_000, "text": "AAC 说市场部的预算大概是三十万。",
+            "language": "zh", "spoken": True, "interrupted": False, "lookedUp": True, "sources": [[T0 + 10_000, T0 + 18_000]],
+            "generator": "LOCAL/m", "updatedAt": 1, "createdAt": 1}
+    a.put_records([], [], [], [turn])
+    hits = [x for x in rt.search(a, "市场部 预算", "ANY", 0, 2**62)["excerpts"] if x["kind"] == "assistant"]
+    check("检索找得到 AAC 的话,kind 是 assistant、label 是 AAC", len(hits) == 1 and hits[0]["ref"] == "t1" and hits[0]["label"] == "AAC")
+    r = rt.read(a, "assistant", "t1", 0, 0)
+    check("读它:它回答的那句话前后的原话,再加它自己", r["excerpts"][-1]["kind"] == "assistant"
+          and any(x["kind"] == "sentence" for x in r["excerpts"]))
+    check("出处框:还在", rt.around(a, "assistant", "t1", T0 + 60_000, 60_000)["exists"])
+    a.forget([{"id": "f1", "startMs": T0 + 10_000, "endMs": T0 + 20_000}])
+    check("忘掉它回答的那句话:它也没了,搜不到", not [x for x in rt.search(a, "市场部 预算", "ANY", 0, 2**62)["excerpts"] if x["kind"] == "assistant"]
+          and rt.around(a, "assistant", "t1", 0, 0)["exists"] is False)
+
+
 if __name__ == "__main__":
     test_tokens()
+    test_assistant_turns()
     test_tools()
     test_endpoints()
     print(f"✅ 记录工具测试全部通过({passed} 项)")

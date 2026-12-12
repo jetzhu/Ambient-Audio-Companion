@@ -25,13 +25,13 @@ from .notewriter import ModelError, load_prompt
 
 log = logging.getLogger("aac.ask")
 
-VERSION = "ask-3"
+VERSION = "ask-4"
 MAX_TOOL_CALLS = 4
 MAX_EXCERPT_CHARS = 16_000
 HISTORY_TURNS = 3
 DAY_MS = 86_400_000
 ITEM_KINDS = ("action", "decision", "person", "fact")
-PREFIX = {"sentence": "S", "item": "I", "note": "N", "day": "D"}
+PREFIX = {"sentence": "S", "item": "I", "note": "N", "day": "D", "assistant": "A"}
 
 FORMAT_REMINDER = ('上一条回复不是一个合法的 JSON 对象。只回复一个 JSON 对象,比如 {"tool": "search", "query": "…"} '
                    '或 {"answer": "…", "found": true}。')
@@ -397,6 +397,8 @@ class AskEngine:
             return f"[{e.handle}] {at} {item_kind_name(e.label)}(笔记):{e.text}" + (f"({e.extra})" if e.extra else "")
         if e.kind == "note":
             return f"[{e.handle}] {at}–{self.stamp(e.endMs)[-5:]} 笔记《{e.label}》:{e.text}"
+        if e.kind == "assistant":
+            return f"[{e.handle}] {at} AAC 当时说(AAC 自己以前的回答,不是记录里有人说的):{e.text}"
         return f"[{e.handle}] {e.label} 日摘要:{e.text}"
 
     def _finish(self, session: Session, question: str, answer: str, found: bool, zh: bool, shown: dict[str, Excerpt],

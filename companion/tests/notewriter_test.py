@@ -114,7 +114,7 @@ def test_day() -> None:
     check("两段各一条笔记、一页日摘要", rep.written == 2 and rep.digest == "written" and len(notes) == 2 and m.calls.count("digest") == 1)
     n = notes[0]
     check("电脑写的:generator、版本、不是临时稿;条目只收认得的种类,带标识",
-          n["generator"] == "pc/fake" and n["promptVersion"] == "note-2" and n["provisional"] is False
+          n["generator"] == "pc/fake" and n["promptVersion"] == "note-3" and n["provisional"] is False
           and [i["kind"] for i in n["items"]] == ["fact", "action"] and n["items"][0]["itemKey"].startswith("fact@"))
     check("待办的负责人和期限", n["items"][1]["owner"] == "Bob" and n["items"][1]["due"] == "2025-12-19")
     check("这一天跟上了", rep.caught_up(plan))
@@ -240,7 +240,20 @@ def test_endpoints() -> None:
         del os.environ["AAC_COMPANION_MODEL_REMOTE"]
 
 
+def test_note_user_with_aac() -> None:
+    print("写笔记时看得到 AAC 说的话(note-3)")
+    L = nw.Line
+    s = nw.Section([L(1_765_270_800_000, 1_765_270_805_000, "珠峰多高?", 0, False, "Asia/Shanghai"),
+                    L(1_765_270_830_000, 1_765_270_835_000, "好的谢谢。", 0, False, "Asia/Shanghai")], True)
+    u = nw.note_user(s, [{"startMs": 1_765_270_810_000, "text": "大约 8849 米。"}])
+    lines = u.splitlines()
+    check("AAC 的话按时间插在两句之间、没有行号", lines[-3].startswith("[1 ") and lines[-2].startswith("[AAC ")
+          and lines[-2].endswith("AAC:大约 8849 米。") and lines[-1].startswith("[2 "))
+    check("提示词是 note-3,写着条目不从 AAC 的话里出", "items 只从人说的话" in nw.load_prompt(nw.NOTE_VERSION))
+
+
 if __name__ == "__main__":
+    test_note_user_with_aac()
     test_rules()
     test_day()
     test_respects_user_and_phone()

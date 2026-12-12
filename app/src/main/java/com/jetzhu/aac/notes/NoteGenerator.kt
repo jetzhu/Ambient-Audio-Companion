@@ -314,7 +314,11 @@ class NoteGenerator(
     private suspend fun writeNote(section: Section, epoch: String, provisional: Boolean): Outcome {
         // 已经删掉的话不再发给模型(这一轮开始之后才删的:这一段的文字还在内存里)
         if (gone(section, epoch)) return Outcome.Kept
-        val asked = ask(NotePrompts.NOTE_SYSTEM, NotePrompts.noteUser(section), CallTag(CallTag.NOTE, section.startMs, section.endMs))
+        // AAC 在这一段里说的话(回答这一段里的话的,或者说在这一段时间里的):不编行号,条目不从它出
+        val aac = db.assistantTurnDao().listBetween(section.startMs, section.endMs + AAC_TAIL_MS).filter { t ->
+            t.startMs <= section.endMs || (t.replyToStartMs ?: Long.MIN_VALUE) in section.startMs..section.endMs
+        }
+        val asked = ask(NotePrompts.NOTE_SYSTEM, NotePrompts.noteUser(section, aac), CallTag(CallTag.NOTE, section.startMs, section.endMs))
         // 问模型的这段时间里删的:答复是照已经删掉的转写写的,扔掉,也不记账。写入时在事务里还会再挡一次。
         if (gone(section, epoch)) return Outcome.Kept
         val answer = when (val r = asked) {
@@ -446,6 +450,9 @@ class NoteGenerator(
     }
 
     companion object {
+        /** 回答在一段结尾之后才说完:这么久之内、回答的是这一段里的话的,也算这一段的 */
+        const val AAC_TAIL_MS = 120_000L
+
         private const val TAG = "Notes"
 
         /** 一段里还有话等着重转时,最多等多久就不等了、照现有的文字重写 */

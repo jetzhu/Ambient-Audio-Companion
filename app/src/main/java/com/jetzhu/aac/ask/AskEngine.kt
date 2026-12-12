@@ -70,7 +70,10 @@ data class AskResult(
     val fallbackGenerator: String? = null,
     /** 查没查过记录(CONV-10);问答那边每次都先查,所以默认 true */
     val lookedUp: Boolean = true,
-)
+) {
+    /** 出处只有 AAC 自己以前的回答(CONV-7):屏幕上要标出来,不能当依据 */
+    val onlyAacSources: Boolean get() = citations.isNotEmpty() && citations.all { it.excerpt.kind == Excerpt.Kind.ASSISTANT }
+}
 
 /**
  * 回答问题(QA-1、QA-2、QA-4、QA-5、QA-7)。

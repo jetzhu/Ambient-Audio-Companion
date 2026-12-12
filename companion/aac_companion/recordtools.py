@@ -3,7 +3,7 @@
 手机上的问答引擎调这些工具,在电脑上这个成员的全部记录里找材料(手机因为存储预算删掉的老记录也在)。
 **全部只读**(SAFE-2):不改记录,也不往外发任何东西;绑死在钥匙认出的那个成员的归档上。
 
-每条材料(excerpt):`{kind: sentence|item|note|day, startMs, endMs, text, label, ref, extra}`。
+每条材料(excerpt):`{kind: sentence|item|note|day|assistant, startMs, endMs, text, label, ref, extra}`。
 - ref:原话 = `<采集 id>:<相对开始 ms>`;条目 = `<笔记 id>/<条目 id>`;笔记 = 笔记 id;日摘要 = 页面 id。
 - 编号(S12、I3 …)由手机在一次对话里统一分配,电脑不管。给模型看的说明文字也由手机写,电脑只回数量。
 """
@@ -23,7 +23,7 @@ DAY_PREVIEW_CHARS = 600
 DAY_FULL_CHARS = 3000
 AROUND_MAX_WINDOW_MS = 10 * 60_000
 ITEM_KINDS = ("action", "decision", "person", "fact")
-SEARCH_KINDS = ("segment", "note", "page", "item")
+SEARCH_KINDS = ("segment", "note", "page", "item", "assistant")
 MAX_LIMIT = 50
 
 
@@ -51,6 +51,12 @@ def _day_ex(p: dict, chars: int) -> dict:
     s = p.get("startMs") or p.get("updatedAt") or 0
     return {"kind": "day", "startMs": s, "endMs": p.get("endMs") or s, "text": (p.get("body") or "")[:chars],
             "label": p.get("pageKey"), "ref": p["id"], "extra": None}
+
+
+def _turn_ex(t: dict) -> dict:
+    """AAC 以前在对话里说的话(CONV-7):只说明 AAC 当时这样说过。"""
+    return {"kind": "assistant", "startMs": int(t["startMs"]), "endMs": int(t["endMs"]), "text": t.get("text") or "",
+            "label": "AAC", "ref": t["id"], "extra": None}
 
 
 def _around(a: Archive, at_ms: int, n: int, window_ms: int) -> list[dict]:
@@ -99,6 +105,10 @@ def search(a: Archive, query: str, mode: str, from_ms: int, to_ms: int, limit: i
             p = a.page_by_id(h["refId"])
             if p and p.get("kind") == "day":
                 out.append(_day_ex(p, DAY_PREVIEW_CHARS))
+        elif h["kind"] == "assistant":
+            t = a.assistant_turn(h["refId"])
+            if t:
+                out.append(_turn_ex(t))
     return {"excerpts": _dedupe(out), "hits": len(hits), "truncated": False}
 
 
@@ -135,6 +145,13 @@ def read(a: Archive, kind: str, ref: str, start_ms: int, end_ms: int) -> dict | 
     if kind == "day":
         p = a.page_by_id(ref)
         return {"excerpts": [_day_ex(p, DAY_FULL_CHARS)]} if p else None
+    if kind == "assistant":
+        # AAC 那一刻说的话,连同它回答的那句话前后的原话
+        t = a.assistant_turn(ref)
+        if not t:
+            return None
+        asked = _around(a, int(t["replyToStartMs"]), READ_SENTENCES, READ_WINDOW_MS) if t.get("replyToStartMs") is not None else []
+        return {"excerpts": asked + [_turn_ex(t)]}
     return None
 
 
@@ -161,6 +178,8 @@ def around(a: Archive, kind: str, ref: str, at_ms: int, window_ms: int) -> dict:
         there = bool(n) and n.get("deletedAt") is None
     elif kind == "day":
         there = a.page_by_id(ref) is not None
+    elif kind == "assistant":
+        there = a.assistant_turn(ref) is not None
     else:
         there = False
     sentences = [] if kind == "day" or not there else a.sentences_between(at_ms - window_ms, at_ms + window_ms)

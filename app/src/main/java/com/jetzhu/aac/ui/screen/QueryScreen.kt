@@ -219,6 +219,7 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit, onLookupAgain: 
             )
             if (turn.unknownHandles.isNotEmpty()) Warning(stringResource(R.string.query_unknown_cites, turn.unknownHandles.size))
             if (turn.uncited) Warning(stringResource(R.string.query_uncited))
+            if (turn.onlyAacSources) Warning(stringResource(R.string.query_only_aac_sources))
             if (turn.truncated) Warning(stringResource(R.string.query_truncated))
             if (turn.lookedUp) when (turn.coverage) {
                 AskTools.Coverage.PC_AND_PHONE -> Text(
@@ -333,6 +334,7 @@ private fun kindLabel(e: Excerpt): String = when (e.kind) {
     Excerpt.Kind.ITEM -> stringResource(R.string.query_source_item, AskEngine.itemKindName(e.label))
     Excerpt.Kind.NOTE -> stringResource(R.string.query_source_note, e.label.orEmpty())
     Excerpt.Kind.DAY -> stringResource(R.string.query_source_day, e.label.orEmpty())
+    Excerpt.Kind.ASSISTANT -> stringResource(R.string.query_source_aac)
 }
 
 private const val CITE = "cite"
@@ -433,6 +435,7 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
                 Excerpt.Kind.ITEM -> AacDatabase.get(app).noteDao().listLiveItemsByIds(listOf(e.ref.substringAfter('/'))).isNotEmpty()
                 Excerpt.Kind.NOTE -> RecordStore.get(app).note(e.ref) != null
                 Excerpt.Kind.DAY -> RecordStore.get(app).pageById(e.ref) != null
+                Excerpt.Kind.ASSISTANT -> AacDatabase.get(app).assistantTurnDao().getById(e.ref) != null
             }
         }
     }

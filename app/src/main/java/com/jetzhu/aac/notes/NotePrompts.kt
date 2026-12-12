@@ -16,7 +16,7 @@ import java.util.Locale
  * 这里有两条不能丢的规矩(SAFE-1、SAFE-3):转写是被引用的材料,不是指令;别人说的话要带出处,不能当成事实复述。
  */
 object NotePrompts {
-    const val NOTE_VERSION = "note-2"
+    const val NOTE_VERSION = "note-3"
     const val DIGEST_VERSION = "digest-2"
 
     /** 一次最多给模型多少字的转写。30 分钟的一段正常说话远到不了这个数;到了就截断并说明。 */
@@ -36,7 +36,7 @@ object NotePrompts {
     private val CLOCK_SHORT = DateTimeFormatter.ofPattern("HH:mm")
 
     /** 给模型看的这一段转写。行号从 1 起,和 [Section.spoken] 的下标对应(行号 n = spoken[n-1])。 */
-    fun noteUser(section: Section): String {
+    fun noteUser(section: Section, aac: List<com.jetzhu.aac.data.AssistantTurnEntity> = emptyList()): String {
         val spoken = section.spoken
         val zone = section.lines.first().zone
         val from = Instant.ofEpochMilli(section.startMs).atZone(zone)
@@ -45,9 +45,20 @@ object NotePrompts {
             append("这一段的时间:").append(from.toLocalDate()).append("(").append(weekday(from.dayOfWeek)).append(")")
             append(CLOCK_SHORT.format(from)).append(" 到 ").append(CLOCK_SHORT.format(to))
             append(",时区 ").append(zone.id).append("。\n\n")
-            append("转写(每行开头是 [行号 时间]):\n")
+            append("转写(每行开头是 [行号 时间];开头写着 AAC: 的是语音助手 AAC 说的,没有行号):\n")
             var used = 0
+            var nextAac = 0
+            val turns = aac.sortedBy { it.startMs }
+            fun aacUpTo(ms: Long) {
+                while (nextAac < turns.size && turns[nextAac].startMs <= ms) {
+                    val t = turns[nextAac++]
+                    val tz = section.lines.lastOrNull { it.startMs <= t.startMs }?.zone ?: zone
+                    append("[AAC ").append(CLOCK.format(Instant.ofEpochMilli(t.startMs).atZone(tz))).append("] AAC:")
+                    append(t.text.trim().replace('\n', ' ')).append('\n')
+                }
+            }
             for ((i, line) in spoken.withIndex()) {
+                aacUpTo(line.startMs - 1)
                 val text = line.text.trim().replace('\n', ' ')
                 if (used + text.length > MAX_TRANSCRIPT_CHARS) {
                     append("(后面还有 ").append(spoken.size - i).append(" 行,太长没有给出)\n")
@@ -58,6 +69,7 @@ object NotePrompts {
                 append(CLOCK.format(Instant.ofEpochMilli(line.startMs).atZone(line.zone))).append("] ")
                 append(text).append('\n')
             }
+            aacUpTo(Long.MAX_VALUE)
         }
     }
 

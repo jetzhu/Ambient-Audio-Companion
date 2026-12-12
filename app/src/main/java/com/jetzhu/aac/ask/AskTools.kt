@@ -40,6 +40,8 @@ data class Excerpt(
         NOTE('N'),
         /** 一天的摘要页面 */
         DAY('D'),
+        /** AAC 以前在对话里说的话(CONV-7):只说明 AAC 当时这样说过,不说明事情就是这样 */
+        ASSISTANT('A'),
     }
 }
 
@@ -99,6 +101,7 @@ open class AskTools(
                 RecordKind.SEGMENT -> out += sentencesAround(ledger, hit.timeMs, CONTEXT_SENTENCES, CONTEXT_WINDOW_MS)
                 RecordKind.ITEM -> itemExcerpt(ledger, hit.refId)?.let { out += it }
                 RecordKind.NOTE -> noteExcerpt(ledger, hit.refId)?.let { out += it }
+                RecordKind.ASSISTANT -> assistantExcerpt(ledger, hit.refId)?.let { out += it }
                 RecordKind.PAGE -> store.pageById(hit.refId)?.takeIf { it.kind == PageKind.DAY }?.let { p ->
                     out += ledger.add(
                         Excerpt.Kind.DAY, p.startMs ?: hit.timeMs, p.endMs ?: hit.timeMs,
@@ -146,6 +149,12 @@ open class AskTools(
                 val picked = if (all.size <= NOTE_READ_MAX) all else all.take(NOTE_READ_MAX / 2) + all.takeLast(NOTE_READ_MAX / 2)
                 picked.map { sentence(ledger, it) }
             }
+            Excerpt.Kind.ASSISTANT -> {
+                // AAC 那一刻说的话,连同它回答的那句话前后的原话
+                val t = db.assistantTurnDao().getById(e.ref) ?: return null
+                val asked = t.replyToStartMs?.let { sentencesAround(ledger, it, READ_SENTENCES, READ_WINDOW_MS) }.orEmpty()
+                asked + listOfNotNull(assistantExcerpt(ledger, t.id))
+            }
             Excerpt.Kind.DAY -> {
                 val page = store.pageById(e.ref) ?: return null
                 listOf(ledger.add(Excerpt.Kind.DAY, e.startMs, e.endMs, page.body.take(DAY_FULL_CHARS), page.pageKey, page.id))
@@ -187,6 +196,11 @@ open class AskTools(
         val from = (center - n).coerceAtLeast(0)
         val to = (center + n).coerceAtMost(near.lastIndex)
         return near.subList(from, to + 1).map { sentence(ledger, it) }
+    }
+
+    private suspend fun assistantExcerpt(ledger: Ledger, id: String): Excerpt? {
+        val t = db.assistantTurnDao().getById(id) ?: return null
+        return ledger.add(Excerpt.Kind.ASSISTANT, t.startMs, t.endMs, t.text, "AAC", t.id)
     }
 
     private suspend fun noteExcerpt(ledger: Ledger, noteId: String): Excerpt? {

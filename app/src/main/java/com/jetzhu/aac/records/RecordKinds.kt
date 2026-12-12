@@ -35,7 +35,7 @@ object RecordKind {
     val SEARCHABLE: List<String> = listOf(SEGMENT, NOTE, PAGE)
 
     /** 回答问题时检索的类型:多了条目,问"什么时候说的"能直接落到那一刻 */
-    val FOR_ANSWERS: List<String> = listOf(SEGMENT, NOTE, PAGE, ITEM)
+    val FOR_ANSWERS: List<String> = listOf(SEGMENT, NOTE, PAGE, ITEM, ASSISTANT)
 
     /** 条目在检索索引里的 refId */
     fun itemRef(noteId: String, itemId: String): String = "$noteId/$itemId"

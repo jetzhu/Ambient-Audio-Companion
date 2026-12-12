@@ -141,6 +141,12 @@ class SearchIndexer(
 
     suspend fun removePage(pageId: String) = dao.deleteDoc(RecordKind.PAGE, pageId)
 
+    /** AAC 说的话进索引(单独一类,CONV-7;找到时标着"AAC 说")。调用方应已在事务内。 */
+    suspend fun indexAssistant(t: com.jetzhu.aac.data.AssistantTurnEntity) =
+        dao.upsertDoc(RecordKind.ASSISTANT, t.id, t.startMs, SearchText.toIndexText(t.text))
+
+    suspend fun removeAssistant(id: String) = dao.deleteDoc(RecordKind.ASSISTANT, id)
+
     /**
      * 和 [catchUp] 互斥地做一件事。删转写段的一方(忘掉一段)用它:
      * 否则追赶可能刚读到一句话、还没写进索引,那句话就被删了,索引里反而留下一条没有主的条目。
@@ -168,6 +174,7 @@ class SearchIndexer(
             db.withTransaction { noteDao.listWithItemsByIds(ids).forEach { indexNote(it) } }
             offset += ids.size
         }
+        db.withTransaction { db.assistantTurnDao().listAll().forEach { indexAssistant(it) } }
         val pageDao = db.pageDao()
         offset = 0
         while (true) {

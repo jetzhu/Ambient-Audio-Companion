@@ -60,6 +60,7 @@ internal class ToolDesk(private val tools: AskTools, private val now: () -> Long
             Excerpt.Kind.ITEM -> "[${e.handle}] $at ${AskEngine.itemKindName(e.label)}(笔记):${e.text}" + (e.extra?.let { "($it)" } ?: "")
             Excerpt.Kind.NOTE -> "[${e.handle}] $at–${tools.stamp(e.endMs).takeLast(5)} 笔记《${e.label}》:${e.text}"
             Excerpt.Kind.DAY -> "[${e.handle}] ${e.label} 日摘要:${e.text}"
+            Excerpt.Kind.ASSISTANT -> "[${e.handle}] $at AAC 当时说(AAC 自己以前的回答,不是记录里有人说的):${e.text}"
         }
     }
 
