@@ -25,11 +25,13 @@ import kotlinx.coroutines.CancellationException
  * "直连"在这里包括两条路:打洞(点对点),和打洞不通时经碰头点的中继(内容端到端加密)。走了哪条看 [lastVia]。
  *
  * @param post 经直连发一个 POST 并等应答收齐;两条路都没连上时抛 [LinkUnavailable]
+ * @param postStreaming 同 [post],但应答正文每到一块就交给 onBody;null = 不流式([askStreaming] 等整段)
  */
 class LinkLlmProvider(
     private val model: String,
     private val apiKey: String?,
     private val maxTokens: Int = 4096,
+    private val postStreaming: (suspend (path: String, headers: Map<String, String>, body: ByteArray, onBody: (ByteArray) -> Unit) -> LinkReply)? = null,
     private val post: suspend (path: String, headers: Map<String, String>, body: ByteArray) -> LinkReply,
 ) : LLMProvider {
 
@@ -40,25 +42,77 @@ class LinkLlmProvider(
     var lastVia: LinkChannel.Via? = null
         private set
 
+    override val streams: Boolean get() = postStreaming != null
+
+    override suspend fun askStreaming(
+        systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        val ps = postStreaming ?: return super.askStreaming(systemPrompt, userMessage, model, maxTokens, onDelta)
+        val stream = ChatStream(onDelta)
+        val body = LocalChat.requestBody(model ?: this.model, maxTokens ?: this.maxTokens, systemPrompt, userMessage, stream = true)
+        return send(body, systemPrompt, userMessage) { path, headers, bytes ->
+            ps(path, headers + ("accept" to "text/event-stream, application/json"), bytes) { piece -> stream.feed(piece) }
+        }.let { r -> if (r !is Reply.Ok) r.failure!! else finish(r, stream) }
+            .let { r ->
+                if (!stream.lostAnswer) r
+                else {
+                    // 同 LocalLlmProvider:流式时回答被服务丢了,还没出过字,不流式再问一次
+                    Logger.w(TAG, "流式应答只有思考、没有回答文字,不流式再问一次")
+                    ask(systemPrompt, userMessage, model).also { a -> if (a is AacResult.Success && a.value.isNotEmpty()) onDelta(a.value) }
+                }
+            }
+    }
+
     override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
-        val useModel = model ?: this.model
-        val body = LocalChat.requestBody(useModel, maxTokens, systemPrompt, userMessage)
+        val body = LocalChat.requestBody(model ?: this.model, maxTokens, systemPrompt, userMessage)
+        val r = send(body, systemPrompt, userMessage, post)
+        if (r !is Reply.Ok) return r.failure!!
+        val answer = try {
+            LocalChat.answer(r.text)
+        } catch (e: Exception) {
+            return AacResult.Failure(AacError.Unknown("本地 LLM 的应答看不懂: ${e.message}", e))
+        } ?: return AacResult.Failure(AacError.Unknown("本地 LLM 返回无 message content"))
+        Logger.i(TAG, "回答 OK(${r.how},${r.ms}ms): len=${answer.length}")
+        return AacResult.Success(answer)
+    }
+
+    private fun finish(r: Reply.Ok, stream: ChatStream): AacResult<String> {
+        val answer = try {
+            stream.finish()
+        } catch (e: Exception) {
+            return AacResult.Failure(AacError.Unknown("本地 LLM 的应答看不懂: ${e.message}", e))
+        } ?: return AacResult.Failure(AacError.Unknown("本地 LLM:${stream.why}")).also { Logger.w(TAG, stream.why) }
+        Logger.i(TAG, "回答 OK(${r.how},流式,${r.ms}ms): len=${answer.length}")
+        return AacResult.Success(answer)
+    }
+
+    private sealed class Reply {
+        open val failure: AacResult.Failure? get() = null
+        class Ok(val text: String, val how: String, val ms: Long) : Reply()
+        class Bad(override val failure: AacResult.Failure) : Reply()
+    }
+
+    /** 发出去、等应答收齐;没连上、出错、状态码不对都变成 [Reply.Bad]。 */
+    private suspend fun send(
+        body: String, systemPrompt: String, userMessage: String,
+        transport: suspend (String, Map<String, String>, ByteArray) -> LinkReply,
+    ): Reply {
         val headers = buildMap {
             put("content-type", "application/json")
             apiKey?.takeIf { it.isNotBlank() }?.let { put("authorization", "Bearer $it") }
         }
-        Logger.d(TAG, "请求(直连): model=$useModel, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        Logger.d(TAG, "请求(直连): system=${systemPrompt.length}字, user=${userMessage.length}字")
         val t0 = System.currentTimeMillis()
         lastVia = null
         val reply = try {
-            post(PATH, headers, body.toByteArray())
+            transport(PATH, headers, body.toByteArray())
         } catch (e: CancellationException) {
             throw e
         } catch (e: LinkUnavailable) {
-            return AacResult.Failure(AacError.Unknown("直连没连上:${e.message}", e))
+            return Reply.Bad(AacResult.Failure(AacError.Unknown("直连没连上:${e.message}", e)))
         } catch (e: Exception) {
             Logger.e(TAG, "直连出错(${System.currentTimeMillis() - t0}ms): ${e.message}")
-            return AacResult.Failure(AacError.Unknown("直连出错:${e.message}", e))
+            return Reply.Bad(AacResult.Failure(AacError.Unknown("直连出错:${e.message}", e)))
         }
         lastVia = reply.via
         val resp = reply.response
@@ -67,15 +121,9 @@ class LinkLlmProvider(
         val text = String(resp.body)
         if (resp.status !in 200..299) {
             Logger.e(TAG, "本地 LLM($how)${resp.status} (${dt}ms): ${text.take(500)}")
-            return AacResult.Failure(AacError.Unknown("本地 LLM ${resp.status}: ${text.take(300)}"))
+            return Reply.Bad(AacResult.Failure(AacError.Unknown("本地 LLM ${resp.status}: ${text.take(300)}")))
         }
-        val answer = try {
-            LocalChat.answer(text)
-        } catch (e: Exception) {
-            return AacResult.Failure(AacError.Unknown("本地 LLM 的应答看不懂: ${e.message}", e))
-        } ?: return AacResult.Failure(AacError.Unknown("本地 LLM 返回无 message content"))
-        Logger.i(TAG, "回答 OK($how,${dt}ms): len=${answer.length}")
-        return AacResult.Success(answer)
+        return Reply.Ok(text, how, dt)
     }
 
     companion object {
@@ -92,7 +140,10 @@ class LinkLlmProvider(
             if (cfg.model.isBlank()) return null
             val code = LinkCode.parse(cfg.linkCode) ?: return null
             val app = context.applicationContext
-            return LinkLlmProvider(cfg.model.trim(), cfg.apiKey) { path, headers, body ->
+            return LinkLlmProvider(
+                cfg.model.trim(), cfg.apiKey,
+                postStreaming = { path, headers, body, onBody -> DirectLinks.post(app, code, path, headers, body, RESPONSE_LIMIT_MS, onBody) },
+            ) { path, headers, body ->
                 DirectLinks.post(app, code, path, headers, body, RESPONSE_LIMIT_MS)
             }
         }

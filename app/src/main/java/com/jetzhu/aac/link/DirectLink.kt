@@ -162,7 +162,10 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
      * @throws LinkDropped 连接在收到任何应答之前断了
      * @throws IOException 超时、电脑端报错、中途断了
      */
-    override fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long): DcHttp.Response {
+    override fun request(
+        method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
+        onBody: ((ByteArray) -> Unit)?,
+    ): DcHttp.Response {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         val rid = nextRid.getAndIncrement()
         val queue = LinkedBlockingQueue<Any>()
@@ -179,7 +182,10 @@ class DirectLink(private val code: LinkCode) : LinkChannel {
                     ?: throw IOException("等了 ${timeoutMs / 1000} 秒没有收齐应答")
                 if (msg === CLOSED) throw if (gotAny) IOException("直连中途断了") else LinkDropped("直连断了")
                 gotAny = true
-                collector.accept(msg as DcHttp.Frame)?.let { return it }
+                val frame = msg as DcHttp.Frame
+                val done = collector.accept(frame)
+                if (onBody != null && frame.type == DcHttp.RES_BODY && frame.payload.isNotEmpty()) onBody(frame.payload)
+                done?.let { return it }
             }
         } finally {
             pending.remove(rid)

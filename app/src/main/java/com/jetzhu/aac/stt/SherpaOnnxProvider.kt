@@ -263,6 +263,26 @@ class SherpaOnnxProvider(
             return out
         }
 
+        /**
+         * 现在就定稿(CONV-8,对话判定"这一轮说完了"时):解码完喂进去的、连同攒着的未完句加标点作为一段吐出来,
+         * 流不结束,接着用。末尾补 0.3 秒静音帮解码器吐出最后几个字(只喂给识别器,不算进时间)。
+         */
+        fun flush(): List<Seg> {
+            stream.acceptWaveform(FloatArray(SAMPLE_RATE * 3 / 10), SAMPLE_RATE)
+            while (rec.isReady(stream)) rec.decode(stream)
+            val tail = rec.getResult(stream).text.trim()
+            rec.reset(stream)
+            if (tail.isNotEmpty()) { if (pending.isNotEmpty()) pending.append(' '); pending.append(tail) }
+            val start = segStartSamples
+            segStartSamples = fedSamples
+            if (pending.isBlank()) { pending.setLength(0); return emptyList() }
+            val text = if (punct == null) pending.toString().trim() else normalizePunct(
+                (try { punct.addPunctuation(pending.toString()) } catch (_: Throwable) { pending.toString() }).trim()
+            )
+            pending.setLength(0)
+            return if (text.isEmpty()) emptyList() else listOf(Seg(text, start * 1000L / SAMPLE_RATE, fedSamples * 1000L / SAMPLE_RATE))
+        }
+
         /** 不要结果了:只释放流,不解码残留的音频,攒着的未完句也扔掉。和 [finish] 二选一。 */
         fun discard() {
             pending.setLength(0)

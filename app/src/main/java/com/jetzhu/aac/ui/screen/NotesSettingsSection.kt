@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,12 +39,14 @@ import com.jetzhu.aac.query.LlmRouter
 fun NotesSettingsSection(refreshKey: Any?) {
     val context = LocalContext.current
     var remote by remember { mutableStateOf(true) }
+    var askRemote by remember { mutableStateOf(true) }
     var using by remember { mutableStateOf<List<String>>(emptyList()) }
     var blocker by remember { mutableStateOf(NotesRunner.Blocker.NONE) }
     var refresh by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(refreshKey, refresh) {
         remote = ApiKeyStore.isNotesRemoteAllowed(context)
+        askRemote = ApiKeyStore.isAskRemoteAllowed(context)
         using = NotesRunner.chain(context).map { LlmRouter.describe(context, it) }
         blocker = NotesRunner.blocker(context)
     }
@@ -80,5 +84,68 @@ fun NotesSettingsSection(refreshKey: Any?) {
             Text(stringResource(R.string.notes_blocker_no_model), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         NotesRunner.Blocker.REMOTE_OFF ->
             Text(stringResource(R.string.notes_blocker_remote_off), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+    Spacer(Modifier.height(12.dp))
+    // 提问和对话能不能用云端模型(QA-3a、CONV-9):和写笔记的开关分开
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(stringResource(R.string.set_ask_remote), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                stringResource(R.string.set_ask_remote_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = askRemote,
+            onCheckedChange = {
+                ApiKeyStore.setAskRemoteAllowed(context, it)
+                refresh++
+            },
+            modifier = Modifier.testTag("ask_remote_switch"),
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    ConversationSettings(context)
+}
+
+/** 说话对话的设置(CONV-4、CONV-17) */
+@Composable
+private fun ConversationSettings(context: android.content.Context) {
+    var pause by remember { mutableStateOf(ApiKeyStore.getConvPauseMs(context)) }
+    var startOnOpen by remember { mutableStateOf(ApiKeyStore.isConvStartOnOpen(context)) }
+    var lockedChatOnly by remember { mutableStateOf(ApiKeyStore.isConvLockedChatOnly(context)) }
+    Text(stringResource(R.string.set_conv_title), style = MaterialTheme.typography.titleSmall)
+    Spacer(Modifier.height(6.dp))
+    Text(stringResource(R.string.set_conv_pause), style = MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (ms in ApiKeyStore.CONV_PAUSE_CHOICES) {
+            FilterChip(
+                selected = pause == ms,
+                onClick = { ApiKeyStore.setConvPauseMs(context, ms); pause = ms },
+                label = { Text(stringResource(R.string.set_conv_pause_sec, ms / 1000.0)) },
+            )
+        }
+    }
+    Text(stringResource(R.string.set_conv_pause_hint), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(10.dp))
+    ConvSwitch(R.string.set_conv_start_on_open, R.string.set_conv_start_on_open_hint, startOnOpen, "conv_start_on_open") {
+        ApiKeyStore.setConvStartOnOpen(context, it); startOnOpen = it
+    }
+    Spacer(Modifier.height(10.dp))
+    ConvSwitch(R.string.set_conv_locked, R.string.set_conv_locked_hint, lockedChatOnly, "conv_locked_chat_only") {
+        ApiKeyStore.setConvLockedChatOnly(context, it); lockedChatOnly = it
+    }
+}
+
+@Composable
+private fun ConvSwitch(title: Int, hint: Int, checked: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(stringResource(title), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
     }
 }

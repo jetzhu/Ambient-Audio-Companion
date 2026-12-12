@@ -236,6 +236,17 @@ def test_endpoint() -> None:
     with app_with("http://127.0.0.1:9", remote=True) as c:
         r = c.post("/v1/ask", json={"question": "研发预算"}, headers=H(mom_code))
         check("模型在外面、本人没允许:503 no_model_allowed", r.status_code == 503 and r.json()["error"] == "no_model_allowed")
+        h = c.post("/v1/sync/hello", json={"settings": {"notesRemoteAllowed": True}}, headers=H(mom_code)).json()
+        check("hello 说电脑的模型在外面", h.get("model", {}).get("remote") is True)
+        r = c.post("/v1/ask", json={"question": "研发预算"}, headers=H(mom_code))
+        check("老手机只送了写笔记的开关:照它", r.status_code != 503 or r.json()["error"] != "no_model_allowed")
+        c.post("/v1/sync/hello", json={"settings": {"notesRemoteAllowed": True, "askRemoteAllowed": False}}, headers=H(mom_code))
+        r = c.post("/v1/ask", json={"question": "研发预算"}, headers=H(mom_code))
+        check("提问的开关关着(QA-3a):哪怕写笔记允许,也 503 no_model_allowed",
+              r.status_code == 503 and r.json()["error"] == "no_model_allowed")
+        c.post("/v1/sync/hello", json={"settings": {"askRemoteAllowed": True}}, headers=H(mom_code))
+        r = c.post("/v1/ask", json={"question": "研发预算"}, headers=H(mom_code))
+        check("提问的开关开着:不拦", r.status_code != 503 or r.json()["error"] != "no_model_allowed")
 
 
 def main() -> None:

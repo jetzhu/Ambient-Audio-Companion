@@ -174,8 +174,10 @@ object SttBenchmark {
     }
 
     /** 解析 RIFF WAV(16-bit PCM,单/双声道),返回 (float[-1,1], sampleRate)。 */
-    private fun parseWav(file: File): Pair<FloatArray, Int>? {
-        val b = file.readBytes()
+    internal fun parseWav(file: File): Pair<FloatArray, Int>? = parseWav(file.readBytes())
+
+    /** 同上,直接给字节 */
+    internal fun parseWav(b: ByteArray): Pair<FloatArray, Int>? {
         if (b.size < 44 || String(b, 0, 4, Charsets.US_ASCII) != "RIFF") return null
         var pos = 12
         var sr = 16000; var bits = 16; var ch = 1
@@ -206,7 +208,7 @@ object SttBenchmark {
      * 重采样到 16k。下采样(24k→16k)用**逐输出样本的源窗口均值**(box 低通)做抗混叠 —
      * 纯线性插值会把 8kHz 以上混叠折回,严重伤辅音(英文识别尤其),前一版 sherpa 英文乱码即此因。
      */
-    private fun resampleTo16k(src: FloatArray, srcSr: Int): FloatArray {
+    internal fun resampleTo16k(src: FloatArray, srcSr: Int): FloatArray {
         if (srcSr == SR || src.isEmpty()) return src
         val ratio = SR.toDouble() / srcSr
         val outLen = (src.size * ratio).toInt()

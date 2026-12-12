@@ -17,10 +17,13 @@ import kotlinx.coroutines.launch
 data class CallTag(val task: String, val fromMs: Long? = null, val toMs: Long? = null) {
     companion object {
         const val ASK = "ask"
+        /** 对话那条线(打的和说的,CONV-10) */
+        const val CONVERSE = "converse"
         const val NOTE = "note"
         const val DIGEST = "digest"
         const val TRANSLATE = "translate"
         const val TEST = "test"
+        const val WARM = "warm"
         const val OTHER = "other"
         val UNTAGGED = CallTag(OTHER)
 

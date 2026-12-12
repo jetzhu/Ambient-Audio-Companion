@@ -526,6 +526,91 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "capture_stats" -> {
+                // 采集各路的帧数(C0,只读,只有数字):--ez reset true 先清零
+                if (intent.getBooleanExtra("reset", false)) com.jetzhu.aac.audio.CaptureStats.reset()
+                Logger.i(TAG, "capture_stats: ${com.jetzhu.aac.audio.CaptureStats.snapshot()}, 排着的测试声音 ${com.jetzhu.aac.audio.InjectedAudio.pending()} 个样本")
+                return true
+            }
+            "conv_start" -> {
+                // 开始说话对话(和页面上的按钮同一条路;麦克风权限要已经有了)
+                val ok = com.jetzhu.aac.converse.ConversationController.start(applicationContext)
+                Logger.i(TAG, "conv_start: 开始了=$ok, 状态=${com.jetzhu.aac.converse.ConversationController.state.value.javaClass.simpleName}")
+                return true
+            }
+            "conv_say" -> {
+                // 模拟器上:模拟有人对着手机说话,测对话的轮流、发问、结束(模拟器的识别器跟不上实时,真的声音测不了)。真机上什么都不做。
+                //   第一次调用起一个 100 毫秒一帧的循环,接管给对话的那一路(真的识别那一路不再往对话推);
+                //   --es text <话,空格写成 _>  --ei ms <说多久,默认 2000>:排上一句,轮到时按节奏推"有人声"和在途文字,说完推"没人声"
+                //   --ez off true:停掉模拟
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) { Logger.w(TAG, "conv_say: 只在模拟器上"); return true }
+                val feed = com.jetzhu.aac.audio.ConversationFeed
+                if (intent.getBooleanExtra("off", false)) {
+                    sayJob?.cancel(); sayJob = null; feed.simulating = false; feed.simulatedFlush = null
+                    Logger.i(TAG, "conv_say: 不模拟了"); return true
+                }
+                intent.getStringExtra("text")?.let { sayQueue.add(it.replace('_', ' ') to intent.getIntExtra("ms", 2000).toLong()) }
+                feed.simulating = true
+                if (sayJob?.isActive != true) sayJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                    var said: String? = null   // 说完了、还没定稿的那句
+                    feed.simulatedFlush = {
+                        val s = said
+                        said = null
+                        if (s != null) feed.listener?.onSentence(s, System.currentTimeMillis() - 2000, System.currentTimeMillis())
+                        true
+                    }
+                    while (true) {
+                        val next = sayQueue.pollFirst()
+                        if (next == null) {
+                            feed.listener?.onVoice(false, System.currentTimeMillis())
+                            kotlinx.coroutines.delay(100)
+                            continue
+                        }
+                        val (text, ms) = next
+                        val frames = (ms / 100).toInt().coerceAtLeast(1)
+                        Logger.i(TAG, "conv_say: 开始说(${ms} ms)")
+                        for (i in 1..frames) {
+                            feed.listener?.onInterim(text.take((text.length * i + frames - 1) / frames))
+                            feed.listener?.onVoice(true, System.currentTimeMillis())
+                            kotlinx.coroutines.delay(100)
+                        }
+                        said = text
+                    }
+                }
+                Logger.i(TAG, "conv_say: 模拟中,排着 ${sayQueue.size} 句")
+                return true
+            }
+            "conv_stop" -> {
+                com.jetzhu.aac.converse.ConversationController.stop()
+                Logger.i(TAG, "conv_stop")
+                return true
+            }
+            "converse_feed" -> {
+                // 模拟器上:把一段 WAV 当成麦克风说的插进正在录的那一路(C0、第 16 节)。真手机上不做任何事。
+                //   --es wav <files 目录下的文件名>  不给 = App 自带的 test/jfk.wav
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) { Logger.w(TAG, "converse_feed: 只在模拟器上"); return true }
+                val name = intent.getStringExtra("wav")?.let { java.io.File(it).name }
+                val bytes = try {
+                    if (name != null) java.io.File(filesDir, name).readBytes() else assets.open("test/jfk.wav").use { it.readBytes() }
+                } catch (e: Exception) { null }
+                val parsed = bytes?.let { com.jetzhu.aac.stt.SttBenchmark.parseWav(it) }
+                if (parsed == null) { Logger.w(TAG, "converse_feed: 读不了这个 WAV"); return true }
+                val pcm = com.jetzhu.aac.stt.SttBenchmark.resampleTo16k(parsed.first, parsed.second)
+                com.jetzhu.aac.audio.InjectedAudio.queue(pcm)
+                Logger.i(TAG, "converse_feed: 排上 ${pcm.size / 16} ms 的声音")
+                return true
+            }
+            "ask_pick" -> {
+                // 问答页的模型选择和远程开关(CONV-9、QA-3a):--es id LOCAL|LOCAL_2|CLAUDE|GEMINI|OPENROUTER|none  --es remote on|off
+                intent.getStringExtra("id")?.let { v ->
+                    ApiKeyStore.setAskPick(applicationContext, if (v == "none") null else ApiKeyStore.LlmProviderId.fromName(v))
+                }
+                intent.getStringExtra("remote")?.let { ApiKeyStore.setAskRemoteAllowed(applicationContext, it == "on") }
+                if (com.jetzhu.aac.notes.NotesDebug.isEmulator()) intent.getStringExtra("stream")?.let { com.jetzhu.aac.query.LlmRouter.debugNoStream = it == "off" }
+                Logger.i(TAG, "ask_pick: 选的=${com.jetzhu.aac.ask.AskModels.pick(applicationContext)?.name ?: "无"}, " +
+                    "能选=${com.jetzhu.aac.ask.AskModels.choices(applicationContext).map { it.name }}, 允许云端=${ApiKeyStore.isAskRemoteAllowed(applicationContext)}")
+                return true
+            }
             "ask" -> {
                 // 问答自测:问题放在 App 自己的 files 目录下的文件里(不放命令行),答案写到 files/ask-out.json。
                 //   --es q_file q.txt [--ez new true](new = 开新对话;不给 = 接着上一个问题追问)
@@ -541,8 +626,18 @@ class MainActivity : ComponentActivity() {
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     try {
-                        val r = com.jetzhu.aac.ask.AskRunner.engine(applicationContext).ask(session, qf.readText().trim())
+                        // 对话页那条线的引擎(CONV-10);--ez spoken true = 当成说的一轮,--ez lookup true = 一定先查;
+                        // --ez old true = 老的问答引擎(每次先查,评测对比用)
+                        val tm = com.jetzhu.aac.ask.AskRunner.TurnModel(applicationContext)
+                        val spoken = intent.getBooleanExtra("spoken", false)
+                        val q = qf.readText().trim()
+                        val r = if (intent.getBooleanExtra("old", false)) com.jetzhu.aac.ask.AskRunner.engine(applicationContext, tm).ask(session, q)
+                            else com.jetzhu.aac.ask.AskRunner.threadEngine(applicationContext, tm).answer(session, q, spoken, intent.getBooleanExtra("lookup", false))
                         val out = org.json.JSONObject().apply {
+                            put("lookedUp", r.lookedUp)
+                            put("spoken", r.spoken)
+                            put("answeredBy", tm.chosen?.name ?: org.json.JSONObject.NULL)
+                            put("fallbackFrom", org.json.JSONArray(tm.fallbackFrom.map { it.name }))
                             put("question", r.question)
                             put("answer", r.answer)
                             put("found", r.found)
@@ -637,6 +732,10 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** conv_say 正在推的那一路(下一次 conv_say 先停掉它) */
+        private var sayJob: kotlinx.coroutines.Job? = null
+        private val sayQueue = java.util.concurrent.ConcurrentLinkedDeque<Pair<String, Long>>()
+
         private const val TAG = "MainActivity"
         private const val EXTRA_DEBUG_ACTION = "aac_action"
         /** 录音通知上的「忘掉…」带着它打开 App */

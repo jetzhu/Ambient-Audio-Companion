@@ -95,15 +95,19 @@ fun MainScaffold() {
         }.toTypedArray()
     }
     var pendingStart by remember { mutableStateOf(false) }
+    var pendingConversation by remember { mutableStateOf(false) }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         val granted = result[Manifest.permission.RECORD_AUDIO] == true
-        if (granted && pendingStart) {
+        if (granted && pendingConversation) {
+            pendingConversation = false; pendingStart = false
+            com.jetzhu.aac.converse.ConversationController.start(app)
+        } else if (granted && pendingStart) {
             pendingStart = false
             RecordingController.start(app)
         } else if (!granted) {
-            pendingStart = false
+            pendingStart = false; pendingConversation = false
             val msg = context.getString(R.string.perm_mic_needed)
             scope.launch { snackbarHostState.showSnackbar(msg) }
         }
@@ -118,6 +122,19 @@ fun MainScaffold() {
             return@onStart
         }
         RecordingController.start(app)
+    }
+
+    // 开始对话(CONV-3):没在录要先有麦克风权限,和时间线上的按钮同一条路
+    val onStartConversation: () -> Unit = conv@{
+        val missing = requiredPerms.any {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingConversation = true
+            permLauncher.launch(requiredPerms)
+            return@conv
+        }
+        com.jetzhu.aac.converse.ConversationController.start(app)
     }
 
     val showStartFab = currentRoute == Tab.TIMELINE.route &&
@@ -204,7 +221,7 @@ fun MainScaffold() {
         ) {
             composable(Tab.TIMELINE.route) { HomeScreen() }
             composable(Tab.NOTES.route) { NotesScreen() }
-            composable(Tab.QUERY.route) { QueryScreen() }
+            composable(Tab.QUERY.route) { QueryScreen(onStartConversation) }
             composable(Tab.SETTINGS.route) { SettingsScreen() }
         }
     }

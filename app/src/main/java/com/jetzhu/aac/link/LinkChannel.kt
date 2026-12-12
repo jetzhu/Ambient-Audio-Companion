@@ -21,10 +21,14 @@ interface LinkChannel {
     /**
      * 发一个请求,等应答收齐(阻塞)。
      * @param timeoutMs 从发出到收齐的总时限
+     * @param onBody 应答正文每到一块就交给它(在收消息的线程上;流式的模型回答要边到边用);收齐的应答里照样有整段正文
      * @throws LinkDropped 通道在收到任何应答之前断了
      * @throws IOException 超时、电脑端报错、中途断了
      */
-    fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long): DcHttp.Response
+    fun request(
+        method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
+        onBody: ((ByteArray) -> Unit)? = null,
+    ): DcHttp.Response
 
     /** 关掉并释放。可以重复调用;之后这个实例不能再用。 */
     fun close()

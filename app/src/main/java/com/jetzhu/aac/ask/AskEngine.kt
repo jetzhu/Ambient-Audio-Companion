@@ -56,6 +56,14 @@ data class AskResult(
     val error: String? = null,
     /** 查了哪些记录(电脑上的全部 / 只有手机上的) */
     val coverage: AskTools.Coverage = AskTools.Coverage.PHONE,
+    /** 是哪个模型答的(给人看的名字,CONV-9);没问到模型为 null */
+    val answeredBy: String? = null,
+    /** 在它之前试过、出字之前就不行的模型(给人看的名字) */
+    val fallbackFrom: List<String> = emptyList(),
+    /** 这一轮是说的(要念出来)还是打的(CONV-1) */
+    val spoken: Boolean = false,
+    /** 查没查过记录(CONV-10);问答那边每次都先查,所以默认 true */
+    val lookedUp: Boolean = true,
 )
 
 /**
@@ -73,6 +81,7 @@ class AskEngine(
     private val now: () -> Long = System::currentTimeMillis,
     private val limits: Limits = Limits(),
 ) {
+    private val desk = ToolDesk(tools, now)
     data class Limits(
         /** 代码检索之后,模型最多调用几次工具 */
         val maxToolCalls: Int = 4,
@@ -174,49 +183,8 @@ class AskEngine(
             toolCalls++
             log += tool
             onProgress(Progress(step, tool))
-            runTool(ledger, tool, obj, range)?.let { (r, what) -> show(r, what) }
+            desk.run(ledger, tool, obj, range)?.let { (r, what) -> show(r, what) }
                 ?: run { notices += "工具 $tool 的参数不对(日期要写成 YYYY-MM-DD,编号要是给过的),没有执行。" }
-        }
-    }
-
-    /** 执行一次工具调用。参数不对返回 null。 */
-    private suspend fun runTool(ledger: Ledger, tool: String, obj: JsonObject, range: Pair<Long, Long>?): Pair<AskTools.Result, String>? {
-        val zone = tools.zone()
-        fun dates(): Pair<Long, Long>? {
-            val f = obj.str("from")?.let { parseDate(it) ?: return null }
-            val t = obj.str("to")?.let { parseDate(it) ?: return null }
-            if (f == null && t == null) return 0L to Long.MAX_VALUE
-            val from = f ?: LocalDate.of(2000, 1, 1)
-            val to = t ?: TimeResolver.today(now(), zone)
-            if (to.isBefore(from)) return null
-            return TimeResolver.toMillis(from, to, zone)
-        }
-        return when (tool) {
-            "search" -> {
-                val q = obj.str("query")?.takeIf { it.isNotBlank() } ?: return null
-                val (f, t) = dates() ?: return null
-                tools.search(ledger, q, f, t) to "检索「$q」"
-            }
-            "list_notes" -> {
-                val given = obj.str("from") != null || obj.str("to") != null
-                val (f, t) = if (given) dates() ?: return null
-                    else range ?: TimeResolver.today(now(), zone).let { TimeResolver.toMillis(it.minusDays(6), it, zone) }
-                tools.listNotes(ledger, f, t) to "列笔记"
-            }
-            "list_items" -> {
-                val kind = obj.str("kind")?.lowercase()?.takeIf { it in ITEM_KINDS }
-                val (f, t) = dates() ?: return null
-                tools.listItems(ledger, kind, f, t) to "列条目"
-            }
-            "read" -> {
-                val h = obj.str("handle")?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return null
-                (tools.read(ledger, h) ?: return null) to "读 $h 前后的原话"
-            }
-            "read_day" -> {
-                val d = obj.str("date")?.let { parseDate(it) } ?: return null
-                tools.readDay(ledger, d) to "读 $d 的日摘要"
-            }
-            else -> null
         }
     }
 
@@ -237,7 +205,7 @@ class AskEngine(
         append("问题:").append(question).append("\n\n")
         append("材料(按时间先后):\n")
         if (shown.isEmpty()) append("(还没有)\n")
-        for (e in shown.sortedWith(compareBy({ it.startMs }, { it.handle }))) append(render(e)).append('\n')
+        for (e in shown.sortedWith(compareBy({ it.startMs }, { it.handle }))) append(desk.render(e)).append('\n')
         if (notices.isNotEmpty()) {
             append("\n刚才:\n")
             for (n in notices) append("- ").append(n).append('\n')
@@ -253,17 +221,6 @@ class AskEngine(
         val spans = (shown.asSequence() + history.asSequence().flatMap { t -> t.citations.asSequence().map { it.excerpt } })
             .map { it.startMs to it.endMs }.asIterable()
         return com.jetzhu.aac.query.CallTag.covering(com.jetzhu.aac.query.CallTag.ASK, spans)
-    }
-
-    /** 一条材料给模型看的样子 */
-    private fun render(e: Excerpt): String {
-        val at = tools.stamp(e.startMs)
-        return when (e.kind) {
-            Excerpt.Kind.SENTENCE -> "[${e.handle}] $at 原话:${e.text}"
-            Excerpt.Kind.ITEM -> "[${e.handle}] $at ${itemKindName(e.label)}(笔记):${e.text}" + (e.extra?.let { "($it)" } ?: "")
-            Excerpt.Kind.NOTE -> "[${e.handle}] $at–${tools.stamp(e.endMs).takeLast(5)} 笔记《${e.label}》:${e.text}"
-            Excerpt.Kind.DAY -> "[${e.handle}] ${e.label} 日摘要:${e.text}"
-        }
     }
 
     private fun finish(

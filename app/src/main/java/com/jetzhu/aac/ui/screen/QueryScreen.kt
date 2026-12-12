@@ -1,6 +1,17 @@
 package com.jetzhu.aac.ui.screen
 
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.Icons
+import com.jetzhu.aac.converse.ConversationController
 import androidx.compose.foundation.clickable
+import com.jetzhu.aac.query.ApiKeyStore
+import com.jetzhu.aac.ask.AskModels
+import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,7 +72,7 @@ import com.jetzhu.aac.records.RecordStore
  * 问答(第 3 步):在手机持有的记录里找答案,回答带出处,点出处看原话(QA-1、QA-4、QA-5、NOTE-15 的看原话部分)。
  */
 @Composable
-fun QueryScreen() {
+fun QueryScreen(onStartConversation: () -> Unit = {}) {
     val context = LocalContext.current
     val turns by AskRunner.turns.collectAsState()
     val running by AskRunner.running.collectAsState()
@@ -71,6 +82,12 @@ fun QueryScreen() {
     val scroll = rememberScrollState()
 
     LaunchedEffect(turns.size, running) { scroll.animateScrollTo(scroll.maxValue) }
+    // 进页面就叫醒选的那个自己的模型(路打开、冷着的模型载入),第一问不至于因为慢被换掉(CONV-9)
+    LaunchedEffect(Unit) {
+        AskRunner.warm(context)
+        // 设置里开着「进这一页就开始」(默认关)
+        if (ApiKeyStore.isConvStartOnOpen(context) && !ConversationController.isOn) onStartConversation()
+    }
 
     Column(
         modifier = Modifier
@@ -79,9 +96,10 @@ fun QueryScreen() {
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 页面标题在顶栏上;这里只放"新对话"
-        if (turns.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        // 页面标题在顶栏上;这里放模型选择和"新对话"
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ModelPicker(Modifier.weight(1f))
+            if (turns.isNotEmpty()) {
                 TextButton(onClick = { AskRunner.reset(); error = null }) { Text(stringResource(R.string.query_new)) }
             }
         }
@@ -93,14 +111,23 @@ fun QueryScreen() {
             )
         }
 
-        for (turn in turns) TurnCard(turn, onOpen = { opened = it })
+        for (turn in turns) TurnCard(turn, onOpen = { opened = it },
+            onLookupAgain = { if (running == null) AskRunner.askAgainWithLookup(context, turn) })
 
         running?.let { r ->
-            QuestionBubble(r.question)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(10.dp))
-                Text(progressText(r.progress), style = MaterialTheme.typography.bodySmall)
+            QuestionBubble(r.question, r.spoken)
+            if (r.partial.isNotBlank()) {
+                // 回答边出边显示(出处编号最后才换成能点的)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(r.partial, modifier = Modifier.padding(14.dp).testTag("conv_partial"), style = MaterialTheme.typography.bodyMedium) }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(progressText(r.progress), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
 
@@ -110,6 +137,8 @@ fun QueryScreen() {
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("⚠ $it", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium) }
         }
+
+        ConversationBar(onStartConversation)
 
         OutlinedTextField(
             value = question,
@@ -145,22 +174,28 @@ fun QueryScreen() {
 
 @Composable
 private fun progressText(p: AskEngine.Progress): String = when {
-    p.step == 0 -> stringResource(R.string.query_step_search)
-    p.tool != null -> stringResource(R.string.query_step_tool, p.tool)
+    p.tool != null -> stringResource(R.string.query_step_search)
     else -> stringResource(R.string.query_step_model, p.step)
 }
 
 @Composable
-private fun QuestionBubble(text: String) {
+private fun QuestionBubble(text: String, spoken: Boolean = false) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
         modifier = Modifier.fillMaxWidth(),
-    ) { Text(text, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium) }
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+            // 说的还是打的(CONV-1:两种在同一条线里)
+            Text("[" + stringResource(if (spoken) R.string.conv_spoken else R.string.conv_typed) + "] ",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
 }
 
 @Composable
-private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit) {
-    QuestionBubble(turn.question)
+private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit, onLookupAgain: () -> Unit) {
+    QuestionBubble(turn.question, turn.spoken)
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         modifier = Modifier.fillMaxWidth(),
@@ -185,7 +220,7 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit) {
             if (turn.unknownHandles.isNotEmpty()) Warning(stringResource(R.string.query_unknown_cites, turn.unknownHandles.size))
             if (turn.uncited) Warning(stringResource(R.string.query_uncited))
             if (turn.truncated) Warning(stringResource(R.string.query_truncated))
-            when (turn.coverage) {
+            if (turn.lookedUp) when (turn.coverage) {
                 AskTools.Coverage.PC_AND_PHONE -> Text(
                     stringResource(R.string.query_coverage_pc),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -197,11 +232,66 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit) {
                 Text(stringResource(R.string.query_sources), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 for (c in turn.citations) SourceLine(c, onOpen)
             }
-            Text(
-                stringResource(R.string.query_meta, turn.toolCalls + 1, turn.excerptsShown, turn.elapsedMs / 1000.0),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 查没查过记录(CONV-10);没查的可以要求查了再答
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (turn.lookedUp) stringResource(R.string.conv_looked_up, turn.citations.size) else stringResource(R.string.conv_not_looked_up),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).testTag("conv_lookup_mark"),
+                )
+                if (!turn.lookedUp) TextButton(onClick = onLookupAgain, modifier = Modifier.testTag("conv_lookup_again")) {
+                    Text(stringResource(R.string.conv_lookup_again), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            AnsweredBy(turn)
+        }
+    }
+}
+
+/** 每个回答下面:谁答的,换过没有(CONV-9) */
+@Composable
+private fun AnsweredBy(turn: AskResult) {
+    val by = turn.answeredBy ?: return
+    val text = if (turn.fallbackFrom.isEmpty()) stringResource(R.string.ask_answered_by, by)
+        else stringResource(R.string.ask_fallback, turn.fallbackFrom.joinToString("、"), by)
+    Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("ask_answered_by"))
+}
+
+/**
+ * 问答页顶上的模型选择(CONV-9):配好的、远程开关允许的每一个,加「无」(跟设置里的顺序)。选了就记住。
+ * 选的那个后来用不了了:当成「无」,并写明。
+ */
+@Composable
+private fun ModelPicker(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    var version by remember { mutableIntStateOf(0) }
+    val choices = remember(version) { AskModels.choices(context) }
+    val pick = remember(version) { AskModels.pick(context) }
+    val gone = remember(version) { AskModels.pickUnavailable(context) }
+    val none = stringResource(R.string.ask_model_none)
+    Column(modifier) {
+        Box {
+            OutlinedButton(onClick = { version++; open = true }, modifier = Modifier.testTag("ask_model_picker")) {
+                Text(stringResource(R.string.ask_model_label, pick?.let { AskModels.label(context, it) } ?: stringResource(R.string.ask_model_none_short)),
+                    maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(text = { Text(none) }, onClick = {
+                    ApiKeyStore.setAskPick(context, null); open = false; version++
+                })
+                for (id in choices) {
+                    DropdownMenuItem(text = { Text(AskModels.label(context, id)) }, onClick = {
+                        ApiKeyStore.setAskPick(context, id); open = false; version++
+                        AskRunner.warm(context)
+                    })
+                }
+            }
+        }
+        if (gone != null) {
+            Text(stringResource(R.string.ask_model_unavailable, AskModels.label(context, gone)),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -377,3 +467,80 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
 
 /** 出处框里的一行原话(手机上的或电脑上的) */
 private class SourceLineText(val atMs: Long, val text: String)
+
+
+/** 说话对话的开关和状态(CONV-16、CONV-17):没在对话时是「开始对话」,在对话时写明在听 / 在想 / 在说,带「结束」 */
+@Composable
+private fun ConversationBar(onStart: () -> Unit) {
+    val st by ConversationController.state.collectAsState()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        modifier = Modifier.fillMaxWidth().testTag("conv_bar"),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            when (val s = st) {
+                is ConversationController.State.Off, is ConversationController.State.Unavailable -> {
+                    val note = when (s) {
+                        is ConversationController.State.Unavailable -> when (s.why) {
+                            ConversationController.Why.NO_RECOGNISER -> stringResource(R.string.conv_unavail_recogniser)
+                            ConversationController.Why.NO_MODEL -> stringResource(R.string.conv_unavail_model)
+                            ConversationController.Why.NO_MIC_PERMISSION -> stringResource(R.string.conv_unavail_mic)
+                        }
+                        is ConversationController.State.Off -> when (s.reason) {
+                            null -> null
+                            ConversationController.EndReason.NO_SPEECH -> stringResource(R.string.conv_ended_no_speech)
+                            ConversationController.EndReason.USER -> stringResource(R.string.conv_ended_user)
+                            ConversationController.EndReason.RECORDING_STOPPED -> stringResource(R.string.conv_ended_recording)
+                            ConversationController.EndReason.FORGOTTEN -> stringResource(R.string.conv_ended_forgotten)
+                            ConversationController.EndReason.SCREEN_OFF_TOO_LONG -> stringResource(R.string.conv_ended_screen_off)
+                            ConversationController.EndReason.NOT_RECORDING -> stringResource(R.string.conv_ended_not_recording)
+                        }
+                        else -> null
+                    }
+                    Button(onClick = onStart, modifier = Modifier.fillMaxWidth().testTag("conv_start")) {
+                        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.conv_start))
+                    }
+                    note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("conv_note")) }
+                }
+                else -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            conversationStateText(s),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            modifier = Modifier.weight(1f).testTag("conv_state"),
+                        )
+                        TextButton(onClick = { ConversationController.stop() }, modifier = Modifier.testTag("conv_end")) {
+                            Text(stringResource(R.string.conv_end))
+                        }
+                    }
+                    if (s is ConversationController.State.Hearing) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { ConversationController.sendNow() }, modifier = Modifier.testTag("conv_send_now")) {
+                                Text(stringResource(R.string.conv_send_now))
+                            }
+                            TextButton(onClick = { ConversationController.dropTurn() }, modifier = Modifier.testTag("conv_drop")) {
+                                Text(stringResource(R.string.conv_drop))
+                            }
+                        }
+                    }
+                    Text(stringResource(R.string.conv_timeline_note), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun conversationStateText(s: ConversationController.State): String = when (s) {
+    ConversationController.State.Starting -> stringResource(R.string.conv_state_starting)
+    ConversationController.State.Listening -> stringResource(R.string.conv_state_listening)
+    is ConversationController.State.Hearing -> if (s.interim.isBlank()) stringResource(R.string.conv_state_listening)
+        else stringResource(R.string.conv_state_hearing, s.interim)
+    ConversationController.State.Thinking -> stringResource(R.string.conv_state_thinking)
+    ConversationController.State.Speaking -> stringResource(R.string.conv_state_speaking)
+    else -> ""
+}

@@ -83,15 +83,18 @@ class RecordingService : Service() {
     // 录音的加密切片照旧;额外开一路把 PCM 喂 sherpa 流,endpoint 即时出段写库。
     // 解耦:转写走独立 Channel + 协程,慢了只丢转写、绝不拖累录音/编码主路。
     private var sherpaProvider: SherpaOnnxProvider? = null
-    private var transcriptChannel: Channel<FloatArray>? = null
+    private var transcriptChannel: Channel<CapturedFrame>? = null
     private var transcriptJob: Job? = null
     /** 当前这一路转写会话的"作废"开关:置位后它不再出段、不再喂音频(忘掉一段时用,见 [discardTranscription]) */
     private var transcriptDiscard: AtomicBoolean? = null
+    /** 对话要求"现在定稿":转写协程处理下一帧时执行(会话不是线程安全的),完成后回报识别器支不支持 */
+    @Volatile private var flushRequest: CompletableDeferred<Boolean>? = null
+
     /** 当前切片的 recordingId(段写库要 FK);openNewSlice 时生成 + 落占位行 */
     @Volatile private var currentRecordingId: String? = null
 
     // 录音引擎(SharedFlow 出 PCM)
-    private val audioEngine = AudioRecorderEngine()
+    private val audioEngine: FrameSource = AudioRecorderEngine()
     private val vad = VadFrameChecker()
 
     // 切片状态(由 collect 协程独占访问,无锁)
@@ -150,12 +153,23 @@ class RecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceScope.launch {
+            com.jetzhu.aac.converse.ConversationController.state.collect {
+                if (RecordingController.state.value !is RecordingState.Idle) try { refreshNotification() } catch (_: Exception) {}
+            }
+        }
         store = EncryptedFileStore(applicationContext)
         AacDatabase.get(applicationContext).let {
             db = it
             dao = it.recordingDao()
             transcriptDao = it.transcriptDao()
             forgetDao = it.forgetDao()
+        }
+        ConversationFeed.flushHandler = {
+            val req = CompletableDeferred<Boolean>()
+            flushRequest = req
+            // 正常一帧 100 毫秒内就轮到;转写落后时最多等 1.5 秒
+            withTimeoutOrNull(1_500) { req.await() } ?: run { if (flushRequest === req) flushRequest = null; false }
         }
         RecordingController.liveCapture = object : RecordingController.LiveCapture {
             override suspend fun settle(cut: Boolean, discardLive: Boolean): Boolean = settleSlices(cut, discardLive)
@@ -300,6 +314,7 @@ class RecordingService : Service() {
                 handleReducePause(dur)
             }
             ACTION_VOICE_PAUSE -> handleVoicePause()
+            ACTION_CONVERSATION_STOP -> com.jetzhu.aac.converse.ConversationController.stop()
             else -> Logger.w(TAG, "未知 action: ${intent?.action}")
         }
         return START_NOT_STICKY
@@ -341,8 +356,8 @@ class RecordingService : Service() {
                     }
                 }
                 try {
-                    audioEngine.frames.collect { pcm ->
-                        processFrame(pcm)
+                    audioEngine.frames.collect { f ->
+                        processFrame(f)
                     }
                 } finally {
                     notifyJob.cancel()
@@ -518,7 +533,7 @@ class RecordingService : Service() {
             // first() 取首段后干净地结束 collect,不抛 CancellationException 污染外层协程。
             result = withTimeoutOrNull(8_000L) {
                 audioEngine.frames
-                    .map { pcm -> session.feed(pcm) }
+                    .map { f -> session.feed(f.pcm) }
                     .filter { it.isNotEmpty() }
                     .map { segs -> segs.joinToString(" ") { it.text }.trim() }
                     .first()
@@ -593,7 +608,7 @@ class RecordingService : Service() {
                     }
                 }
                 try {
-                    audioEngine.frames.collect { pcm -> processFrame(pcm) }
+                    audioEngine.frames.collect { f -> processFrame(f) }
                 } finally {
                     notifyJob.cancel()
                 }
@@ -613,7 +628,8 @@ class RecordingService : Service() {
      * 2) 累积 PCM,凑够 480 samples (30ms) 喂 VAD
      * 3) 根据 VAD silence + 用户设的切片时长决定是否 rotate
      */
-    private suspend fun processFrame(pcm: FloatArray) {
+    private suspend fun processFrame(frame: CapturedFrame) {
+        val pcm = frame.pcm
         // 0. 有人要求在这里切一刀(用户忘掉的一段碰到了正在录的这一片):先切,这一帧算新的一片
         cutRequest?.let { req ->
             cutRequest = null
@@ -621,10 +637,10 @@ class RecordingService : Service() {
         }
 
         // 1. 喂 encoder
-        currentEncoder?.encode(pcm)
+        currentEncoder?.let { it.encode(pcm); CaptureStats.encoded.incrementAndGet() }
 
-        // 1.5 喂实时转写(非阻塞;满了丢旧帧,只影响转写不拖累录音/编码)
-        transcriptChannel?.trySend(pcm)
+        // 1.5 喂实时转写(非阻塞;满了丢旧帧,只影响转写不拖累录音/编码)。对话也从这一份拿(C0)
+        transcriptChannel?.trySend(frame)
 
         // 2. VAD 子帧分析
         // 拼接到 accum,按 480 samples 切
@@ -911,7 +927,8 @@ class RecordingService : Service() {
 
     /** 开一路实时转写:独立 Channel + 协程,绝不阻塞录音主路。引擎按可用性选(见 selectTranscriber)。 */
     private fun startTranscription(sessionStartMs: Long) {
-        val ch = Channel<FloatArray>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        // 满了丢旧帧;丢的记数(C0:对话那一头慢只丢转写这一份,时间线一帧不少)
+        val ch = recognitionChannel()
         transcriptChannel = ch
         val discard = AtomicBoolean(false)
         transcriptDiscard = discard
@@ -925,20 +942,44 @@ class RecordingService : Service() {
             // 时间基准用这一路会话自己的开始时间(闭包里的 sessionStartMs),不读会变的成员变量:
             // 会话换了之后才回来的迟到段,时间不会被算到新会话头上
             val onSeg: (LiveTranscriber.Seg) -> Unit = { seg ->
-                if (!discard.get()) serviceScope.launch { writeLiveSegment(seg, sessionStartMs) }
+                if (!discard.get()) {
+                    serviceScope.launch { writeLiveSegment(seg, sessionStartMs) }
+                    // 也给对话(有人接时);占位段没有可用的字
+                    if (!seg.pending && seg.text.isNotBlank()) ConversationFeed.sink?.let { s ->
+                        try { s.onSentence(seg.text, sessionStartMs + seg.startMs, sessionStartMs + seg.endMs) } catch (e: Throwable) { Logger.w(TAG, "对话收句子出错", e) }
+                    }
+                }
             }
-            // 实时行:在途假设推给 UI(不入库)
-            val onInterim: (String) -> Unit = { if (!discard.get()) RecordingController.updateInterim(it) }
+            // 实时行:在途假设推给 UI(不入库),也给对话
+            val onInterim: (String) -> Unit = {
+                if (!discard.get()) {
+                    RecordingController.updateInterim(it)
+                    ConversationFeed.sink?.let { s -> try { s.onInterim(it) } catch (e: Throwable) { Logger.w(TAG, "对话收在途文字出错", e) } }
+                }
+            }
             val transcriber = selectTranscriber(onSeg, onInterim) ?: run {
                 Logger.w(TAG, "实时转写跳过 — 无可用引擎(sherpa 下载中 / 无 Google SODA)")
                 return@launch
             }
             Logger.i(TAG, "实时转写会话启动: ${transcriber.javaClass.simpleName}")
+            val voice = ConversationVoice()
             try {
-                for (pcm in ch) {
+                for (f in ch) {
                     if (discard.get()) continue   // 作废了:排着队的帧不再喂
+                    // 给识别那一份先过回声处理(没有对话时原样);录进时间线的不经过这里
+                    val pcm = try { ConversationFeed.echoStage.process(f.pcm, f.atMs) } catch (e: Throwable) { f.pcm }
+                    CaptureStats.recognitionFed.incrementAndGet()
                     try { transcriber.feed(pcm) } catch (e: Throwable) { Logger.w(TAG, "feed 异常", e) }
+                    // 有对话在听时:在处理过的这一份上算有没有人声,报给它(CONV-4)
+                    ConversationFeed.sink?.let { s -> voice.frame(pcm)?.let { sp -> try { s.onVoice(sp, f.atMs) } catch (_: Throwable) {} } }
+                    // 对话要求现在定稿
+                    flushRequest?.let { req ->
+                        flushRequest = null
+                        val ok = try { transcriber.flush() } catch (e: Throwable) { Logger.w(TAG, "定稿出错", e); false }
+                        req.complete(ok)
+                    }
                 }
+                flushRequest?.let { flushRequest = null; it.complete(false) }
                 // channel 关闭 → 收尾残段;作废的会话不收尾(缓冲里的不转、不发)
                 if (discard.get()) transcriber.discard() else transcriber.finish()
             } catch (e: Throwable) {
@@ -1009,6 +1050,8 @@ class RecordingService : Service() {
         transcriptJob?.join()
         transcriptJob = null
         RecordingController.updateInterim("")  // 停了清实时行
+        // 录音停了或暂停了:对话跟着结束(CONV-3)
+        ConversationFeed.listener?.let { try { it.onCaptureEnded() } catch (e: Throwable) { Logger.w(TAG, "对话收停录出错", e) } }
     }
 
     /**
@@ -1153,10 +1196,22 @@ class RecordingService : Service() {
             }
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        // 对话进行中:多一行状态和「结束对话」(CONV-16)
+        val conv = com.jetzhu.aac.converse.ConversationController.state.value
+        val convLine = when (conv) {
+            com.jetzhu.aac.converse.ConversationController.State.Starting,
+            com.jetzhu.aac.converse.ConversationController.State.Listening -> ctx.getString(R.string.conv_notif_listening)
+            is com.jetzhu.aac.converse.ConversationController.State.Hearing -> ctx.getString(R.string.conv_notif_hearing)
+            com.jetzhu.aac.converse.ConversationController.State.Thinking -> ctx.getString(R.string.conv_notif_thinking)
+            com.jetzhu.aac.converse.ConversationController.State.Speaking -> ctx.getString(R.string.conv_notif_speaking)
+            else -> null
+        }
+        val shownText = if (convLine != null) "$convLine\n$text" else text
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(convLine ?: text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(shownText))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -1164,7 +1219,15 @@ class RecordingService : Service() {
             .setContentIntent(openPi)
             .addAction(0, primaryLabel, primaryAction)
             .addAction(0, ctx.getString(R.string.notif_forget), forgetPi)
-            .build()
+        if (convLine != null) {
+            val endPi = PendingIntent.getService(
+                this, 4,
+                Intent(this, RecordingService::class.java).setAction(ACTION_CONVERSATION_STOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, ctx.getString(R.string.conv_notif_end), endPi)
+        }
+        return builder.build()
     }
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
@@ -1230,6 +1293,8 @@ class RecordingService : Service() {
         const val ACTION_RESUME = "com.jetzhu.aac.action.RESUME_RECORDING"
         const val ACTION_REDUCE_PAUSE = "com.jetzhu.aac.action.REDUCE_PAUSE"
         const val ACTION_VOICE_PAUSE = "com.jetzhu.aac.action.VOICE_PAUSE"
+        /** 通知上的「结束对话」(CONV-16) */
+        const val ACTION_CONVERSATION_STOP = "com.jetzhu.aac.action.CONVERSATION_STOP"
         const val EXTRA_PAUSE_DURATION_MS = "com.jetzhu.aac.extra.PAUSE_DURATION_MS"
 
         /** reduce pause 时,若剩余 ≤ 此值就直接 resume(避免负值或卡在 1s) */
@@ -1254,4 +1319,30 @@ class RecordingService : Service() {
         /** 忘掉一段时等正在落盘的切片写完,最多等多久 */
         private const val PERSIST_TIMEOUT_MS = 30_000L
     }
+}
+
+/**
+ * 对话用的"这一帧有没有人声"(CONV-4):一帧 100 毫秒拆成 30 毫秒的小帧给 WebRTC VAD,一半以上是人声算有。
+ * 自己一个 VAD 实例(切片用的那个有它自己的状态)。只在转写协程上用。
+ */
+private class ConversationVoice {
+    private val vad = VadFrameChecker()
+    private var carry = FloatArray(0)
+
+    /** 返回这一帧有没有人声;不够一个小帧时为 null */
+    fun frame(pcm: FloatArray): Boolean? {
+        val all = if (carry.isEmpty()) pcm else carry + pcm
+        var off = 0
+        var speech = 0
+        var total = 0
+        while (off + SUB <= all.size) {
+            total++
+            if (try { vad.isSpeechF(all.copyOfRange(off, off + SUB)) } catch (_: Throwable) { false }) speech++
+            off += SUB
+        }
+        carry = if (off < all.size) all.copyOfRange(off, all.size) else FloatArray(0)
+        return if (total == 0) null else speech * 2 >= total
+    }
+
+    private companion object { const val SUB = 480 }
 }

@@ -33,9 +33,9 @@ def adb(serial, *args, input_bytes=None, check=True):
     return subprocess.run(["adb", "-s", serial, *args], input=input_bytes, capture_output=True, check=check)
 
 
-def ask(serial, question, new, timeout_s):
+def ask(serial, question, new, timeout_s, old_engine=False):
     adb(serial, "shell", f"run-as {PKG} sh -c 'cat > files/q.txt; rm -f files/ask-out.json'", input_bytes=question.encode())
-    extra = ["--ez", "new", "true"] if new else []
+    extra = (["--ez", "new", "true"] if new else []) + (["--ez", "old", "true"] if old_engine else [])
     adb(serial, "shell", "am", "start", "-n", f"{PKG}/com.jetzhu.aac.MainActivity", "--activity-clear-task",
         "--es", "aac_action", "ask", "--es", "q_file", "q.txt", *extra)
     deadline = time.time() + timeout_s
@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--out", required=True, help="结果目录,必须在仓库外面")
     ap.add_argument("--timeout", type=int, default=180, help="每题最多等几秒")
     ap.add_argument("--only", help="只跑这些题号,逗号分开")
+    ap.add_argument("--old-engine", action="store_true", help="用老的问答引擎(AskEngine)跑,做对照")
     a = ap.parse_args()
 
     out = pathlib.Path(os.path.expanduser(a.out)).resolve()
@@ -100,7 +101,7 @@ def main():
         parent = q.get("followup_of")
         if parent and parent != last_id:
             sys.exit(f"{q['id']} 追问的 {parent} 要紧挨在它前面")
-        r = ask(a.serial, q["q"], new=not parent, timeout_s=a.timeout)
+        r = ask(a.serial, q["q"], new=not parent, timeout_s=a.timeout, old_engine=a.old_engine)
         s = score(q, r)
         rows.append({"id": q["id"], "q": q["q"], "answerable": q.get("answerable", True), **s,
                      "answer": r.get("answer"), "found": r.get("found"), "tools": r.get("tools"),

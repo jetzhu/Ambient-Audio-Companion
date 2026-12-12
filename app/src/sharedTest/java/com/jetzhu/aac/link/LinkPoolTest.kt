@@ -26,7 +26,7 @@ class LinkPoolTest {
         var dropNext = false
         var closed = false
 
-        override fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long): DcHttp.Response {
+        override fun request(method: String, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long, onBody: ((ByteArray) -> Unit)?): DcHttp.Response {
             if (dropNext) {
                 dropNext = false
                 isUsable = false

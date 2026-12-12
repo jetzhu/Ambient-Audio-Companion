@@ -23,6 +23,13 @@ class SherpaLiveTranscriber(
         onInterim("")
     }
 
+    override fun flush(): Boolean {
+        val s = session ?: return false
+        s.flush().forEach { onSegment(LiveTranscriber.Seg(it.text, it.startMs, it.endMs, engine = LiveTranscriber.ENGINE_SHERPA)) }
+        onInterim("")
+        return true
+    }
+
     override fun discard() {
         session?.discard()
         onInterim("")

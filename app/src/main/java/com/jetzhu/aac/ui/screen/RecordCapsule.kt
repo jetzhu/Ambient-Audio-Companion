@@ -1,5 +1,6 @@
 package com.jetzhu.aac.ui.screen
 
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -147,6 +148,7 @@ private fun RecordingCapsule(
 
     CapsuleSurface {
         VoiceFeedback()
+        ConversationLine()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Mic, contentDescription = null, tint = Color.Red, modifier = Modifier.size(18.dp))
             Spacer(Modifier.size(6.dp))
@@ -314,4 +316,24 @@ private fun formatElapsed(ms: Long): String {
     val m = (totalSec % 3600) / 60
     val s = totalSec % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+
+/** 对话进行中:在哪个页都看得见,带「结束」(CONV-16) */
+@Composable
+private fun ConversationLine() {
+    val st by com.jetzhu.aac.converse.ConversationController.state.collectAsState()
+    if (!com.jetzhu.aac.converse.ConversationController.isOn) return
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        Text(
+            stringResource(R.string.conv_capsule, conversationStateText(st)),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            modifier = Modifier.weight(1f).testTag("conv_capsule"),
+        )
+        androidx.compose.material3.TextButton(onClick = { com.jetzhu.aac.converse.ConversationController.stop() }) {
+            Text(stringResource(R.string.conv_end))
+        }
+    }
 }

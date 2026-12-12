@@ -28,6 +28,8 @@ data class SyncHello(
     val members: Int = 1,
     /** 电脑上这个人的归档有多少(只有数字);没有归档为 null */
     val stats: PcArchiveStats? = null,
+    /** 电脑上的模型其实是外面的服务(AAC_COMPANION_MODEL_REMOTE);老版本的电脑不说,算 false */
+    val modelRemote: Boolean = false,
 )
 
 /** 电脑上一个人的归档有多少(hello 和抹掉的应答里带的,只有数字)。 */
@@ -140,6 +142,7 @@ class Syncer(
                     SyncHello(o.getString("id"), o.optString("computer"), o.optString("person"),
                         o.optInt("max_chunk", 1024 * 1024).coerceIn(64 * 1024, 1024 * 1024), o.optInt("batch", 200),
                         pcWritesNotes = o.optJSONObject("notes")?.optBoolean("pc", false) == true,
+                        modelRemote = o.optJSONObject("model")?.optBoolean("remote", false) == true,
                         kept = o.optBoolean("kept", true), members = o.optInt("members", 1).coerceAtLeast(1),
                         stats = PcArchiveStats.from(o.optJSONObject("stats"))),
                 )

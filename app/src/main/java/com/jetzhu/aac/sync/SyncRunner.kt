@@ -167,7 +167,7 @@ object SyncRunner {
                 allowance = { SyncPolicy.allowance(SyncPolicy.current(app), textOnMobile || ApiKeyStore.getSyncTextOnMobile(app)) },
                 // HH-6:这个人的选择跟着人走,电脑照它决定替不替这个人写笔记;HH-12:给电脑多少
                 settings = {
-                    org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app))
+                    org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app)).put("askRemoteAllowed", ApiKeyStore.isAskRemoteAllowed(app))
                         .put("archive", archiveLevel(app))
                 },
                 level = { archiveLevel(app) },
@@ -212,7 +212,7 @@ object SyncRunner {
     private fun rememberHello(prefs: android.content.SharedPreferences, hello: SyncHello) {
         prefs.edit().putString("computer_id", hello.computerId).putString("computer", hello.computer)
             .putString("person", hello.person).putBoolean("pc_writes_notes", hello.pcWritesNotes)
-            .putBoolean("pc_kept", hello.kept).putInt("pc_members", hello.members)
+            .putBoolean("pc_kept", hello.kept).putInt("pc_members", hello.members).putBoolean("pc_model_remote", hello.modelRemote)
             .putString("pc_stats", hello.stats?.toJson()?.toString()).apply()
     }
 
@@ -320,7 +320,7 @@ object SyncRunner {
     private fun syncerFor(app: Context, t: SyncTransport) = Syncer(
         AacDatabase.get(app), t, readAudio = { null },
         settings = {
-            org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app)).put("archive", archiveLevel(app))
+            org.json.JSONObject().put("notesRemoteAllowed", ApiKeyStore.isNotesRemoteAllowed(app)).put("askRemoteAllowed", ApiKeyStore.isAskRemoteAllowed(app)).put("archive", archiveLevel(app))
         },
     )
 
@@ -416,6 +416,10 @@ object SyncRunner {
     /** 已经有一台电脑在替这部手机存记录(第一次同步成功过)。保留与清理据此等电脑确认(STO-2)。 */
     fun hasArchive(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("computer_id", null) != null
+
+    /** 同步那台电脑上次说的:它的模型是不是外面的服务(QA-3a:经它走的"自己的模型"按云端的算) */
+    fun pcModelRemote(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("pc_model_remote", false)
 
     /** 同步时认下的那台电脑的实例 id;没同步成功过为 null。问答只向这台电脑问(QA-9)。 */
     fun computerId(context: Context): String? =

@@ -21,6 +21,12 @@ interface LiveTranscriber {
      */
     fun discard() {}
 
+    /**
+     * 现在就把在途的话定稿、作为段吐出来,但不结束(对话判定"这一轮说完了"时,CONV-8)。
+     * 不支持的引擎返回 false(对话那边就用最后一次在途文字)。只能在喂音频的那个线程上调。
+     */
+    fun flush(): Boolean = false
+
     /** 释放底层资源。 */
     fun release()
 

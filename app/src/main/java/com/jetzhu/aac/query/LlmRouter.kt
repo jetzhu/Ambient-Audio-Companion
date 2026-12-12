@@ -4,6 +4,13 @@ import android.content.Context
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 文本 LLM 路由器(翻译 / 问答共用)。
@@ -55,8 +62,166 @@ object LlmRouter {
             )
         }
 
-    /** 一次答复,和答的是链上的哪一档。 */
-    data class Answered(val text: String, val provider: ApiKeyStore.LlmProviderId)
+    /**
+     * 一次答复,和答的是链上的哪一档。
+     * @param fallbackFrom 这一次在它之前试过、出字之前就不行了的那几档(按试的先后);空 = 第一个就答了
+     */
+    data class Answered(
+        val text: String,
+        val provider: ApiKeyStore.LlmProviderId,
+        val fallbackFrom: List<ApiKeyStore.LlmProviderId> = emptyList(),
+    )
+
+    /** 选的那一档几毫秒内没出第一个字就换下一档(CONV-9;只对会流式的档起作用,排在最后的那一档不设) */
+    const val FIRST_OUTPUT_MS = 4_000L
+
+    /** 出字之前失败过的一档,这么久之内排到最后再试(不然它坏着的时候每一轮都白等) */
+    const val RECENT_FAILURE_MS = 120_000L
+
+    private val failedAt = ConcurrentHashMap<ApiKeyStore.LlmProviderId, Long>()
+
+    /** 只给模拟器上的对比测试用:不流式,整段要回来(debug 动作 ask_pick --es stream off) */
+    @Volatile var debugNoStream = false
+
+    /**
+     * 问答和对话用的(CONV-9):先试 [pick](页面上选的;null =「无」,跟设置里的顺序),再按设置里的顺序往下换。
+     * 只有**出任何字之前**的失败才换(连不上、报错、[firstOutputMs] 内没出字);出了字以后失败就是这一轮失败,不半路换。
+     * @param only 哪些档可以用(远程开关,QA-3a);[pick] 不在里面就当没选
+     * @param onDelta 回答一块一块地交出(可能在任何线程);只会来自最后答的那一档
+     */
+    suspend fun askPicked(
+        context: Context,
+        systemPrompt: String,
+        userMessage: String,
+        pick: ApiKeyStore.LlmProviderId?,
+        only: (ApiKeyStore.LlmProviderId) -> Boolean = { true },
+        tag: CallTag = CallTag.UNTAGGED,
+        firstOutputMs: Long = FIRST_OUTPUT_MS,
+        maxTokens: Int? = null,
+        onDelta: (String) -> Unit = {},
+    ): AacResult<Answered> {
+        val chain = ApiKeyStore.getLlmChain(context).filter(only)
+        if (chain.isEmpty()) {
+            return AacResult.Failure(AacError.Unknown("没有可以用的模型(请在设置里配置,并启用至少一档;云端的要「允许云端模型回答」打开)"))
+        }
+        val now = System.currentTimeMillis()
+        return runPicked(
+            order(pick, chain) { id -> failedAt[id]?.let { now - it < RECENT_FAILURE_MS } == true },
+            systemPrompt, userMessage,
+            rpmOf = { ApiKeyStore.getRpm(context, it).toDouble() },
+            build = { build(context, it, bulk = false) },
+            firstOutputMs = firstOutputMs,
+            maxTokens = maxTokens,
+            onAttempt = logger(context, tag, systemPrompt, userMessage),
+            onDelta = onDelta,
+            failed = { id, bad -> if (bad) failedAt[id] = System.currentTimeMillis() else failedAt.remove(id) },
+        )
+    }
+
+    /** 这一轮按什么顺序试:选的那个在最前(在链上才算),然后是设置里的顺序;刚失败过的挪到最后(顺序不变)。 */
+    internal fun order(
+        pick: ApiKeyStore.LlmProviderId?,
+        chain: List<ApiKeyStore.LlmProviderId>,
+        recentlyFailed: (ApiKeyStore.LlmProviderId) -> Boolean,
+    ): List<ApiKeyStore.LlmProviderId> {
+        val all = listOfNotNull(pick?.takeIf { it in chain }) + chain.filter { it != pick }
+        return all.filterNot(recentlyFailed) + all.filter(recentlyFailed)
+    }
+
+    /**
+     * [askPicked] 的本体(和设置的读取分开,便于测试)。
+     * @param failed 一档出字之前不行了(true)或者答上了(false)
+     */
+    internal suspend fun runPicked(
+        tries: List<ApiKeyStore.LlmProviderId>,
+        systemPrompt: String,
+        userMessage: String,
+        rpmOf: (rlKey: String) -> Double,
+        build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
+        firstOutputMs: Long = FIRST_OUTPUT_MS,
+        maxTokens: Int? = null,
+        onAttempt: Attempt = { _, _, _, _, _ -> },
+        onDelta: (String) -> Unit = {},
+        failed: (ApiKeyStore.LlmProviderId, Boolean) -> Unit = { _, _ -> },
+    ): AacResult<Answered> {
+        val gaveUp = ArrayList<ApiKeyStore.LlmProviderId>()
+        var lastFailure: AacResult.Failure? = null
+        for ((idx, id) in tries.withIndex()) {
+            val rlKey = rlKey(id)
+            com.jetzhu.aac.core.RateLimiter.configure(rlKey, rpmOf(rlKey))
+            if (!com.jetzhu.aac.core.RateLimiter.tryAcquire(rlKey, false)) {
+                Logger.i(TAG, "限速跳过 ${id.name}")
+                continue
+            }
+            val provider = build(id) ?: continue
+            val last = idx == tries.lastIndex
+            val started = AtomicBoolean(false)
+            val first = CompletableDeferred<Unit>()
+            val startedAt = System.currentTimeMillis()
+            val r: AacResult<String>? = coroutineScope {
+                val job = async {
+                    if (debugNoStream) provider.ask(systemPrompt, userMessage, null).also { r ->
+                        if (r is AacResult.Success) { started.set(true); first.complete(Unit); onDelta(r.value) }
+                    } else provider.askStreaming(systemPrompt, userMessage, null, maxTokens) { d ->
+                        if (started.compareAndSet(false, true)) first.complete(Unit)
+                        onDelta(d)
+                    }
+                }
+                if (last || !provider.streams || firstOutputMs <= 0) return@coroutineScope job.await()
+                val inTime = withTimeoutOrNull(firstOutputMs) { select<Unit> { first.onAwait {}; job.onAwait {} } } != null
+                if (inTime) job.await() else { job.cancel(); null }
+            }
+            val elapsed = System.currentTimeMillis() - startedAt
+            if (r == null) {
+                onAttempt(id, false, 0, startedAt, elapsed)
+                Logger.w(TAG, "${id.name} ${firstOutputMs / 1000} 秒没出第一个字,换下一档")
+                lastFailure = AacResult.Failure(AacError.Unknown("${describeShort(id)} 没在 ${firstOutputMs / 1000} 秒内开始回答"))
+                failed(id, true)
+                gaveUp += id
+                continue
+            }
+            onAttempt(id, r is AacResult.Success, (r as? AacResult.Success)?.value?.length ?: 0, startedAt, elapsed)
+            when (r) {
+                is AacResult.Success -> {
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
+                    failed(id, false)
+                    if (gaveUp.isNotEmpty()) Logger.i(TAG, "换到 ${id.name} 答上了(前面 ${gaveUp.size} 档不行)")
+                    return AacResult.Success(Answered(r.value, id, gaveUp.toList()))
+                }
+                is AacResult.Failure -> {
+                    val is429 = r.error.message?.contains("429") == true
+                    com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = false, is429 = is429)
+                    if (started.get()) {
+                        // 已经出了字:不半路换,这一轮就是失败了
+                        Logger.w(TAG, "${id.name} 答到一半失败了,不换")
+                        return r
+                    }
+                    Logger.w(TAG, "${id.name} 出字之前失败,换下一档: ${r.error.message}")
+                    failed(id, true)
+                    gaveUp += id
+                    lastFailure = r
+                }
+            }
+        }
+        return lastFailure ?: AacResult.Failure(AacError.Unknown("LLM 全链路限速/失败"))
+    }
+
+    /**
+     * 叫醒一档(CONV-9:进问答页时):发一个只要 1 个字的小请求,把路打开(直连、Tailscale)、把冷着的本地模型载入。
+     * 不带任何记录;结果不管。只对自己的模型做(云端的没有"冷着"这回事,也不该白花一次调用)。
+     */
+    suspend fun warm(context: Context, id: ApiKeyStore.LlmProviderId) {
+        if (!id.isOwnModel) return
+        val provider = build(context, id, bulk = false) ?: return
+        val startedAt = System.currentTimeMillis()
+        val r = withTimeoutOrNull(30_000) { provider.askStreaming("", "ping", null, 1) {} }
+        val ok = r is AacResult.Success
+        logger(context, CallTag(CallTag.WARM), "", "ping")(id, ok, 0, startedAt, System.currentTimeMillis() - startedAt)
+        Logger.i(TAG, "叫醒 ${id.name}:${if (ok) "好了" else "没应答"}(${System.currentTimeMillis() - startedAt} ms)")
+    }
+
+    /** 报错里用的短名字 */
+    private fun describeShort(id: ApiKeyStore.LlmProviderId): String = id.name.lowercase()
 
     /**
      * 同 [ask],但只用 [only] 允许的那几档,并且告诉调用方是哪一档答的。

@@ -16,6 +16,13 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -206,6 +213,79 @@ class LocalLlmProvider(
         }
     }
 
+    override val streams: Boolean get() = true
+
+    /**
+     * 流式:请求里带 `stream: true`,应答一块一块读([ChatStream])。取消协程就取消这次 HTTP 调用(兜底链 4 秒没出字时要用)。
+     */
+    override suspend fun askStreaming(
+        systemPrompt: String,
+        userMessage: String,
+        model: String?,
+        maxTokens: Int?,
+        onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        val stream = ChatStream(onDelta)
+        val r = streamOnce(systemPrompt, userMessage, model, maxTokens, stream)
+        if (!stream.lostAnswer) return r
+        // 有的服务流式时会把思考之后的回答整个丢掉(vLLM 遇到模型写 <tool_call> 时):还没给人看过任何字,不流式再问同一个模型一次
+        Logger.w(TAG, "流式应答只有思考、没有回答文字,不流式再问一次")
+        return ask(systemPrompt, userMessage, model).also { a -> if (a is AacResult.Success && a.value.isNotEmpty()) onDelta(a.value) }
+    }
+
+    private suspend fun streamOnce(
+        systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, stream: ChatStream,
+    ): AacResult<String> {
+        val useModel = model ?: this.model
+        Logger.d(TAG, "请求(流式): model=$useModel, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        val httpReq = Request.Builder()
+            .url(chatUrl)
+            .post(LocalChat.requestBody(useModel, maxTokens ?: this.maxTokens, systemPrompt, userMessage, stream = true).toRequestBody(JSON_MEDIA))
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream, application/json")
+            .apply { apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") } }
+            .build()
+        val call = http.newCall(httpReq)
+        val t0 = System.currentTimeMillis()
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resume(AacResult.Failure(AacError.Unknown("本地 LLM 异常: ${e.message}", e)))
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val r: AacResult<String> = try {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) {
+                                val text = resp.body?.string().orEmpty()
+                                Logger.e(TAG, "本地 LLM ${resp.code} (${System.currentTimeMillis() - t0}ms): ${text.take(500)}")
+                                AacResult.Failure(AacError.Unknown("本地 LLM ${resp.code}: ${text.take(300)}"))
+                            } else {
+                                val src = resp.body?.byteStream()
+                                val buf = ByteArray(8192)
+                                if (src != null) while (true) {
+                                    val n = src.read(buf)
+                                    if (n < 0) break
+                                    stream.feed(buf, 0, n)
+                                }
+                                val answer = stream.finish()
+                                if (answer == null) AacResult.Failure(AacError.Unknown("本地 LLM:${stream.why}").also { Logger.w(TAG, stream.why) })
+                                else {
+                                    Logger.i(TAG, "回答 OK(流式,${System.currentTimeMillis() - t0}ms): len=${answer.length}")
+                                    AacResult.Success(answer)
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        AacResult.Failure(AacError.Unknown("本地 LLM 异常: ${e.message}", e))
+                    }
+                    if (cont.isActive) cont.resume(r)
+                }
+            })
+        }
+    }
+
     companion object {
         private const val TAG = "LocalLlmProvider"
         private val JSON_MEDIA = "application/json".toMediaType()
@@ -287,12 +367,29 @@ internal object LocalChat {
         explicitNulls = false
     }
 
-    fun requestBody(model: String, maxTokens: Int, systemPrompt: String, userMessage: String): String {
+    fun requestBody(model: String, maxTokens: Int, systemPrompt: String, userMessage: String, stream: Boolean = false): String {
         val messages = buildList {
             if (systemPrompt.isNotBlank()) add(LocalMessage(role = "system", content = systemPrompt))
             add(LocalMessage(role = "user", content = userMessage))
         }
-        return json.encodeToString(LocalRequest(model = model, maxTokens = maxTokens, messages = messages))
+        return json.encodeToString(LocalRequest(model = model, maxTokens = maxTokens, messages = messages, stream = if (stream) true else null))
+    }
+
+    /** 流式应答里的一块(`data: {...}` 那一行的 JSON):这一块新出来的回答文字;没有返回 ""。看不懂抛异常。 */
+    fun delta(chunkJson: String): String = chunk(chunkJson).content
+
+    /** 一块里有什么:回答文字、有没有思考过程、结束原因、报错 */
+    class Chunk(val content: String, val thinking: Boolean, val finish: String?, val error: String?)
+
+    fun chunk(chunkJson: String): Chunk {
+        val o = json.parseToJsonElement(chunkJson).jsonObject
+        val err = (o["error"] as? JsonObject)?.let { (it["message"] as? JsonPrimitive)?.contentOrNull ?: "error" }
+            ?: (o["error"] as? JsonPrimitive)?.contentOrNull
+        val choice = (o["choices"] as? JsonArray)?.firstOrNull()?.jsonObject ?: return Chunk("", false, null, err)
+        val d = choice["delta"] as? JsonObject
+        val content = (d?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val thinking = listOf("reasoning", "reasoning_content").any { (d?.get(it) as? JsonPrimitive)?.contentOrNull?.isNotEmpty() == true }
+        return Chunk(content, thinking, (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull, err)
     }
 
     /** 应答里的回答文本;没有(或者是空的)返回 null。应答不是合法 JSON 时抛异常。 */
@@ -307,7 +404,86 @@ private data class LocalRequest(
     val model: String,
     @SerialName("max_tokens") val maxTokens: Int,
     val messages: List<LocalMessage>,
+    val stream: Boolean? = null,
 )
+
+/**
+ * 读 OpenAI 那套的流式应答(SSE:一行一行的 `data: {...}`,最后 `data: [DONE]`),一边读一边把新出来的文字交给 [onDelta]。
+ * 字节一块一块喂进来([feed]),块的边界可以在任何地方。
+ *
+ * 只要收到一块(哪怕只有角色、或者只是思考过程,没有回答文字)就调用一次 onDelta(""):这说明模型活着、开始干了,
+ * 兜底链靠它判断"出没出第一个字"。
+ * 对方没理会 stream、照旧回一整段 JSON 时也能用:[finish] 时按整段解析,一次交出。
+ */
+internal class ChatStream(private val onDelta: (String) -> Unit) {
+    private val line = java.io.ByteArrayOutputStream()
+    private val raw = java.io.ByteArrayOutputStream()
+    private val text = StringBuilder()
+    private var sse = false
+    private var alive = false
+    private var chunks = 0
+    private var thinkingChunks = 0
+    private var finish: String? = null
+    private var error: String? = null
+
+    /** 应答正常结束、有思考、却一个回答字都没有:多半是服务流式时把回答丢了(不流式再问能拿到) */
+    val lostAnswer: Boolean
+        get() = sse && text.isEmpty() && thinkingChunks > 0 && error == null && (finish == "stop" || finish == "length")
+
+    /** 没有回答文字时,说明一下应答是怎么结束的(不含内容) */
+    val why: String
+        get() = error?.let { "模型报错:${it.take(200)}" }
+            ?: "应答里没有回答文字(${chunks} 块,其中思考 ${thinkingChunks} 块,结束原因 ${finish ?: "无"})"
+
+    fun feed(bytes: ByteArray, off: Int = 0, len: Int = bytes.size - off) {
+        if (!sse && raw.size() < MAX_RAW) raw.write(bytes, off, len)
+        for (i in off until off + len) {
+            val b = bytes[i]
+            if (b == '\n'.code.toByte()) {
+                take(String(line.toByteArray(), Charsets.UTF_8))
+                line.reset()
+            } else {
+                line.write(b.toInt())
+            }
+        }
+    }
+
+    private fun take(l: String) {
+        val t = l.trimEnd('\r')
+        if (!t.startsWith("data:")) return
+        sse = true
+        raw.reset()
+        val d = t.removePrefix("data:").trim()
+        if (d.isEmpty() || d == "[DONE]") return
+        val c = try { LocalChat.chunk(d) } catch (e: Exception) { return }
+        chunks++
+        if (c.thinking) thinkingChunks++
+        c.finish?.let { finish = it }
+        c.error?.let { error = it }
+        val piece = c.content
+        if (piece.isNotEmpty()) {
+            text.append(piece)
+            alive = true
+            onDelta(piece)
+        } else if (!alive) {
+            alive = true
+            onDelta("")
+        }
+    }
+
+    /** 收完了:整段回答;没有回答返回 null。不是流式的应答在这里整段解析(看不懂抛异常)。 */
+    fun finish(): String? {
+        if (line.size() > 0) { take(String(line.toByteArray(), Charsets.UTF_8)); line.reset() }
+        if (sse) return text.toString().takeIf { it.isNotBlank() }
+        val whole = LocalChat.answer(String(raw.toByteArray(), Charsets.UTF_8)) ?: return null
+        onDelta(whole)
+        return whole
+    }
+
+    private companion object {
+        const val MAX_RAW = 8 * 1024 * 1024
+    }
+}
 
 @Serializable
 private data class LocalMessage(
@@ -376,7 +552,18 @@ class ReachabilityGuardedProvider(
     val usedRelay: Boolean
         get() = usedLink && (link as? LinkLlmProvider)?.lastVia == LinkChannel.Via.RELAY
 
-    override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
+    override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> =
+        guarded { it.ask(systemPrompt, userMessage, model) }
+
+    /** 走地址的和走直连的都能流式 */
+    override val streams: Boolean get() = true
+
+    override suspend fun askStreaming(
+        systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
+    ): AacResult<String> = guarded { it.askStreaming(systemPrompt, userMessage, model, maxTokens, onDelta) }
+
+    /** 先找一条连得上的路,再在那条路上调用 [call]。 */
+    private suspend fun guarded(call: suspend (LLMProvider) -> AacResult<String>): AacResult<String> {
         usedAddress = null
         usedLink = false
         var linkProblem = ""
@@ -384,9 +571,9 @@ class ReachabilityGuardedProvider(
         if (link != null) {
             if (routes.isNotEmpty() && linkReady?.invoke() != true) {
                 probed = true
-                quick?.invoke()?.let { return viaRoute(it, systemPrompt, userMessage, model) }
+                quick?.invoke()?.let { return viaRoute(it, call) }
             }
-            val result = link.ask(systemPrompt, userMessage, model)
+            val result = call(link)
             val notConnected = result is AacResult.Failure && result.error.cause is LinkUnavailable
             if (!notConnected) {
                 // 连上了:不管模型答得对不对,都算走过直连;模型出错不再去叫 Tailscale(那台机器是通的)
@@ -400,7 +587,7 @@ class ReachabilityGuardedProvider(
         val others = if (routes.size > 1) ",其它地址也没有应答" else ""
         val why = when (found.outcome) {
             TailscaleWake.Recovery.Outcome.REACHABLE,
-            TailscaleWake.Recovery.Outcome.RECOVERED -> return viaRoute(found.index, systemPrompt, userMessage, model)
+            TailscaleWake.Recovery.Outcome.RECOVERED -> return viaRoute(found.index, call)
             TailscaleWake.Recovery.Outcome.HOST_DOWN -> "$target 没有应答"
             TailscaleWake.Recovery.Outcome.NO_TAILSCALE -> "$target 没有应答(有 Tailscale 里的地址,而手机上没有装 Tailscale)"
             TailscaleWake.Recovery.Outcome.STILL_DOWN -> "Tailscale 没有连接(已请它连接;通知栏里点一下即可)$others"
@@ -409,10 +596,10 @@ class ReachabilityGuardedProvider(
         return AacResult.Failure(AacError.Unknown("连不上自己的模型:$why$linkProblem"))
     }
 
-    private suspend fun viaRoute(index: Int, systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
+    private suspend fun viaRoute(index: Int, call: suspend (LLMProvider) -> AacResult<String>): AacResult<String> {
         // 探测说"通",下标却不对:不该发生;退回第一个地址,让调用自己去报错
         val route = routes.getOrNull(index) ?: routes.first()
         usedAddress = (route as? LocalLlmProvider)?.hostPort
-        return route.ask(systemPrompt, userMessage, model)
+        return call(route)
     }
 }

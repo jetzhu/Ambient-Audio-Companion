@@ -1,0 +1,334 @@
+package com.jetzhu.aac.ask
+
+import com.jetzhu.aac.core.AacResult
+import com.jetzhu.aac.core.Logger
+import com.jetzhu.aac.query.CallTag
+import com.jetzhu.aac.records.SearchText
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import java.text.Normalizer
+
+/** 问一次模型,回答边出边给(对话那条线用)。正式用的是 [AskRunner.TurnModel],测试里是假的。 */
+fun interface ThreadModel {
+    suspend fun ask(system: String, user: String, tag: CallTag, onDelta: (String) -> Unit): AacResult<String>
+}
+
+/**
+ * 对话页那一条线的引擎(CONV-10):打的和说的问题都由它答。
+ *
+ * 和问答([AskEngine])不同的地方:
+ * - 模型每一轮自己定:回复的第一个字是 `{` = 调用一个只读工具查记录;别的 = 这就是回答(能边出边显示、边出边念)。
+ *   随口聊的一轮只问模型一次,一条记录都不发出去。
+ * - 用户说了"查一下我的记录……"之类的话,代码先替它检索一次,并要求它根据材料回答。
+ * - 每个回答都记下查没查过记录([AskResult.lookedUp]),页面上写出来。
+ * - 说的一轮上限小一些(要快):工具 3 次、材料 8000 字;打的一轮和问答一样。
+ *
+ * 出处核对沿用问答的办法。日志里只有轮数、工具名、条数、用时,没有问题、材料和回答。
+ */
+class ThreadEngine(
+    private val tools: AskTools,
+    private val model: ThreadModel,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    data class Limits(val maxToolCalls: Int, val maxExcerptChars: Int)
+
+    /** 进度:第几轮、在用哪个工具、回答已经出来的部分(还没开始回答时为空) */
+    data class Progress(val step: Int, val tool: String?, val partial: String = "")
+
+    private val desk = ToolDesk(tools, now)
+
+    suspend fun answer(
+        session: AskSession, question: String, spoken: Boolean, forceLookup: Boolean = false,
+        recordsAllowed: Boolean = true,
+        onProgress: (Progress) -> Unit = {},
+    ): AskResult {
+        val t0 = now()
+        val zone = tools.zone()
+        val zh = AskEngine.isChinese(question)
+        val today = TimeResolver.today(t0, zone)
+        val spans = TimeResolver.resolve(question, t0, zone)
+        val range = TimeResolver.union(spans)?.let { (f, t) -> TimeResolver.toMillis(f, t, zone) }
+        val limits = if (spoken) SPOKEN else TYPED
+        val forced = recordsAllowed && (forceLookup || asksToLookUp(question))
+
+        val ledger = session.ledger
+        val shown = LinkedHashMap<String, Excerpt>()
+        val log = ArrayList<String>()
+        var truncated = false
+        var lookedUp = false
+        var notices = ArrayList<String>()
+        if (!recordsAllowed) notices += "手机锁着,这一轮不能查记录。问到用户自己的事,就说要先解锁手机才能查;别的照常回答。"
+
+        fun show(r: AskTools.Result, what: String) {
+            var added = 0
+            for (e in r.excerpts) {
+                if (e.handle in shown) continue
+                if (shown.values.sumOf { it.text.length } + e.text.length > limits.maxExcerptChars) {
+                    notices += "材料已经很多了,$what 的结果没有全部放进来。"
+                    break
+                }
+                shown[e.handle] = e
+                added++
+            }
+            notices += "$what:${r.note}" + if (r.excerpts.isEmpty()) "" else ",新给出 $added 条"
+            if (r.note.contains("命中太多")) truncated = true
+        }
+
+        // 追问:最近几轮引用过的材料继续给模型看
+        for (turn in session.turns.takeLast(CITED_TURNS)) {
+            for (c in turn.citations) shown.putIfAbsent(c.excerpt.handle, c.excerpt)
+        }
+
+        // 用户要求查记录:代码先检索一次(整句,在问题说的时间里),并告诉模型必须根据材料答
+        if (forced) {
+            onProgress(Progress(0, "search"))
+            lookedUp = true
+            val (f0, t0r) = range ?: (0L to Long.MAX_VALUE)
+            show(tools.search(ledger, stripLookupPrefix(question), f0, t0r, mode = SearchText.Mode.LOOSE), "先按问题检索")
+            if (range != null && range.second - range.first <= 8 * DAY_MS) show(tools.listNotes(ledger, range.first, range.second), "这段时间的笔记")
+            notices += "用户要求查记录:必须根据材料回答;材料不够就再查,查不到就说没找到。"
+        }
+
+        var toolCalls = 0
+        var overBudget = 0
+        var badFormat = 0
+        var step = 0
+        while (true) {
+            step++
+            val user = userMessage(session, question, spoken, spans, today, zh, shown.values, notices,
+                if (recordsAllowed) limits.maxToolCalls - toolCalls else 0)
+            notices = ArrayList()
+            onProgress(Progress(step, null))
+            // 流着看第一个字:不是 { < ` 的,这就是回答,边出边给界面
+            val buf = StringBuilder()
+            var answering: Boolean? = null
+            val r = model.ask(ConversePrompts.SYSTEM, user, dataTag(session, shown.values)) { d ->
+                buf.append(d)
+                if (answering == null) {
+                    val first = buf.firstOrNull { !it.isWhitespace() }
+                    if (first != null) answering = first !in "{<`"
+                }
+                if (answering == true) onProgress(Progress(step, null, buf.toString().trimStart()))
+            }
+            val reply = when (r) {
+                is AacResult.Success -> r.value
+                is AacResult.Failure -> {
+                    Logger.w(TAG, "模型没答上来(第 $step 轮): ${r.error.message}")
+                    return fail(question, spoken, r.error.message ?: "模型出错", zh, log, toolCalls, shown.size, lookedUp, t0)
+                }
+            }
+            when (val move = classify(reply)) {
+                is Move.Bad -> {
+                    // 像是要调工具,却写坏了(JSON 不完整、标签重复):提醒一次格式再问;还不行就按没找到结束
+                    badFormat++
+                    if (badFormat >= 2) {
+                        val text = if (zh) "没找到能回答这个问题的记录。" else "I couldn't find this in your records."
+                        return finish(session, question, spoken, text, zh, shown, log, toolCalls, lookedUp, truncated, t0)
+                    }
+                    notices += "上一条回复像是要调用工具,但格式不对。要查记录就整条只回复一个 JSON 对象,比如 {\"tool\": \"search\", \"query\": \"关键词\"};不查就直接回答。"
+                    continue
+                }
+                is Move.Answer -> return finish(session, question, spoken, move.text, zh, shown, log, toolCalls,
+                    lookedUp || AskEngine.citedHandles(move.text).any { it in shown }, truncated, t0)
+                is Move.Tool -> {
+                    if (!recordsAllowed || toolCalls >= limits.maxToolCalls) {
+                        overBudget++
+                        if (overBudget >= 2) {
+                            val text = if (zh) "没找到能回答这个问题的记录。" else "I couldn't find this in your records."
+                            return finish(session, question, spoken, text, zh, shown, log, toolCalls, lookedUp, truncated, t0)
+                        }
+                        notices += "工具次数已经用完,现在直接回答,不要再调用工具。"
+                        continue
+                    }
+                    toolCalls++
+                    lookedUp = true
+                    log += move.name
+                    onProgress(Progress(step, move.name))
+                    desk.run(ledger, move.name, move.args, range)?.let { (res, what) -> show(res, what) }
+                        ?: run { notices += "工具 ${move.name} 的参数不对(日期要写成 YYYY-MM-DD,编号要是给过的),没有执行。" }
+                }
+            }
+        }
+    }
+
+    private fun userMessage(
+        session: AskSession, question: String, spoken: Boolean, spans: List<TimeResolver.Span>, today: java.time.LocalDate,
+        zh: Boolean, shown: Collection<Excerpt>, notices: List<String>, toolsLeft: Int,
+    ): String = buildString {
+        append(AskPrompts.timeBlock(spans, today, zh)).append('\n')
+        val history = recentHistory(session)
+        if (history.isNotEmpty()) {
+            append("之前的对话(追问可能指这里面的事;「AAC」是你以前的回答):\n")
+            for (t in history) {
+                append(if (t.spoken) "用户(说):" else "用户(打字):").append(t.question.take(500)).append('\n')
+                append("AAC:").append(t.answer.take(600)).append('\n')
+            }
+            append('\n')
+        }
+        append(if (spoken) "这一轮是说出来的:回答会被念出来,要短、口语、不用列表和符号。\n" else "这一轮是打字的。\n")
+        append("用户:").append(question).append("\n\n")
+        if (shown.isNotEmpty()) {
+            append("材料(按时间先后):\n")
+            for (e in shown.sortedWith(compareBy({ it.startMs }, { it.handle }))) append(desk.render(e)).append('\n')
+        }
+        if (notices.isNotEmpty()) {
+            append("\n刚才:\n")
+            for (n in notices) append("- ").append(n).append('\n')
+        }
+        append('\n')
+        if (toolsLeft > 0) append("还可以调用 $toolsLeft 次工具;要查就整条只回复一个 JSON 对象,不要先说\"我查一下\"。")
+        else append("工具次数用完了,现在根据已有的材料直接回答,不要再调用工具。")
+        append(if (zh) "用中文回答。" else "Answer in English.")
+    }
+
+    /** 带进去的上文:最近 6 轮,合计不超过 4000 字(从近往远数) */
+    private fun recentHistory(session: AskSession): List<AskResult> {
+        val out = ArrayList<AskResult>()
+        var chars = 0
+        for (t in session.turns.asReversed()) {
+            if (t.error != null) continue
+            val c = minOf(t.question.length, 500) + minOf(t.answer.length, 600)
+            if (out.size >= HISTORY_TURNS || chars + c > HISTORY_CHARS) break
+            out += t
+            chars += c
+        }
+        return out.asReversed()
+    }
+
+    private fun dataTag(session: AskSession, shown: Collection<Excerpt>): CallTag {
+        val spans = (shown.asSequence() + recentHistory(session).asSequence().flatMap { t -> t.citations.asSequence().map { it.excerpt } })
+            .map { it.startMs to it.endMs }.asIterable()
+        return CallTag.covering(CallTag.CONVERSE, spans)
+    }
+
+    private fun finish(
+        session: AskSession, question: String, spoken: Boolean, answer: String, zh: Boolean, shown: Map<String, Excerpt>,
+        log: List<String>, toolCalls: Int, lookedUp: Boolean, truncated: Boolean, t0: Long,
+    ): AskResult {
+        val known = ArrayList<Citation>()
+        val unknown = ArrayList<String>()
+        for (h in AskEngine.citedHandles(answer)) {
+            val e = shown[h]
+            if (e != null) known += Citation(known.size + 1, e) else unknown += h
+        }
+        val notFound = AskEngine.saysNotFound(answer)
+        val result = AskResult(
+            question = question, answer = answer,
+            found = lookedUp && !notFound && answer.isNotBlank(),
+            citations = known, unknownHandles = unknown,
+            // 查过记录、说了事却一个出处都没写;没查记录的闲聊不算
+            uncited = lookedUp && !notFound && known.isEmpty() && answer.isNotBlank(),
+            toolCalls = toolCalls, toolLog = log, looseFormat = false, truncated = truncated,
+            excerptsShown = shown.size, elapsedMs = now() - t0, zh = zh, coverage = tools.coverage(),
+            spoken = spoken, lookedUp = lookedUp,
+        )
+        session.turns += result
+        Logger.i(TAG, "回答: ${if (spoken) "说" else "打"}的一轮, 查记录=$lookedUp, 工具 $toolCalls 次 $log, 材料 ${shown.size} 条, " +
+            "出处 ${known.size} 个" + (if (unknown.isNotEmpty()) ", 没给过的编号 ${unknown.size} 个" else "") + ", 用时 ${result.elapsedMs} ms")
+        return result
+    }
+
+    private fun fail(
+        question: String, spoken: Boolean, why: String, zh: Boolean, log: List<String>, toolCalls: Int, shown: Int, lookedUp: Boolean, t0: Long,
+    ) = AskResult(
+        question = question, answer = "", found = false, citations = emptyList(), unknownHandles = emptyList(),
+        uncited = false, toolCalls = toolCalls, toolLog = log, looseFormat = false, truncated = false,
+        excerptsShown = shown, elapsedMs = now() - t0, zh = zh, error = why, coverage = tools.coverage(),
+        spoken = spoken, lookedUp = lookedUp,
+    )
+
+    /** 模型这一轮的回复:调一个工具,或者回答 */
+    sealed interface Move {
+        data class Tool(val name: String, val args: JsonObject) : Move
+        data class Answer(val text: String) : Move
+        /** 像是要调工具,却写坏了 */
+        data object Bad : Move
+    }
+
+    companion object {
+        private const val TAG = "Thread"
+        private const val DAY_MS = 24 * 3600_000L
+        private const val HISTORY_TURNS = 6
+        private const val HISTORY_CHARS = 4000
+        private const val CITED_TURNS = 3
+        val SPOKEN = Limits(maxToolCalls = 3, maxExcerptChars = 8_000)
+        val TYPED = Limits(maxToolCalls = 4, maxExcerptChars = 16_000)
+
+        private val FUNCTION = Regex("<function=([a-z_]+)>", RegexOption.IGNORE_CASE)
+        private val PARAMETER = Regex("<parameter=([a-z_]+)>\\s*(.*?)\\s*</parameter>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+        /**
+         * 分清这一轮是调工具还是回答。认这几种调工具的写法(模型不一定照提示词):
+         * 整条是 JSON;```json 包着的 JSON;<tool_call> 包着的 JSON 或 <function=…><parameter=…> 那种写法。
+         * 老格式 {"answer": …} 当回答。别的都是回答原文。
+         */
+        fun classify(reply: String): Move {
+            val t = reply.trim()
+            val head = t.firstOrNull()
+            val toolish = head == '{' || t.startsWith("```") || t.startsWith("<tool_call>", ignoreCase = true)
+            // 先说了一小句("我查一下记录")再写 JSON 的,也算调工具
+            val callAt = TOOL_KEY.find(t)?.range?.first?.let { t.lastIndexOf('{', it) }?.takeIf { it >= 0 }
+            val preamble = callAt != null && !toolish && callAt <= 200
+            if (toolish || preamble) {
+                val body = if (preamble) t.substring(callAt!!) else t
+                AskEngine.parseObject(body)?.let { obj ->
+                    val tool = (obj["tool"] as? JsonPrimitive)?.contentOrNull
+                    if (tool != null) return Move.Tool(tool, obj)
+                    (obj["answer"] as? JsonPrimitive)?.contentOrNull?.let { return Move.Answer(it.trim()) }
+                }
+                FUNCTION.find(body)?.let { f ->
+                    val args = buildJsonObject {
+                        put("tool", f.groupValues[1])
+                        for (m in PARAMETER.findAll(body)) put(m.groupValues[1], m.groupValues[2])
+                    }
+                    return Move.Tool(f.groupValues[1], args)
+                }
+                // JSON 写坏了(少引号、少括号):把认得出的字段捞出来
+                TOOL_KEY.find(body)?.let { m ->
+                    val name = m.groupValues[1]
+                    val args = buildJsonObject {
+                        put("tool", name)
+                        for (f in LOOSE_FIELD.findAll(body)) if (f.groupValues[1] != "tool") put(f.groupValues[1], f.groupValues[2].trim())
+                    }
+                    return Move.Tool(name, args)
+                }
+                if (toolish) return Move.Bad
+            }
+            return Move.Answer(t)
+        }
+
+        private val TOOL_KEY = Regex("\"tool\"\\s*:\\s*\"([a-z_]+)\"")
+        /** 坏 JSON 里的 "key": "value":值到下一个引号、或者 } 、或者结尾 */
+        private val LOOSE_FIELD = Regex("\"([a-z_]+)\"\\s*:\\s*\"([^\"}]*)")
+
+        /** 用户说了"查一下我的记录……"之类(CONV-10):中英文;说的话是识别出来的,按归一后的文字比 */
+        fun asksToLookUp(question: String): Boolean {
+            val q = norm(question)
+            return LOOKUP_PHRASES.any { q.startsWith(it) || (it.length >= 4 && q.take(it.length + 6).contains(it)) }
+        }
+
+        private fun stripLookupPrefix(question: String): String {
+            val q = question.trim()
+            val n = norm(q)
+            val p = LOOKUP_PHRASES.firstOrNull { n.startsWith(it) } ?: return q
+            // 原文里去掉同样多的"有效字"(归一时去掉了空格和标点)
+            var kept = 0
+            var i = 0
+            while (i < q.length && kept < p.length) { if (norm(q[i].toString()).isNotEmpty()) kept++; i++ }
+            return q.substring(i).trimStart(' ', ',', ',', ':', ':', '。', '.').ifBlank { q }
+        }
+
+        private fun norm(s: String): String = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()
+            .filter { it.isLetterOrDigit() }
+            .replace("纪录", "记录")
+
+        private val LOOKUP_PHRASES = listOf(
+            "查一下我的记录", "查查我的记录", "查一查我的记录", "查我的记录", "查一下记录", "查查记录", "查记录",
+            "在记录里找", "在记录里查", "看看我的记录", "翻一下记录",
+            "checkmyrecords", "lookinmyrecords", "searchmyrecords", "checkmynotes", "searchmynotes", "checktherecords",
+        ).map { norm(it) }
+    }
+}

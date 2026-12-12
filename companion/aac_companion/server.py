@@ -365,7 +365,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
                 "level": level, "kept": kept,
                 "members": len(registry.people),
                 # NOTE-12:电脑替这个人写笔记时,手机只给电脑还没有的那段时间写临时稿
-                "notes": {"pc": await asyncio.to_thread(notes_worker.writes_for, person.id)}}
+                "notes": {"pc": await asyncio.to_thread(notes_worker.writes_for, person.id)},
+                "model": {"remote": notes_worker.remote}}
 
     @app.post("/v1/archive/erase")
     async def archive_erase(request: Request, who: tuple[Device, Person] = Depends(caller)):
@@ -519,7 +520,9 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             return 503, {"error": "no_model", "detail": "no model configured on this computer"}
         archive = archives.get(person.id)
         settings = await asyncio.to_thread(archive.settings)
-        if notes_worker.remote and not settings.get("notesRemoteAllowed"):
+        # QA-3a:提问用"允许云端模型回答"这个开关;老版本的手机没送它,退回写笔记的那个
+        allowed = settings.get("askRemoteAllowed", settings.get("notesRemoteAllowed"))
+        if notes_worker.remote and not allowed:
             return 503, {"error": "no_model_allowed", "detail": "this person does not allow a remote model"}
         if not tz:
             tz = await asyncio.to_thread(archive.latest_tz)

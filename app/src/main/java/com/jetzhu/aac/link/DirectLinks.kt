@@ -62,11 +62,14 @@ class LinkPool(
      * @throws LinkUnavailable 两条路都没连上
      * @throws IOException 连上了,但请求没完成(超时、电脑端报错、中途断了)
      */
-    suspend fun post(code: LinkCode, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long): LinkReply {
+    suspend fun post(
+        code: LinkCode, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
+        onBody: ((ByteArray) -> Unit)? = null,
+    ): LinkReply {
         val key = key(code)
         val (first, reused) = acquire(code, key)
         try {
-            return call(first, path, headers, body, timeoutMs)
+            return call(first, path, headers, body, timeoutMs, onBody)
         } catch (e: LinkDropped) {
             discard(key, first)
             // 新建的通道刚建好就断:不重试。留着的那条断了(比如手机换了网络)是常事,换一条新的再发一次
@@ -77,7 +80,7 @@ class LinkPool(
         }
         val (second, _) = acquire(code, key)
         try {
-            return call(second, path, headers, body, timeoutMs)
+            return call(second, path, headers, body, timeoutMs, onBody)
         } catch (e: LinkDropped) {
             discard(key, second)
             throw e
@@ -112,9 +115,10 @@ class LinkPool(
 
     private suspend fun call(
         entry: Entry, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
+        onBody: ((ByteArray) -> Unit)?,
     ): LinkReply =
         // 等应答是阻塞的;调用方不等了(取消)就打断它
-        LinkReply(runInterruptible(Dispatchers.IO) { entry.link.request("POST", path, headers, body, timeoutMs) }, entry.link.via)
+        LinkReply(runInterruptible(Dispatchers.IO) { entry.link.request("POST", path, headers, body, timeoutMs, onBody) }, entry.link.via)
 
     /** @return 一条能用的通道,以及它是不是原来就留着的 */
     private suspend fun acquire(code: LinkCode, key: String): Pair<Entry, Boolean> = mutex.withLock {
@@ -270,7 +274,8 @@ object DirectLinks {
      */
     suspend fun post(
         context: Context, code: LinkCode, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
-    ): LinkReply = pool(context).post(code, path, headers, body, timeoutMs)
+        onBody: ((ByteArray) -> Unit)? = null,
+    ): LinkReply = pool(context).post(code, path, headers, body, timeoutMs, onBody)
 
     /** 这个直连码现在是不是有一条现成能用的通道。 */
     suspend fun isOpen(code: LinkCode): Boolean = pool?.isOpen(code) == true

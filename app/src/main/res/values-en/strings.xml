@@ -5,7 +5,7 @@
     <!-- Nav / titles -->
     <string name="app_title">Ambient Audio Companion</string>
     <string name="nav_timeline">Timeline</string>
-    <string name="nav_query">Ask</string>
+    <string name="nav_query">Conversation</string>
     <string name="nav_settings">Settings</string>
 
     <!-- Home -->
@@ -272,16 +272,16 @@
     <string name="companion_pairing">Pairing…</string>
 
     <!-- Ask -->
-    <string name="query_desc">Ask your own records: the transcripts, notes and daily digests on this phone. Put the time in the question ("last Tuesday", "in March", "上周") instead of picking a range. [1] [2] in an answer are sources: tap to read what was said.</string>
+    <string name="query_desc">Chat with AAC, or ask about your own records (the transcripts, notes and daily digests on this phone). It looks in your records when you ask about your own life; to make sure it does, start with “check my records…”. Put the time in the question (“last Tuesday”, “上周”). [1] [2] in an answer are sources; tap to see what was said.</string>
     <string name="query_placeholder">e.g. What did I promise Wang last week?</string>
     <string name="query_no_key">Set up a model in Settings first (your own model, or a cloud one)</string>
     <string name="query_thinking">Looking…</string>
-    <string name="query_ask">Ask</string>
+    <string name="query_ask">Send</string>
     <string name="query_answer">Answer</string>
     <string name="query_new">New conversation</string>
-    <string name="query_followup_hint">Follow up (uses the questions above)</string>
-    <string name="query_step_search">Searching…</string>
-    <string name="query_step_model">The model is reading (round %1$d)…</string>
+    <string name="query_followup_hint">Continue (uses the conversation above)</string>
+    <string name="query_step_search">Looking in your records…</string>
+    <string name="query_step_model">Thinking…</string>
     <string name="query_step_tool">The model is checking: %1$s…</string>
     <string name="query_sources">Sources</string>
     <string name="query_not_found">No answer found in your records.</string>
@@ -306,7 +306,7 @@
     <string name="query_audio_stop">■ Stop</string>
     <string name="query_audio_gone">The audio of this moment is no longer kept (removed by the retention setting; only the text remains).</string>
     <string name="query_audio_failed">Could not play it (decryption or decoding failed).</string>
-    <string name="query_cloud_note">The question and the excerpts found go to the model you set up (in the order set in Settings).</string>
+    <string name="query_cloud_note">What you say, the turns above, and any records it looks up go to the chosen model, or in the order set in Settings if none is chosen.</string>
 
     <!-- Transcript segment -->
     <string name="seg_foreign">non-English</string>
@@ -765,4 +765,53 @@
     <string name="boot_channel">Start recording after a restart</string>
     <string name="boot_notify_title">Phone restarted; recording not started yet</string>
     <string name="boot_notify_text">Tap to start recording</string>
+    <string name="ask_model_pc">My computer</string>
+    <string name="ask_model_label">Model: %1$s</string>
+    <string name="ask_model_none_short">None</string>
+    <string name="ask_model_none">None (follow the order in Settings)</string>
+    <string name="ask_model_unavailable">The chosen “%1$s” can\'t be used now (switched off, removed, or cloud models not allowed), so the order in Settings is used.</string>
+    <string name="ask_answered_by">Answered by %1$s</string>
+    <string name="ask_fallback">%1$s didn\'t respond, %2$s answered</string>
+    <string name="set_ask_remote">Allow cloud models to answer (questions and conversation)</string>
+    <string name="set_ask_remote_hint">When off, only your own models answer questions; an own model that “My computer” forwards to an outside service counts as cloud. Typed and spoken questions share this switch.</string>
+    <string name="set_calls_task_converse">conversation</string>
+    <string name="set_calls_task_warm">wake model</string>
+    <string name="conv_looked_up">Looked in records · %1$d sources</string>
+    <string name="conv_not_looked_up">Didn\'t look in records</string>
+    <string name="conv_lookup_again">Check records and answer again</string>
+    <string name="conv_spoken">said</string>
+    <string name="conv_typed">typed</string>
+    <string name="conv_start">Start conversation</string>
+    <string name="conv_end">End</string>
+    <string name="conv_send_now">Send</string>
+    <string name="conv_drop">Don\'t send</string>
+    <string name="conv_state_starting">Starting…</string>
+    <string name="conv_state_listening">Listening</string>
+    <string name="conv_state_hearing">Hearing: %1$s</string>
+    <string name="conv_state_thinking">Thinking</string>
+    <string name="conv_state_speaking">Speaking</string>
+    <string name="conv_timeline_note">The timeline keeps recording.</string>
+    <string name="conv_ended_no_speech">Conversation ended: nobody spoke for 10 seconds.</string>
+    <string name="conv_ended_user">Conversation ended.</string>
+    <string name="conv_ended_recording">Conversation ended: recording stopped or paused.</string>
+    <string name="conv_ended_forgotten">Conversation ended: a span was just forgotten.</string>
+    <string name="conv_ended_screen_off">Conversation ended: at most 10 minutes with the screen off.</string>
+    <string name="conv_ended_not_recording">Didn\'t start: recording or speech recognition couldn\'t start.</string>
+    <string name="conv_unavail_recogniser">Can\'t talk now: the speech recognition model isn\'t installed (Settings → Transcription).</string>
+    <string name="conv_unavail_model">Can\'t talk now: no model is available (Settings → Models and services).</string>
+    <string name="conv_unavail_mic">Can\'t talk now: no microphone permission.</string>
+    <string name="conv_capsule">In conversation · %1$s</string>
+    <string name="conv_notif_listening">Conversation · listening</string>
+    <string name="conv_notif_hearing">Conversation · someone is talking</string>
+    <string name="conv_notif_thinking">Conversation · thinking</string>
+    <string name="conv_notif_speaking">Conversation · speaking</string>
+    <string name="conv_notif_end">End conversation</string>
+    <string name="set_conv_title">Spoken conversation</string>
+    <string name="set_conv_pause">Pause that ends a turn</string>
+    <string name="set_conv_pause_sec">%1$.1f s</string>
+    <string name="set_conv_pause_hint">Twice as long when the sentence sounds unfinished (ends in \"and\", \"because\"), at most 2 s.</string>
+    <string name="set_conv_start_on_open">Start a conversation when the Conversation tab opens</string>
+    <string name="set_conv_start_on_open_hint">When off, it starts from Start conversation or the hot word.</string>
+    <string name="set_conv_locked">While locked, chat only; records need unlocking</string>
+    <string name="set_conv_locked_hint">When on, a locked phone doesn\'t look in your records, so someone nearby can\'t get your records out of it.</string>
 </resources>

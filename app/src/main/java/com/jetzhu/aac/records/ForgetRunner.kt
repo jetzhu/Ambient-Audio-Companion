@@ -84,6 +84,7 @@ object ForgetRunner {
         val result = forgetter(app).forget(startMs, end, liveCaptureId = RecordingController.currentCaptureId())
         // 问答的对话在内存里,里面有给过模型的原话:可能就是刚忘掉的,一起扔掉
         com.jetzhu.aac.ask.AskRunner.forgetAll()
+        com.jetzhu.aac.converse.ConversationController.stop(com.jetzhu.aac.converse.ConversationController.EndReason.FORGOTTEN)
         sweepLeftovers(app, result.endMs, tmpToo = settled)
         Logger.i(
             TAG,
@@ -134,6 +135,7 @@ object ForgetRunner {
         val settled = RecordingController.settleCapture(cut = false, discardLive = false)
         val result = PhoneEraser(AacDatabase.get(app), RecordStore.get(app), deleter(app)).eraseAll()
         com.jetzhu.aac.ask.AskRunner.forgetAll()
+        com.jetzhu.aac.converse.ConversationController.stop(com.jetzhu.aac.converse.ConversationController.EndReason.FORGOTTEN)
         // 库里已经没有指着它们的行了:整个目录扫一遍(也清掉以前崩溃留下的、没有主的文件)
         var stray = 0
         File(app.filesDir, "recordings").listFiles()?.forEach { if (it.isFile && it.delete()) stray++ }

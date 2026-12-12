@@ -72,6 +72,11 @@ object ApiKeyStore {
     private const val KEY_SELECTED_PROFILE = "selected_profile"         // 用途预设(Profile);手动改工作流→CUSTOM
     private const val KEY_KEEP_AUDIO = "keep_audio"                     // 是否保留音频落盘(仅文字模式=false)
     private const val KEY_NOTES_REMOTE = "notes_remote_llm"             // 允许云端模型写笔记(NOTE-13)
+    private const val KEY_ASK_REMOTE = "ask_remote_llm"                 // 允许云端模型回答(提问和对话,QA-3a、CONV-9)
+    private const val KEY_ASK_PICK = "ask_model_pick"                   // 问答页上选的模型;没有 =「无」(跟设置里的顺序)
+    private const val KEY_CONV_PAUSE = "conv_pause_ms"                  // 停顿多久算说完(CONV-4)
+    private const val KEY_CONV_START_ON_OPEN = "conv_start_on_open"     // 进「对话」页就开始对话(默认关)
+    private const val KEY_CONV_LOCKED_CHAT_ONLY = "conv_locked_chat_only" // 锁屏时只聊天,查记录要先解锁(默认关)
     private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
@@ -352,6 +357,54 @@ object ApiKeyStore {
         getPrefs(context).edit().putBoolean(KEY_NOTES_REMOTE, allowed).apply()
     }
 
+    /**
+     * 允许云端模型回答(提问和对话,QA-3a、CONV-9)。打的问题和说的话共用这一个开关。
+     * 关着时只用自己的模型;自己的模型其实是经「我的电脑」转到外面的服务时(电脑在 hello 里说了),也算云端的。
+     * 没设过时的默认值跟着预设走:「隐私」是关,其它是开。每一轮都重读。
+     */
+    fun isAskRemoteAllowed(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_ASK_REMOTE, getSelectedProfile(context) != Profile.PRIVACY)
+
+    fun setAskRemoteAllowed(context: Context, allowed: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_ASK_REMOTE, allowed).apply()
+    }
+
+    /** 停顿多久算这一轮说完(CONV-4):0.6 / 0.8 / 1.2 / 2.0 秒 */
+    val CONV_PAUSE_CHOICES = listOf(600L, 800L, 1200L, 2000L)
+
+    fun getConvPauseMs(context: Context): Long =
+        getPrefs(context).getLong(KEY_CONV_PAUSE, 800L).takeIf { it in CONV_PAUSE_CHOICES } ?: 800L
+
+    fun setConvPauseMs(context: Context, ms: Long) { getPrefs(context).edit().putLong(KEY_CONV_PAUSE, ms).apply() }
+
+    fun isConvStartOnOpen(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_START_ON_OPEN, false)
+
+    fun setConvStartOnOpen(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_START_ON_OPEN, on).apply() }
+
+    /** 锁屏时只聊天、查记录要先解锁(CONV-17,jet 2026-12-11:有这个设置,默认关) */
+    fun isConvLockedChatOnly(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_LOCKED_CHAT_ONLY, false)
+
+    fun setConvLockedChatOnly(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_LOCKED_CHAT_ONLY, on).apply() }
+
+    /** 问答页上选的模型(CONV-9);null =「无」,跟设置里的顺序。选的那一档后来不能用了,调用方当成「无」。 */
+    fun getAskPick(context: Context): LlmProviderId? =
+        getPrefs(context).getString(KEY_ASK_PICK, null)?.let { LlmProviderId.fromName(it) }
+
+    fun setAskPick(context: Context, id: LlmProviderId?) {
+        getPrefs(context).edit().apply { if (id == null) remove(KEY_ASK_PICK) else putString(KEY_ASK_PICK, id.name) }.apply()
+    }
+
+    /**
+     * 这一档算不算"发到外面去":云端三家算;自己的模型平常不算,但如果它走的是「我的电脑」、而电脑说它的模型是外面的服务,也算。
+     * [pcModelRemote]:同步那台电脑在 hello 里说的;[pcId]:那台电脑的实例 id。
+     */
+    fun countsAsRemote(context: Context, id: LlmProviderId, pcModelRemote: Boolean, pcId: String?): Boolean {
+        if (!id.isOwnModel) return true
+        if (!pcModelRemote || pcId == null) return false
+        val code = com.jetzhu.aac.link.LinkCode.parse(getLocalLlm(context, id)?.linkCode)
+        return code?.computerId == pcId
+    }
+
     /** [day](yyyy-MM-dd)这一天为写笔记已经问了几次模型。防失控用的计数,换了一天自动归零。 */
     fun getNotesCalls(context: Context, day: String): Int {
         val saved = getPrefs(context).getString(KEY_NOTES_CALLS, null) ?: return 0
@@ -407,6 +460,7 @@ object ApiKeyStore {
         setKeepAudio(context, p != Profile.TEXT_ONLY)
         // 写笔记能不能用云端模型(NOTE-13):隐私预设关,其余开。之后用户可以自己改
         setNotesRemoteAllowed(context, p != Profile.PRIVACY)
+        setAskRemoteAllowed(context, p != Profile.PRIVACY)
         setSelectedProfile(context, p)
     }
 

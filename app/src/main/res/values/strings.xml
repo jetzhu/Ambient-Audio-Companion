@@ -5,7 +5,7 @@
     <!-- 导航 / 标题 -->
     <string name="app_title">全天候音频助手</string>
     <string name="nav_timeline">时间线</string>
-    <string name="nav_query">问答</string>
+    <string name="nav_query">对话</string>
     <string name="nav_settings">设置</string>
 
     <!-- 首屏 -->
@@ -272,16 +272,16 @@
     <string name="companion_pairing">配对中…</string>
 
     <!-- 问答 -->
-    <string name="query_desc">问你自己的记录:手机上的转写、笔记和每日摘要。问题里可以带时间("上周二"、"三月"、"last week"),不用自己选范围。回答里的 [1] [2] 是出处,点开看原话。</string>
+    <string name="query_desc">和 AAC 聊天,或者问你自己的记录(手机上的转写、笔记和每日摘要)。问到你自己的事时它会先查记录;想让它一定查,就说"查一下我的记录……"。问题里可以带时间("上周二"、"last week")。回答里的 [1] [2] 是出处,点开看原话。</string>
     <string name="query_placeholder">例:上周我答应给王经理什么?</string>
     <string name="query_no_key">请先到「设置」配置一个模型(自己的模型,或者一档云端的)</string>
     <string name="query_thinking">正在查找…</string>
-    <string name="query_ask">提问</string>
+    <string name="query_ask">发送</string>
     <string name="query_answer">回答</string>
     <string name="query_new">新对话</string>
-    <string name="query_followup_hint">接着问(会参考上面的问答)</string>
-    <string name="query_step_search">正在检索…</string>
-    <string name="query_step_model">模型在看材料(第 %1$d 轮)…</string>
+    <string name="query_followup_hint">接着说(会参考上面的对话)</string>
+    <string name="query_step_search">在查记录…</string>
+    <string name="query_step_model">在想…</string>
     <string name="query_step_tool">模型在查:%1$s…</string>
     <string name="query_sources">出处</string>
     <string name="query_not_found">没在记录里找到答案。</string>
@@ -306,7 +306,7 @@
     <string name="query_audio_stop">■ 停止</string>
     <string name="query_audio_gone">这一刻的录音已经不在了(按保留设置删掉了,只留了文字)。</string>
     <string name="query_audio_failed">放不出来(解密或解码失败)。</string>
-    <string name="query_cloud_note">问题和查到的材料会发给你设置的模型(按设置里的顺序)。</string>
+    <string name="query_cloud_note">你说的话、上面几轮,以及它查到的记录会发给选的模型;没选就按设置里的顺序。</string>
 
     <!-- 转写段 -->
     <string name="seg_foreign">非英文</string>
@@ -765,4 +765,53 @@
     <string name="boot_channel">开机后开始录音</string>
     <string name="boot_notify_title">手机重启了,录音还没开始</string>
     <string name="boot_notify_text">点一下开始录音</string>
+    <string name="ask_model_pc">我的电脑</string>
+    <string name="ask_model_label">模型:%1$s</string>
+    <string name="ask_model_none_short">无</string>
+    <string name="ask_model_none">无(按设置里的顺序)</string>
+    <string name="ask_model_unavailable">选的「%1$s」现在用不了(停用了、删了,或者不允许云端模型),按设置里的顺序。</string>
+    <string name="ask_answered_by">由 %1$s 回答</string>
+    <string name="ask_fallback">%1$s 没应答,改由 %2$s 回答</string>
+    <string name="set_ask_remote">允许云端模型回答(提问和对话)</string>
+    <string name="set_ask_remote_hint">关着时只用自己的模型回答问题;经「我的电脑」转到外面服务的,也算云端。打字和说话共用这一个开关。</string>
+    <string name="set_calls_task_converse">对话</string>
+    <string name="set_calls_task_warm">叫醒模型</string>
+    <string name="conv_looked_up">查了记录 · %1$d 处出处</string>
+    <string name="conv_not_looked_up">没查记录</string>
+    <string name="conv_lookup_again">查记录再答</string>
+    <string name="conv_spoken">说</string>
+    <string name="conv_typed">打</string>
+    <string name="conv_start">开始对话</string>
+    <string name="conv_end">结束</string>
+    <string name="conv_send_now">发送</string>
+    <string name="conv_drop">不发这句</string>
+    <string name="conv_state_starting">正在开始……</string>
+    <string name="conv_state_listening">在听</string>
+    <string name="conv_state_hearing">在听:%1$s</string>
+    <string name="conv_state_thinking">在想</string>
+    <string name="conv_state_speaking">在说</string>
+    <string name="conv_timeline_note">时间线照常在录。</string>
+    <string name="conv_ended_no_speech">对话结束了:10 秒没人说话。</string>
+    <string name="conv_ended_user">对话结束了。</string>
+    <string name="conv_ended_recording">对话结束了:录音停了或暂停了。</string>
+    <string name="conv_ended_forgotten">对话结束了:刚忘掉了一段。</string>
+    <string name="conv_ended_screen_off">对话结束了:熄屏时最多 10 分钟。</string>
+    <string name="conv_ended_not_recording">没开始:录音或者语音识别没能开始。</string>
+    <string name="conv_unavail_recogniser">现在不能对话:手机上的语音识别模型还没装好(设置 → 转写)。</string>
+    <string name="conv_unavail_model">现在不能对话:没有能用的模型(设置 → 模型和服务)。</string>
+    <string name="conv_unavail_mic">现在不能对话:没有麦克风权限。</string>
+    <string name="conv_capsule">对话中 · %1$s</string>
+    <string name="conv_notif_listening">对话进行中 · 在听</string>
+    <string name="conv_notif_hearing">对话进行中 · 有人在说</string>
+    <string name="conv_notif_thinking">对话进行中 · 在想</string>
+    <string name="conv_notif_speaking">对话进行中 · 在说</string>
+    <string name="conv_notif_end">结束对话</string>
+    <string name="set_conv_title">说话对话</string>
+    <string name="set_conv_pause">停顿多久算说完</string>
+    <string name="set_conv_pause_sec">%1$.1f 秒</string>
+    <string name="set_conv_pause_hint">话没说完的样子(以“然后”“因为”结尾)时等两倍,最多 2 秒。</string>
+    <string name="set_conv_start_on_open">进「对话」页就开始对话</string>
+    <string name="set_conv_start_on_open_hint">关着时点「开始对话」或叫唤醒词才开始。</string>
+    <string name="set_conv_locked">锁屏时只聊天,查记录要先解锁</string>
+    <string name="set_conv_locked_hint">开着时,手机锁着就不查你的记录:旁边的人对着锁着的手机问,问不出你的事。</string>
 </resources>

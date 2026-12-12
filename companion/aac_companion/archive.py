@@ -577,7 +577,7 @@ class Archive:
 
     def set_settings(self, settings: dict):
         """这个成员手机上的选择(HH-6),比如允不允许远程模型写笔记。只存认得的几项。"""
-        keep = {k: bool(settings[k]) for k in ("notesRemoteAllowed",) if k in settings}
+        keep = {k: bool(settings[k]) for k in ("notesRemoteAllowed", "askRemoteAllowed") if k in settings}
         if settings.get("archive") in LEVELS:      # HH-12:给这台电脑多少(full 整份归档 / processing 只处理不留)
             keep["archive"] = settings["archive"]
         if not keep:

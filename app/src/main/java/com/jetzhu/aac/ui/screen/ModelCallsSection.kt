@@ -77,6 +77,8 @@ fun ModelCallsSection() {
 private fun taskName(task: String): String = stringResource(
     when (task) {
         CallTag.ASK -> R.string.set_calls_task_ask
+        CallTag.CONVERSE -> R.string.set_calls_task_converse
+        CallTag.WARM -> R.string.set_calls_task_warm
         CallTag.NOTE -> R.string.set_calls_task_note
         CallTag.DIGEST -> R.string.set_calls_task_digest
         CallTag.TRANSLATE -> R.string.set_calls_task_translate

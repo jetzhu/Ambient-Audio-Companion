@@ -31,22 +31,22 @@ import kotlinx.coroutines.launch
 class AudioRecorderEngine(
     private val sampleRate: Int = 16_000,
     private val frameMs: Int = 100,
-) {
+) : FrameSource {
 
     private val samplesPerFrame: Int = sampleRate * frameMs / 1000
 
-    private val _frames = MutableSharedFlow<FloatArray>(
+    private val _frames = MutableSharedFlow<CapturedFrame>(
         replay = 0,
         extraBufferCapacity = 64, // ~6.4s 缓冲;慢 consumer 不会丢正常 case
     )
-    val frames: SharedFlow<FloatArray> = _frames.asSharedFlow()
+    override val frames: SharedFlow<CapturedFrame> = _frames.asSharedFlow()
 
     private var producerJob: Job? = null
     @Volatile private var running = false
 
-    val isRunning: Boolean get() = running
+    override val isRunning: Boolean get() = running
 
-    fun start(scope: CoroutineScope) {
+    override fun start(scope: CoroutineScope) {
         if (producerJob?.isActive == true) {
             Logger.w(TAG, "已经在录,忽略 start")
             return
@@ -98,9 +98,16 @@ class AudioRecorderEngine(
                             break
                         }
                         n > 0 -> {
-                            val emit = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
+                            // 这一帧第一个样本的时刻:读完的这一刻往前推这一帧的长度
+                            val at = System.currentTimeMillis() - n * 1000L / sampleRate
+                            // 模拟器测试插进来的声音顶替这一帧(真机上没有)
+                            val injected = InjectedAudio.take(n)
+                            val emit = injected ?: if (n == buf.size) buf.copyOf() else buf.copyOf(n)
+                            CaptureStats.captured.incrementAndGet()
                             // tryEmit 在 buffer 满时丢弃(consumer 慢);正常不应发生
-                            if (!_frames.tryEmit(emit)) {
+                            if (!_frames.tryEmit(CapturedFrame(emit, at))) {
+                                if (injected != null) InjectedAudio.putBack(injected)
+                                CaptureStats.sourceDropped.incrementAndGet()
                                 Logger.w(TAG, "Frame buffer 满,丢一帧")
                             }
                             framesEmitted++
@@ -122,7 +129,7 @@ class AudioRecorderEngine(
         }
     }
 
-    fun stop() {
+    override fun stop() {
         producerJob?.cancel()
         producerJob = null
         running = false

@@ -168,13 +168,14 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
 
 ### `POST /v1/sync/hello`
 ```json
-请求 → { "settings": { "notesRemoteAllowed": true, "archive": "full" } }   // 可以不带;带了电脑就记在这个人的归档里(HH-6)
+请求 → { "settings": { "notesRemoteAllowed": true, "askRemoteAllowed": false, "archive": "full" } }   // 可以不带;带了电脑就记在这个人的归档里(HH-6)
 200 → { "archive": 1, "computer": "Jet-PC", "id": "<实例 id>", "person": "妈妈", "device_id": "<hex>",
         "max_chunk": 1048576, "batch": 200, "stats": { "captures": 0, "segments": 0, "audio": 0, … } | null,
-        "level": "full", "kept": true, "members": 1, "notes": { "pc": true } }
+        "level": "full", "kept": true, "members": 1, "notes": { "pc": true }, "model": { "remote": false } }
 ```
 - `settings` 是这个人的选择,只用于这个人的归档。`notesRemoteAllowed`:电脑的模型是外面的服务时,允不允许它看这个人的转写写笔记;
-  电脑没收到过就当不允许。`archive`:给这台电脑多少(HH-12)——`full` 整份归档(默认;没带的老版本 App 也按它),
+  电脑没收到过就当不允许。`askRemoteAllowed`(2026-12-12,QA-3a、CONV-9):电脑的模型是外面的服务时,允不允许它回答这个人的提问和对话
+  (`/v1/ask`);没收到过的(老版本 App)按 `notesRemoteAllowed`。`archive`:给这台电脑多少(HH-12)——`full` 整份归档(默认;没带的老版本 App 也按它),
   `processing` 只处理不留。
 - **归档只由 hello 建,而且只在 `full` 时建。** `processing` 时电脑不替这个人建归档;已经有的原样留着(换档只管以后),
   `kept` 说电脑上现在有没有这个人的归档,`stats` 是它的数量(没有归档为 `null`)。
@@ -182,6 +183,8 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
   在那之前只交忘掉的记号。老版本的电脑不带这一项,手机当 1。
 - `notes.pc` = 电脑会替这个人写笔记:电脑配了模型、没关掉写笔记(`AAC_COMPANION_NOTES=0`),而且模型是本机 / 自己网里的
   (`AAC_COMPANION_MODEL_REMOTE` 不为 1),或者这个人允许了远程模型。手机据此只给电脑还没有的那段时间写临时稿(records.md §6)。
+- `model.remote` = 电脑的模型算不算外面的服务(`AAC_COMPANION_MODEL_REMOTE`)。手机的模型选择据此决定"我的电脑"那一档
+  在"允许云端模型回答"关着时能不能选(CONV-9)。老版本的电脑不带这一项,手机当不是。
 旧版前门(没有归档)答 `404`:手机说"那台电脑上没有归档功能"。
 
 **只处理不留时手机交什么**:只交忘掉的记号(电脑上以前存着的那部分照着删);采集、笔记、音频都不交,也不取电脑写的。
