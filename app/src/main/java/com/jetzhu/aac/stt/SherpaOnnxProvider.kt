@@ -45,6 +45,8 @@ class SherpaOnnxProvider(
     /** 热词文件(一行一个,写成模型的片段,如 "▁E A ▁VI S ION");空 = 不用 */
     private val hotwordsFile: String = "",
     private val hotwordsScore: Float = 1.5f,
+    /** 热词写成普通文字时要:模型发布里的 bpe.vocab 路径(这个双语模型的 modelingUnit 是 cjkchar+bpe);空 = 热词得写成片段 */
+    private val bpeVocab: String = "",
 ) : SttProvider {
 
     /** 模型架构 — 不同架构文件名 + modelConfig 不同。 */
@@ -74,6 +76,7 @@ class SherpaOnnxProvider(
                     OnlineModelConfig(
                         transducer = OnlineTransducerModelConfig(enc.absolutePath, dec.absolutePath, joi.absolutePath),
                         tokens = tokens.absolutePath, numThreads = nThreads, modelType = "zipformer", provider = "cpu",
+                        modelingUnit = if (bpeVocab.isNotEmpty()) "cjkchar+bpe" else "", bpeVocab = bpeVocab,
                     )
                 }
                 Kind.PARAFORMER -> {

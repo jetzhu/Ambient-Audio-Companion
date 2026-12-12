@@ -680,23 +680,34 @@ class MainActivity : ComponentActivity() {
                     val hwFile = if (hw.isEmpty()) "" else java.io.File(app.cacheDir, "stt_file_hotwords.txt").also { it.writeText(hw.joinToString("\n") + "\n") }.absolutePath
                     val hwScore = intent.getFloatExtra("hw_score", 1.5f)
                     Logger.i(TAG, "stt_file 测试:解码 ${if (beam || hw.isNotEmpty()) "modified_beam_search" else "greedy_search"},热词 ${hw.size} 个,分 $hwScore")
+                    // --es vocab <files 里的 bpe.vocab>:热词就能写成普通文字(如 EA_VISION)
+                    val vocab = intent.getStringExtra("vocab")?.let { java.io.File(app.filesDir, java.io.File(it).name) }?.takeIf { it.exists() }?.absolutePath ?: ""
+                    // --ez quiet true:不写认出的字,只写有没有出现热词、字数(拿真实录音测误触发时用)
+                    val quiet = intent.getBooleanExtra("quiet", false)
                     val provider = com.jetzhu.aac.stt.SherpaOnnxProvider(dir.absolutePath,
-                        decodingMethod = if (beam || hw.isNotEmpty()) "modified_beam_search" else "greedy_search", hotwordsFile = hwFile, hotwordsScore = hwScore)
+                        decodingMethod = if (beam || hw.isNotEmpty()) "modified_beam_search" else "greedy_search", hotwordsFile = hwFile, hotwordsScore = hwScore,
+                        bpeVocab = vocab)
                     if (provider.initialize() !is com.jetzhu.aac.core.AacResult.Success) { Logger.w(TAG, "stt_file: 识别器起不来"); return@launch }
                     try {
                         val s = provider.newStreamSession() ?: return@launch
                         val all = FloatArray(lead * 16) + pcm + FloatArray(16000 * 2)
                         var last = ""
                         var off = 0
+                        val texts = ArrayList<String>()
+                        val t0 = android.os.SystemClock.elapsedRealtime()
                         while (off < all.size) {
                             val n = minOf(1600, all.size - off)
-                            s.feed(all.copyOfRange(off, off + n)).forEach { Logger.i(TAG, "stt_file 测试:定稿 [${it.startMs - lead}→${it.endMs - lead} ms]「${it.text}」") }
+                            s.feed(all.copyOfRange(off, off + n)).forEach { texts.add(it.text); if (!quiet) Logger.i(TAG, "stt_file 测试:定稿 [${it.startMs - lead}→${it.endMs - lead} ms]「${it.text}」") }
                             val cur = s.currentText()
-                            if (cur != last && cur.isNotBlank()) Logger.i(TAG, "stt_file 测试:在途 @${off / 16 - lead} ms「$cur」 片段 ${s.debugTokens().joinToString(" ")}")
+                            if (!quiet && cur != last && cur.isNotBlank()) Logger.i(TAG, "stt_file 测试:在途 @${off / 16 - lead} ms「$cur」 片段 ${s.debugTokens().joinToString(" ")}")
                             last = cur
                             off += n
                         }
-                        s.finish().forEach { Logger.i(TAG, "stt_file 测试:收尾「${it.text}」") }
+                        s.finish().forEach { texts.add(it.text); if (!quiet) Logger.i(TAG, "stt_file 测试:收尾「${it.text}」") }
+                        val took = android.os.SystemClock.elapsedRealtime() - t0
+                        val hot = com.jetzhu.aac.converse.HotWord(com.jetzhu.aac.converse.HotWord.DEFAULT)
+                        val hits = texts.count { hot.find(it) != null }
+                        Logger.i(TAG, "stt_file 测试:结果 段 ${texts.size} 个,字 ${texts.sumOf { it.length }} 个,含唤醒词的段 $hits 个;用时 $took ms(音频 ${all.size / 16} ms)")
                     } finally { provider.release() }
                     Logger.i(TAG, "stt_file 测试:完")
                 }
