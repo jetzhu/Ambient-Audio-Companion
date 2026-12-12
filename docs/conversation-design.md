@@ -352,7 +352,7 @@ jet 定的:叫一声唤醒词就开始对话,熄屏时也行;默认是 **"EA Vis
   App 里的接口文件已经有这两项),但要把解码方式从现在的 `greedy_search` 换成 `modified_beam_search`,更费 CPU。没试过,C6 里量了再说。
 - 费电:不多跑任何东西,只是比字符串。
 - **Pixel 上第一次实测(2026-12-12,两台手机对测)**:Pixel 合成英文语音"EA Vision"(单念,和"EA Vision, what time is it in Tokyo now?"),
-  存成 WAV 拿到三星上从喇叭放(媒体音量 7/15),Pixel 在旁边录着、唤醒词临时开着(debug 动作 `hw_test`,只在内存里)。放了 8 次:
+  存成 WAV 拿到三星上从喇叭放(媒体音量 15/15:测试中途有人用音量键调大了),Pixel 在旁边录着、唤醒词临时开着(debug 动作 `hw_test`,只在内存里)。放了 8 次:
   - 在途文字里出现过的写法:`ANY VISION`(1 次,前面那句还没定稿、话连着)、`VISION`(2 次)、**什么都没有**(其余几次:
     话从安静里开始时,开头约半秒没进字,"EA Vision"整个丢了,只剩"WHAT TIME IS IT INTOKIO NOW")。
   - 一次都没触发(当时表里还没有 `Any Vision`;加上以后又放了 3 次,开头都被吃掉,还是没触发)。
