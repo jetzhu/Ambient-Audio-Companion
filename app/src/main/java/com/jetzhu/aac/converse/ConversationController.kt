@@ -177,7 +177,7 @@ object ConversationController {
         var writer: AssistantTurnWriter? = null   // 这一轮 AAC 说的话,边念边记(CONV-7)
         var turnSpan: Pair<Long, Long>? = null
         // 开始时先定稿一次:那之前环境里没说完的半句单独成段,不算进第一轮。
-        // 由唤醒词开始的除外:这个人可能还在接着说("EA Vision,明天几点开会"),那句话就是第一轮
+        // 由唤醒词开始的除外:这个人可能还在接着说("Vision Vision,明天几点开会"),那句话就是第一轮
         var ignoreSentences = !byHotWord
         val startedAt = System.currentTimeMillis()
         var idleSince = startedAt

@@ -8,7 +8,23 @@ import org.junit.Test
 
 /** 唤醒词(CONV-18,第 7.1 节):各种写法都认、同一句只触发一次、叫完接着说的话是第一轮 */
 class HotWordTest {
-    private val hw = HotWord(HotWord.DEFAULT)
+    /** 原来的 "EA Vision" 表:拿它测比对的规则(大小写、空格、标点、粘连) */
+    private val hw = HotWord(listOf("EA Vision", "E A Vision", "E.A. Vision", "Any Vision"))
+    private val def = HotWord(HotWord.DEFAULT)
+
+    @Test
+    fun default_is_vision_vision() {
+        assertEquals(listOf("Vision Vision"), HotWord.DEFAULT)
+        assertTrue(def.find("Vision, vision. 明天几点开会") != null)
+        assertTrue(def.find("VISION VISION WHAT TIME IS IT") != null)
+        assertTrue(def.find("嗯 VISIONVISION") != null)
+        assertEquals("WHAT TIME IS IT", def.stripLeading("VISION, VISION, WHAT TIME IS IT"))
+        // 单独一个 vision、"EA Vision" 都不算
+        assertNull(def.find("我们的愿景 vision 很重要"))
+        assertNull(def.find("EA VISION WHAT TIME IS IT"))
+        assertNull(def.find("VISION WHAT IS THE CAPITAL"))
+        assertNull(def.find("the vision of a vision"))
+    }
 
     @Test
     fun matches_ignoring_case_spaces_and_punctuation() {

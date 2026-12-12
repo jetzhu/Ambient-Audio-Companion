@@ -53,11 +53,12 @@ class HotWord(spellings: List<String>, private val cooldownMs: Long = COOLDOWN_M
         const val COOLDOWN_MS = 3_000L
 
         /**
-         * 默认的表:"EA Vision" 和几种可能的写法。
-         * "Any Vision" 是 2026-12-12 在 Pixel 上实测的:另一台手机的英文语音念 "EA Vision",识别器写成 "ANY VISION"
-         * (单念时常常只剩 "VISION",那种不算,太容易误触发)。
+         * 默认的表:"Vision Vision"(jet 2026-12-12 定的,原来是 "EA Vision")。
+         * 换的原因:Pixel 上实测,喇叭放的和 jet 自己说的 "EA Vision",识别器多半认不出 "EA"(写成 "ANY VISION"、"A VISION"
+         * 或者干脆没有),要叫好几次才中;"Vision" 本身认得出来。两个词连说在日常话里很少见,单独一个 "VISION" 不算。
+         * 写法都先归一(不分大小写、去掉空格和标点),"VISION, VISION"、"VISIONVISION" 都算。设置里可以改这张表(比如加回 "EA Vision")。
          */
-        val DEFAULT: List<String> = listOf("EA Vision", "E A Vision", "EA Vison", "E.A. Vision", "IA Vision", "Yi Vision", "Any Vision", "EA 威神")
+        val DEFAULT: List<String> = listOf("Vision Vision")
 
         fun normalize(s: String): Normalized {
             val sb = StringBuilder(s.length)

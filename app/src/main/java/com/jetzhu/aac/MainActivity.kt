@@ -30,7 +30,12 @@ class MainActivity : ComponentActivity() {
         Logger.i(TAG, "MainActivity onCreate")
         // 仅 debug build:接受 adb 通过 intent extra "aac_action" 触发 start/stop。
         // 触发后立即 finish,不显示 UI,锁屏状态下也不会唤屏。
-        if (handleDebugAction(intent)) return
+        // 不少动作在 when 里直接 return true、没走到末尾的 finish():这里统一收掉,不然留下一个没画界面的空白页盖在 App 上
+        // (2026-12-12 用户在 Pixel 上看到的白屏)。要留着 Activity 顶住进程的动作除外。
+        if (handleDebugAction(intent)) {
+            if (!isFinishing && intent?.getStringExtra(EXTRA_DEBUG_ACTION) !in KEEP_OPEN_ACTIONS) finish()
+            return
+        }
         // 只在第一次创建时看:进程被系统回收后恢复的 Activity 拿到的是当初那个 intent,不该再弹一次
         if (savedInstanceState == null) handleForgetRequest(intent)
         enableEdgeToEdge()
@@ -62,6 +67,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /** 跑完不关 Activity 的 debug 动作(跑很久、要 Activity 顶住进程的) */
+    private val KEEP_OPEN_ACTIONS = setOf("benchmark_compare")
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
