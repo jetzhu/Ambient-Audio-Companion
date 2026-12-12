@@ -654,6 +654,97 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "stt_file" -> {
+                // 真手机也能用:把 files/<wav> 按 100 毫秒一块喂给一个新的流式识别会话(和实时转写同一个模型、同样的喂法),
+                // 看句首有没有丢字。--ei lead_ms 前面先喂多少毫秒静音(默认 0;给 3000 就是"安静了一会儿、识别器已经切过一次句"再开口);
+                // --ef gain 放大倍数(默认 1)。只给测试用的声音用:认出来的字写进日志。
+                val name = intent.getStringExtra("wav")?.let { java.io.File(it).name }
+                if (name == null) { Logger.w(TAG, "stt_file: 没给 wav"); return true }
+                val lead = intent.getIntExtra("lead_ms", 0)
+                val gain = intent.getFloatExtra("gain", 1f)
+                val app = applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                    val parsed = com.jetzhu.aac.stt.SttBenchmark.parseWav(java.io.File(app.filesDir, name))
+                    if (parsed == null) { Logger.w(TAG, "stt_file: 读不了 $name"); return@launch }
+                    val pcm = com.jetzhu.aac.stt.SttBenchmark.resampleTo16k(parsed.first, parsed.second).let { p -> FloatArray(p.size) { (p[it] * gain).coerceIn(-1f, 1f) } }
+                    // 前一秒每 100 毫秒的音量(dBFS),和录下来的比句首有没有被压低
+                    val rms = (0 until minOf(10, pcm.size / 1600)).joinToString(" ") { i ->
+                        var s = 0.0; for (j in i * 1600 until (i + 1) * 1600) s += pcm[j] * pcm[j]
+                        "%.0f".format(10 * kotlin.math.log10(s / 1600 + 1e-12))
+                    }
+                    Logger.i(TAG, "stt_file 测试:$name ${pcm.size / 16} ms,前面静音 $lead ms,放大 $gain;前一秒 dBFS: $rms")
+                    val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(app)
+                    // --ez beam true:modified_beam_search;--es hw "<片段,空格写成 _,行之间用 |>":热词;--ef hw_score(默认 1.5)
+                    val beam = intent.getBooleanExtra("beam", false)
+                    val hw = intent.getStringExtra("hw")?.replace('_', ' ')?.split('|')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                    val hwFile = if (hw.isEmpty()) "" else java.io.File(app.cacheDir, "stt_file_hotwords.txt").also { it.writeText(hw.joinToString("\n") + "\n") }.absolutePath
+                    val hwScore = intent.getFloatExtra("hw_score", 1.5f)
+                    Logger.i(TAG, "stt_file 测试:解码 ${if (beam || hw.isNotEmpty()) "modified_beam_search" else "greedy_search"},热词 ${hw.size} 个,分 $hwScore")
+                    val provider = com.jetzhu.aac.stt.SherpaOnnxProvider(dir.absolutePath,
+                        decodingMethod = if (beam || hw.isNotEmpty()) "modified_beam_search" else "greedy_search", hotwordsFile = hwFile, hotwordsScore = hwScore)
+                    if (provider.initialize() !is com.jetzhu.aac.core.AacResult.Success) { Logger.w(TAG, "stt_file: 识别器起不来"); return@launch }
+                    try {
+                        val s = provider.newStreamSession() ?: return@launch
+                        val all = FloatArray(lead * 16) + pcm + FloatArray(16000 * 2)
+                        var last = ""
+                        var off = 0
+                        while (off < all.size) {
+                            val n = minOf(1600, all.size - off)
+                            s.feed(all.copyOfRange(off, off + n)).forEach { Logger.i(TAG, "stt_file 测试:定稿 [${it.startMs - lead}→${it.endMs - lead} ms]「${it.text}」") }
+                            val cur = s.currentText()
+                            if (cur != last && cur.isNotBlank()) Logger.i(TAG, "stt_file 测试:在途 @${off / 16 - lead} ms「$cur」 片段 ${s.debugTokens().joinToString(" ")}")
+                            last = cur
+                            off += n
+                        }
+                        s.finish().forEach { Logger.i(TAG, "stt_file 测试:收尾「${it.text}」") }
+                    } finally { provider.release() }
+                    Logger.i(TAG, "stt_file 测试:完")
+                }
+                return true
+            }
+            "stt_rec" -> {
+                // 真手机也能用(测句首丢字):把今天 --es at HH:MM:SS.mmm 前 --ei before_ms(默认 3000)到后 --ei after_ms(默认 5000)
+                // 那一段录音解密、解码,写成 files/<--es name,默认 rec_cut.wav>,给 stt_file 用;用完要删(--ez delete true 删)。
+                // 日志里只有每 100 毫秒的音量。
+                val name = java.io.File(intent.getStringExtra("name") ?: "rec_cut.wav").name
+                if (intent.getBooleanExtra("delete", false)) { java.io.File(filesDir, name).delete(); Logger.i(TAG, "stt_rec: 删了 $name"); return true }
+                val at = intent.getStringExtra("at") ?: run { Logger.w(TAG, "stt_rec: 没给 at"); return true }
+                val before = intent.getIntExtra("before_ms", 3000); val after = intent.getIntExtra("after_ms", 5000)
+                val app = applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    val t = java.time.LocalTime.parse(at)
+                    val atMs = java.time.LocalDate.now().atTime(t).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    val rec = com.jetzhu.aac.data.AacDatabase.get(app).recordingDao().findWithAudioAt(atMs)
+                    if (rec == null) { Logger.w(TAG, "stt_rec: 这一刻没有音频"); return@launch }
+                    val tmp = java.io.File(app.cacheDir, "stt_rec.ogg")
+                    try {
+                        when (val r = com.jetzhu.aac.crypto.EncryptedFileStore(app).openInputStream(rec.filePath!!)) {
+                            is com.jetzhu.aac.core.AacResult.Success -> r.value.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                            is com.jetzhu.aac.core.AacResult.Failure -> { Logger.w(TAG, "stt_rec: 解密失败"); return@launch }
+                        }
+                        val pcm = when (val r = com.jetzhu.aac.audio.OpusDecoder.decode(tmp)) {
+                            is com.jetzhu.aac.core.AacResult.Success -> r.value
+                            is com.jetzhu.aac.core.AacResult.Failure -> { Logger.w(TAG, "stt_rec: 解码失败"); return@launch }
+                        }
+                        val from = (((atMs - before) - rec.startTime) * 16).toInt().coerceIn(0, pcm.size)
+                        val to = (((atMs + after) - rec.startTime) * 16).toInt().coerceIn(from, pcm.size)
+                        val cut = pcm.copyOfRange(from, to)
+                        val db = (0 until cut.size / 1600).joinToString(" ") { i ->
+                            var s = 0.0; for (j in i * 1600 until (i + 1) * 1600) s += cut[j] * cut[j]
+                            "%.0f".format(10 * kotlin.math.log10(s / 1600 + 1e-12))
+                        }
+                        Logger.i(TAG, "stt_rec: 片段 ${rec.id.take(8)} 起于 ${rec.startTime},截 ${cut.size / 16} ms(at 前 $before ms);每 100 ms dBFS: $db")
+                        val bb = java.nio.ByteBuffer.allocate(44 + cut.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        bb.put("RIFF".toByteArray()); bb.putInt(36 + cut.size * 2); bb.put("WAVEfmt ".toByteArray()); bb.putInt(16)
+                        bb.putShort(1); bb.putShort(1); bb.putInt(16000); bb.putInt(32000); bb.putShort(2); bb.putShort(16)
+                        bb.put("data".toByteArray()); bb.putInt(cut.size * 2)
+                        for (v in cut) bb.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())
+                        java.io.File(app.filesDir, name).writeBytes(bb.array())
+                        Logger.i(TAG, "stt_rec: 写好 $name")
+                    } finally { tmp.delete() }
+                }
+                return true
+            }
             "hw_test" -> {
                 // 真手机也能用:唤醒词临时开着 --ei secs 秒(默认 30),只在内存里,到时按设置恢复;期间很短的定稿句写进日志(看放的测试声音认成了什么)
                 com.jetzhu.aac.converse.HotWordWatch.debugForce(this, intent.getIntExtra("secs", 30) * 1000L)

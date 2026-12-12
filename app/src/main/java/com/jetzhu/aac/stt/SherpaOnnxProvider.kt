@@ -40,6 +40,11 @@ class SherpaOnnxProvider(
     private val kind: Kind = Kind.ZIPFORMER_TRANSDUCER,
     /** 可选:CT-Transformer 标点模型 model.onnx 路径。给了就按句子重断句(见 StreamSession)。 */
     private val punctModelPath: String? = null,
+    /** 解码方式:默认 greedy_search;要用 [hotwordsFile] 得是 modified_beam_search */
+    private val decodingMethod: String = "greedy_search",
+    /** 热词文件(一行一个,写成模型的片段,如 "▁E A ▁VI S ION");空 = 不用 */
+    private val hotwordsFile: String = "",
+    private val hotwordsScore: Float = 1.5f,
 ) : SttProvider {
 
     /** 模型架构 — 不同架构文件名 + modelConfig 不同。 */
@@ -88,7 +93,9 @@ class SherpaOnnxProvider(
                     modelConfig = modelConfig,
                     endpointConfig = EndpointConfig(),
                     enableEndpoint = true,
-                    decodingMethod = "greedy_search",
+                    decodingMethod = decodingMethod,
+                    hotwordsFile = hotwordsFile,
+                    hotwordsScore = hotwordsScore,
                 )
                 recognizer = OnlineRecognizer(assetManager = null, config = config)
                 Logger.i(TAG, "sherpa-onnx 初始化完成 ($kind): $modelDir")
@@ -133,6 +140,8 @@ class SherpaOnnxProvider(
             val out = ArrayList<SttSegment>()
             try {
                 val stream = rec.createStream()
+                // 和实时流一样先垫一小段静音,不然开头的话会丢(见 StreamSession.PRIME_MS)
+                stream.acceptWaveform(FloatArray(SAMPLE_RATE * StreamSession.PRIME_MS / 1000), SAMPLE_RATE)
                 var off = 0
                 var segStartMs = 0L
                 fun curMs() = off.toLong() * 1000L / SAMPLE_RATE
@@ -197,14 +206,26 @@ class SherpaOnnxProvider(
         private val rec: OnlineRecognizer,
         private val punct: OfflinePunctuation? = null,
     ) {
-        private val stream = rec.createStream()
+        private val stream = rec.createStream().also {
+            // 新流先喂一小段静音再接真的声音:不垫的话,流一开头的话会整段丢掉(2026-12-12 在 Pixel 上量的:
+            // 话从第 0 个样本开始时,头约 1.2 秒认不出来;垫 200 毫秒就全认出来了)。垫的不算进时间。
+            it.acceptWaveform(FloatArray(SAMPLE_RATE * PRIME_MS / 1000), SAMPLE_RATE)
+        }
         private var fedSamples = 0L
         private var segStartSamples = 0L
         /** 标点模式:跨 endpoint 累积的「当前未完句」原始文本。 */
         private val pending = StringBuilder()
 
+        companion object {
+            /** 新流开头垫的静音(毫秒) */
+            const val PRIME_MS = 300
+        }
+
         /** 一段完成的语音(时间相对会话开始,ms)。 */
         data class Seg(val text: String, val startMs: Long, val endMs: Long)
+
+        /** 测试用:当前假设的模型片段(token),看识别器把一个词拆成什么 */
+        fun debugTokens(): List<String> = rec.getResult(stream).tokens.toList()
 
         /** 当前在途假设文本(实时行);标点模式 = 已累积未完句 + 当前流假设。 */
         fun currentText(): String {
