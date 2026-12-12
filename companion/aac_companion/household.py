@@ -36,6 +36,7 @@ FORMAT = 1
 KIND_PHONE = "phone"
 LEGACY_TOKEN = "legacy-token"     # 升级前 PIN 配对发的 token
 LEGACY_LINK = "legacy-link"       # 升级前整台电脑共用的直连密钥
+KIND_TICKET = "pair-ticket"       # 网页开的申请门票(13.5 方式二):只许走 /v1/pair/…,claim_by 到了就失效
 
 
 def now_iso() -> str:
@@ -274,12 +275,21 @@ class Registry:
             self._save()
             return d, key
 
+    def add_ticket(self, person_id: str, valid_s: float) -> tuple[Device, str]:
+        """网页上「让新手机来申请」开的门票。它不是这个人的设备:前门只许它申请,别的一律不认。"""
+        return self.add_device(person_id, "申请门票", kind=KIND_TICKET, claim_within_s=valid_s)
+
+    def phones_of(self, person_id: str) -> list[Device]:
+        """这个人在用的设备(不算门票)。"""
+        self.refresh()
+        return [d for d in self.devices.values() if d.person == person_id and d.active and d.kind != KIND_TICKET]
+
     def mark_claimed(self, device_id: str) -> None:
         """这台设备第一次连上来了:不再有「到时候没人认就作废」。只有前门在认出设备时调。"""
         with _FileLock(self._lock_path):
             self.refresh()
             d = self.devices.get(device_id)
-            if d is not None and d.claim_by is not None and d.active:
+            if d is not None and d.claim_by is not None and d.active and d.kind != KIND_TICKET:
                 d.claim_by = None
                 self._save()
 

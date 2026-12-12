@@ -35,10 +35,12 @@ def make(mailbox: str, secret: str, stun: list[str], invite: str | None = None, 
 
 
 def make_device_code(mailbox: str, key: str, stun: list[str], invite: str | None, stun_own: list[str] | None,
-                     instance_id: str, computer_name: str) -> str:
-    """一台设备的设备码。和直连码一样**是钥匙**。"""
+                     instance_id: str, computer_name: str, pair_ticket: bool = False) -> str:
+    """一台设备的设备码。和直连码一样**是钥匙**。pair_ticket=True:网页开的申请门票("p":1),前门只许它申请加手机。"""
     decode_secret(key)
     fields = {"m": mailbox.rstrip("/"), "s": key.rstrip("="), "t": list(stun), "c": instance_id, "n": computer_name}
+    if pair_ticket:
+        fields["p"] = 1
     if invite:
         fields["i"] = invite
     if stun_own:

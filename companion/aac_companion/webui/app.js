@@ -26,10 +26,20 @@ const T = ZH ? {
   sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "这段录音已经不在了(过期删掉了),文字还在。",
   digest: "这天的摘要", noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
   kinds: { action: "待办", decision: "决定", person: "人物", fact: "事实" },
-  events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了加钥匙码", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
+  events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了确认码", phone_added: "加了手机", codes_set: "手机上换了一套抄写码", stepup: "加手机前确认了一次", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
   methods: { "password+totp": "口令 + 验证器", "password+email": "口令 + 邮件验证码", code: "抄写码", passkey: "通行密钥", password: "口令", totp: "验证器", web: "网页", phone: "手机" },
   errors: { busy_conversation: "上一个问题还在答。", no_model: "这台电脑没有可用的模型。", no_model_allowed: "你不允许用外面的模型,这台电脑的模型在外面。", no_archive: "这台电脑上没有你的归档。" },
   signedOut: "已经登出(15 分钟没动或者满 8 小时会自动登出)。", browser: "这个浏览器",
+  phones: "手机", yourPhones: "你的手机", lastSeen: t => t ? `最后连上 ${t.slice(0, 16).replace("T", " ")}` : "还没连上来过",
+  addPhone: "加一部手机", confirmFirst: "加手机前要再确认一次(5 分钟内有效),用下面任一种。只有口令和验证器不够:手机是长期的钥匙。",
+  confirmed: s => `已确认,还剩 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}。`,
+  phoneCode: "手机上给的 8 位确认码(网页访问 →「在网页上加通行密钥」那个)", writtenCode: "或者一个抄写码(会用掉)", confirmBtn: "确认", confirmPasskey: "用通行密钥确认",
+  confirmFailed: "没确认成。", ask2: "让新手机来申请(推荐)", ask2How: "新手机上:设置 → 我的电脑 →「扫码添加电脑」,扫下面这个码。它只能用来申请,被别人看到也连不上;申请出现后,核对两边的数字再批准。",
+  waitingRequests: "等新手机来申请…", request: (n, m) => `「${n}」${m ? "(" + m + ")" : ""}申请加到你名下`, numberHint: "手机上显示的数字一样才批准:",
+  approve: "是这部手机,批准", reject: "拒绝", approved: n => `批准了「${n}」,等它连上来…`, connected: n => `「${n}」已连上。`,
+  rejected: "拒绝了。", showQr1: "直接显示连接二维码", showQr1How: "快,但这个码就是钥匙:显示时别让别人拍到,别开着屏幕共享。10 分钟、用一次。",
+  phoneName: "新手机的名字(直接显示二维码时用)", reveal: "显示二维码", hideAgain: "切到别的窗口时会自动盖上。", cancel: "取消", expiresIn: s => `还剩 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`,
+  expired: "过期了,重新开一个。", stepupNeeded: "先在上面确认一次。", noLink: "这台电脑没配碰头点,网页上加不了手机;在电脑上用 aac pair。",
 } : {
   title: "AAC", signin: "Sign in", name: "Your name on this computer", password: "Password", code: "Written-down code",
   usePassword: "Use password", useCode: "Use a written-down code", next: "Next", totp: "6-digit code from your authenticator app", working: "Working…",
@@ -52,10 +62,20 @@ const T = ZH ? {
   sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "The audio of this moment is gone (expired); the text remains.",
   digest: "Digest of the day", noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
   kinds: { action: "To-do", decision: "Decision", person: "Person", fact: "Fact" },
-  events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a passkey code", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
+  events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a confirmation code", phone_added: "Phone added", codes_set: "New written-down codes set on the phone", stepup: "Confirmed before adding a phone", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
   methods: { "password+totp": "password + authenticator", "password+email": "password + email code", code: "written-down code", passkey: "passkey", password: "password", totp: "authenticator", web: "web", phone: "phone" },
   errors: { busy_conversation: "The previous question is still being answered.", no_model: "No model is available on this computer.", no_model_allowed: "You do not allow a remote model, and this computer's model is remote.", no_archive: "This computer keeps no archive for you." },
   signedOut: "Signed out (after 15 minutes idle or 8 hours).", browser: "This browser",
+  phones: "Phones", yourPhones: "Your phones", lastSeen: t => t ? `last connected ${t.slice(0, 16).replace("T", " ")}` : "never connected yet",
+  addPhone: "Add a phone", confirmFirst: "Confirm once more before adding a phone (valid 5 minutes), with any of these. Password and authenticator alone are not enough: a phone is a lasting key.",
+  confirmed: s => `Confirmed, ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left.`,
+  phoneCode: "8-digit confirmation code from your phone (网页访问 → \"Add a passkey on the web\")", writtenCode: "or a written-down code (it gets used up)", confirmBtn: "Confirm", confirmPasskey: "Confirm with a passkey",
+  confirmFailed: "Not confirmed.", ask2: "Let the new phone ask (recommended)", ask2How: "On the new phone: Settings → 我的电脑 → \"Scan to add a computer\", scan the code below. It can only ask to join; seeing it doesn't let anyone in. When the request shows up, compare the numbers on both screens, then approve.",
+  waitingRequests: "Waiting for the new phone to ask…", request: (n, m) => `"${n}"${m ? " (" + m + ")" : ""} asks to join your account`, numberHint: "Approve only if your phone shows the same number:",
+  approve: "This is my phone: approve", reject: "Reject", approved: n => `Approved "${n}", waiting for it to connect…`, connected: n => `"${n}" is connected.`,
+  rejected: "Rejected.", showQr1: "Show a connection QR code directly", showQr1How: "Quicker, but this code is a key: don't let anyone photograph it, and don't share your screen while it shows. 10 minutes, works once.",
+  phoneName: "Name for the new phone (for the direct QR code)", reveal: "Show QR code", hideAgain: "It covers itself when you switch to another window.", cancel: "Cancel", expiresIn: s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`,
+  expired: "Expired. Start again.", stepupNeeded: "Confirm above first.", noLink: "This computer has no meeting point set up, so phones can't be added from the web. Use aac pair on the computer.",
 };
 
 const app = document.getElementById("app");
@@ -129,8 +149,8 @@ async function passkeyRegister(code) {
       user: { ...pub.user, id: unb64url(pub.user.id) },
       excludeCredentials: (pub.excludeCredentials || []).map(c => ({ ...c, id: unb64url(c.id) })),
       extensions: { prf: {} } } });
-  } catch (e) { return { status: 0, body: { error: e && e.name === "InvalidStateError" ? "already_added" : "cancelled" } }; }
-  if (!cred || !cred.response.getPublicKey) return { status: 0, body: { error: "cancelled" } };
+  } catch (e) { return { status: 0, body: { error: e && e.name === "InvalidStateError" ? "already_added" : "cancelled", why: e && e.name } }; }
+  if (!cred || !cred.response.getPublicKey) return { status: 0, body: { error: "cancelled", why: "NoPublicKey" } };
   const r = cred.response;
   const ext = cred.getClientExtensionResults ? cred.getClientExtensionResults() : {};
   return api("/api/passkey/register", { challengeId: o.body.challengeId, code, id: b64url(cred.rawId),
@@ -275,13 +295,14 @@ function showMain(tab) {
     el("span", { class: "spacer" }),
     el("button", { class: "plain", on: { click: async () => { await api("/api/logout"); me = null; showLogin(); } } }, T.signout),
     el("button", { class: "plain", on: { click: async () => { await api("/api/logout-all"); me = null; showLogin(); } } }, T.signoutAll));
-  const tabs = [["ask", T.ask], ["notes", T.notes], ["signins", T.signins]];
+  const tabs = [["ask", T.ask], ["notes", T.notes], ["phones", T.phones], ["signins", T.signins]];
   const nav = el("nav", {}, tabs.map(([k, label]) => el("button", { class: k === tab ? "on" : "", on: { click: () => showMain(k) } }, label)));
   const body = el("div");
   app.replaceChildren(head, me.codesLeft <= 2 ? el("p", { class: "warn" }, T.codesLow) : "", nav, body);
   // 没有归档时只是提问和笔记没东西;登录记录(和加通行密钥)照样能用
-  if (!me.hasArchive && tab !== "signins") { body.append(el("p", { class: "muted" }, T.noArchive)); return; }
+  if (!me.hasArchive && tab !== "signins" && tab !== "phones") { body.append(el("p", { class: "muted" }, T.noArchive)); return; }
   if (tab === "ask") showAsk(body);
+  else if (tab === "phones") showPhones(body);
   else if (tab === "notes") showNotes(body, new Date().toISOString().slice(0, 7));
   else showSignins(body);
 }
@@ -389,7 +410,7 @@ function showSignins(body) {
       const e = r.body.error || "";
       note.textContent = e === "code_wrong" ? T.enrolWrong : e === "code_expired" || e === "expired" ? T.enrolExpired
         : e === "too_many" ? T.passkeyTooMany : e === "already_added" ? T.passkeyDup : e === "no_passkey_here" ? T.passkeyIpHost
-        : r.status === 429 ? T.paused(Number(r.body.retryAfter) || 3) : T.passkeyAddFailed;
+        : r.status === 429 ? T.paused(Number(r.body.retryAfter) || 3) : T.passkeyAddFailed + (r.body.why ? ` [${r.body.why}]` : "");
       if (r.body.retryAfter && e.startsWith("code_")) note.textContent += " " + T.wait(r.body.retryAfter);
     } catch (_) { /* 已经回到登录页 */ } finally { add.disabled = false; }
   };
@@ -401,6 +422,147 @@ function showSignins(body) {
     el("td", {}, fmtTime(e.at, true)), el("td", {}, T.events[e.event] || e.event),
     el("td", { class: "muted" }, T.methods[e.method] || e.method || ""), el("td", { class: "muted" }, e.browser || ""),
     el("td", { class: "muted" }, e.source || "")))));
+}
+
+// ------------------------------------------------------------------ 手机(HH-22:网页上加手机)
+async function passkeyStepup() {
+  const o = await api("/api/phones/confirm/passkey/options");
+  if (o.status !== 200) return o;
+  const pub = o.body.publicKey;
+  let cred;
+  try {
+    cred = await navigator.credentials.get({ publicKey: { ...pub, challenge: unb64url(pub.challenge),
+      allowCredentials: (pub.allowCredentials || []).map(c => ({ ...c, id: unb64url(c.id) })) } });
+  } catch (e) { return { status: 0, body: { error: "cancelled", why: e && e.name } }; }
+  if (!cred) return { status: 0, body: { error: "cancelled" } };
+  const r = cred.response;
+  return api("/api/phones/confirm/passkey", { challengeId: o.body.challengeId, id: b64url(cred.rawId),
+    clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) });
+}
+
+async function getPhones() {
+  const r = await fetch("/api/phones", { cache: "no-store", credentials: "same-origin" });
+  if (r.status === 401) { me = null; showLogin(T.signedOut); throw new Error("signed_out"); }
+  return r.json();
+}
+
+function showPhones(body) {
+  const list = el("div", { class: "card" });
+  const confirmBox = el("div");
+  const flow = el("div");
+  const note = el("p", { class: "muted" });
+  let st = null, approvedName = null, codeName = null, until = 0;
+
+  function qrBox(uri, hidden) {
+    const img = el("img", { src: uri, alt: "QR", class: hidden ? "qr covered" : "qr" });
+    if (!hidden) return img;
+    const btn = el("button", { class: "plain" }, T.reveal);
+    btn.onclick = () => { img.classList.remove("covered"); };
+    document.addEventListener("visibilitychange", () => { if (document.hidden) img.classList.add("covered"); });
+    return el("div", {}, img, el("div", { class: "row" }, btn, el("span", { class: "muted" }, T.hideAgain)));
+  }
+
+  function renderList() {
+    list.replaceChildren(el("h3", {}, T.yourPhones), el("ul", {}, st.phones.map(p => el("li", {}, p.name, " ",
+      el("span", { class: "muted" }, T.lastSeen(p.lastSeen))))));
+  }
+
+  // 输入框在重画时不能丢:只在"有没有确认"变了的时候重画
+  let confirmShown = null;
+  function renderConfirm() {
+    const ok = st.stepupLeft > 0;
+    if (ok) { confirmBox.replaceChildren(el("p", { class: "muted" }, T.confirmed(st.stepupLeft))); confirmShown = true; return; }
+    if (confirmShown === false) return;
+    confirmShown = false;
+    const pc = el("input", { inputmode: "numeric", autocomplete: "off", maxlength: "9" });
+    const wc = el("input", { autocomplete: "off", maxlength: "40" });
+    const msg = el("p", { class: "warn" });
+    const go = async (method, value) => {
+      msg.textContent = "";
+      const r = await api("/api/phones/confirm", { method, code: value });
+      if (r.status === 200) { await refresh(); return; }
+      msg.textContent = r.status === 429 ? T.paused(Number(r.body.retryAfter) || 3) : T.confirmFailed + (r.body.retryAfter ? " " + T.wait(r.body.retryAfter) : "");
+    };
+    const kids = [el("p", { class: "muted" }, T.confirmFirst),
+      el("label", {}, T.phoneCode), pc, el("div", { class: "row" }, el("button", { on: { click: () => go("phone", pc.value) } }, T.confirmBtn))];
+    if (st.confirmWith.writtenCode) kids.push(el("label", {}, T.writtenCode), wc,
+      el("div", { class: "row" }, el("button", { class: "plain", on: { click: () => go("code", wc.value) } }, T.confirmBtn)));
+    if (st.confirmWith.passkey && passkeyHere()) kids.push(el("div", { class: "row" }, el("button", { class: "plain", on: { click: async () => {
+      const r = await passkeyStepup();
+      if (r.status === 200) await refresh(); else msg.textContent = T.confirmFailed + (r.body.why ? ` [${r.body.why}]` : "");
+    } } }, T.confirmPasskey)));
+    kids.push(msg);
+    confirmBox.replaceChildren(...kids);
+  }
+
+  // 申请列表也一样:只在申请的样子变了时重画(不然按钮会在点的时候被换掉)
+  let reqKey = "";
+  function renderFlow() {
+    const left = Math.max(0, Math.round((until - Date.now()) / 1000));
+    const leftEl = flow.querySelector(".left");
+    if (st.ticket && !approvedName && flow.querySelector(".reqs")) {
+      const reqs = st.requests.filter(r => r.state === "ready");
+      const key = reqs.map(r => r.id).join(",") + "|" + (st.stepupLeft > 0);
+      if (key !== reqKey) {
+        reqKey = key;
+        const rows = reqs.map(r => el("div", { class: "card" }, el("p", {}, T.request(r.name, r.model)),
+          el("p", { class: "muted" }, T.numberHint), el("div", { class: "number" }, r.number.replace(/(\d{3})(\d{3})/, "$1 $2")),
+          el("div", { class: "row" },
+            el("button", { disabled: st.stepupLeft <= 0, on: { click: async () => {
+              const a = await api("/api/phones/approve", { requestId: r.id });
+              if (a.status === 200) { approvedName = a.body.name; await refresh(); }
+              else note.textContent = a.body.error === "stepup_needed" ? T.stepupNeeded : T.confirmFailed;
+            } } }, T.approve),
+            el("button", { class: "plain", on: { click: async () => { await api("/api/phones/reject", { requestId: r.id }); note.textContent = T.rejected; await refresh(); } } }, T.reject))));
+        flow.querySelector(".reqs").replaceChildren(...(rows.length ? rows : [el("p", { class: "muted" }, T.waitingRequests)]));
+      }
+      if (leftEl) leftEl.textContent = left > 0 ? T.expiresIn(left) : T.expired;
+    } else if (approvedName) {
+      const done = st.phones.some(p => p.name === approvedName && !p.waiting);
+      flow.replaceChildren(el("p", {}, done ? T.connected(approvedName) : T.approved(approvedName)));
+      if (done) approvedName = null;
+    } else if (codeName && st.code) {
+      if (st.code.state === "claimed") { flow.replaceChildren(el("p", {}, T.connected(codeName))); codeName = null; }
+      else if (st.code.state === "expired" || left <= 0) { flow.replaceChildren(el("p", { class: "warn" }, T.expired)); codeName = null; }
+      else if (leftEl) leftEl.textContent = T.expiresIn(left);
+    }
+  }
+
+  async function refresh() {
+    st = await getPhones();
+    renderList(); renderConfirm(); renderFlow();
+  }
+
+  async function cancel() { await api("/api/phones/cancel"); approvedName = null; codeName = null; reqKey = ""; flow.replaceChildren(); await refresh(); }
+
+  const start2 = el("button", { on: { click: async () => {
+    note.textContent = ""; approvedName = null; codeName = null; reqKey = "";
+    const r = await api("/api/phones/ticket");
+    if (r.status !== 200) { note.textContent = r.body.error === "no_link_settings" ? T.noLink : T.confirmFailed; return; }
+    until = r.body.until;
+    flow.replaceChildren(el("p", { class: "muted" }, T.ask2How), qrBox(r.body.qr, false), el("p", { class: "muted left" }),
+      el("div", { class: "reqs" }), el("div", { class: "row" }, el("button", { class: "plain", on: { click: cancel } }, T.cancel)));
+    await refresh();
+  } } }, T.ask2);
+  const nameIn = el("input", { autocomplete: "off", maxlength: "40", placeholder: T.phoneName });
+  const start1 = el("button", { class: "plain", on: { click: async () => {
+    note.textContent = ""; approvedName = null; reqKey = "";
+    const r = await api("/api/phones/code", { name: nameIn.value });
+    if (r.status !== 200) { note.textContent = r.body.error === "stepup_needed" ? T.stepupNeeded : r.body.error === "no_link_settings" ? T.noLink : T.confirmFailed; return; }
+    until = r.body.until; codeName = r.body.name;
+    flow.replaceChildren(el("p", { class: "muted" }, T.showQr1How), qrBox(r.body.qr, true), el("p", { class: "muted left" }),
+      el("div", { class: "row" }, el("button", { class: "plain", on: { click: cancel } }, T.cancel)));
+    await refresh();
+  } } }, T.showQr1);
+
+  body.append(list, el("div", { class: "card" }, el("h3", {}, T.addPhone), confirmBox,
+    el("div", { class: "row" }, start2), el("label", {}, T.phoneName), nameIn, el("div", { class: "row" }, start1),
+    flow, note));
+  refresh().catch(() => {});
+  const timer = setInterval(() => {
+    if (!body.isConnected) { clearInterval(timer); return; }
+    refresh().catch(() => clearInterval(timer));
+  }, 2000);
 }
 
 start();

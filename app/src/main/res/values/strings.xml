@@ -540,6 +540,14 @@
     <string name="computer_cmd_copy">复制</string>
     <string name="computer_cmd_share">发给自己</string>
     <string name="computer_cmd_copied">已复制</string>
+    <string name="pair_asked">已向电脑「%1$s」申请,加到「%2$s」名下。</string>
+    <string name="pair_number_hint">看网页上这个申请旁边的数字:和下面一样,就在网页上点「批准」;不一样就点「拒绝」。</string>
+    <string name="pair_waiting">等网页上批准…(10 分钟内)</string>
+    <string name="pair_rejected">网页上拒绝了这个申请。</string>
+    <string name="pair_expired">申请过期了。在网页上重新「让新手机来申请」,再扫一次。</string>
+    <string name="pair_failed">申请没发出去:%1$s</string>
+    <string name="web_ev_phone_added">加了手机</string>
+    <string name="web_ev_stepup">加手机前确认了一次</string>
     <string name="computer_step2">2. 电脑上会出现一个二维码,用这里扫它:</string>
     <string name="computer_step3">3. 电脑上显示「已连上」、这里显示电脑和你的名字,就好了。二维码 15 分钟内有效,只能用一次;过期了在电脑上再运行一次。</string>
     <string name="computer_scan">扫码添加电脑</string>
@@ -707,7 +715,7 @@
     <string name="web_passkey_remove">删掉</string>
     <string name="web_passkey_add">在网页上加通行密钥</string>
     <string name="web_passkey_code_title">加通行密钥的码</string>
-    <string name="web_passkey_code_explain">在电脑上用这个名字登录网页(http://localhost:8770 或经 Tailscale 的地址,不要用 127.0.0.1;钥匙只在加它的那个地址上能用),打开「登录记录」,把下面的码填进「加通行密钥」。10 分钟内有效,只能加一把;填错 5 次作废。</string>
+    <string name="web_passkey_code_explain">在电脑上用这个名字登录网页(http://localhost:8770 或经 Tailscale 的地址,不要用 127.0.0.1;钥匙只在加它的那个地址上能用),打开「登录记录」,把下面的码填进「加通行密钥」。10 分钟内有效,只能加一把;填错 5 次作废。网页上「手机」一页加手机前的那次确认,也用这个码。</string>
     <string name="web_passkey_code_cancel">作废这个码</string>
     <string name="web_passkey_code_done">好了</string>
     <string name="web_passkey_pending">有一个加钥匙码还没用,约 %1$d 分钟后过期。</string>

@@ -43,7 +43,8 @@ from .archive import LEVELS, ArchiveError, Archives, _id as _archive_id
 from .config import Config
 from .discovery import Advertiser
 from .engine import BadWav, build_engine
-from .household import Device, Person, Registry
+from .household import KIND_TICKET, Device, Person, Registry
+from . import phone_pairing as pp
 from .pairing import DEFAULT_WINDOW_S, PairOutcome, PairingStore
 from .notesworker import NotesWorker
 from .notewriter import ModelError
@@ -69,6 +70,10 @@ SYNC_BATCH = 200                          # 一批最多几条
 
 class _Unauthorized(Exception):
     """鉴权失败 → 由 exception handler 统一成 401 JSON。"""
+
+
+class _TicketOnly(Exception):
+    """申请门票想走 /v1/pair/… 以外的口 → 403。"""
 
 
 def _err(status: int, code: str, detail: str | None = None, headers: dict | None = None) -> JSONResponse:
@@ -126,6 +131,19 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     notes_worker = NotesWorker(archives, registry, queue, model_upstream, model_key)
     ask_sessions = AskSessions()
     webauth = WebAuth(cfg.data_dir)
+    phone_pairs = pp.PairBook()
+    # 前门重启前开的门票:申请簿在内存里,已经没了,门票跟着作废
+    for d in list(registry.devices.values()):
+        if d.kind == KIND_TICKET and d.revoked is None:
+            registry.revoke_device(d.id)
+
+    def make_code(key: str, ticket: bool = False) -> str:
+        """给一把设备钥匙做设备码(网页上加手机用)。碰头点等设置从 link.env 来(前门的服务也读它)。"""
+        from .link import linkcode
+        from .link.service import load_settings
+        ls = load_settings(cfg.data_dir)
+        return linkcode.make_device_code(ls.mailbox, key, ls.stun_public, ls.invite, ls.stun_own,
+                                         cfg.instance_id, cfg.name, pair_ticket=ticket)
 
     # 配对窗口:首启(还没有任何设备)自动开 / --pair 强制开。配上的设备归谁:
     # 指定了就是指定的那个成员;只有一个成员时就是这个成员;有几个成员又没指定,就不开(不能猜)。
@@ -197,10 +215,16 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             found = registry.device_by_token(token)
         if found is None:
             raise _Unauthorized()
+        if found[0].kind == KIND_TICKET:
+            if not request.url.path.startswith("/v1/pair/"):
+                raise _TicketOnly()                       # 门票只能申请,别的一律不认
+            return found
         try:
             if found[0].claim_by is not None:
                 registry.mark_claimed(found[0].id)        # 设备码第一次被用上:不再到时作废
                 log.info("设备第一次连上来了:%s(%s)", found[0].name, found[0].id[:8])
+                for t in phone_pairs.tickets_for_device(found[0].id):
+                    registry.revoke_device(t)             # 网页上批准的那部手机连上来了:门票不再要
             registry.mark_seen(found[0].id)
         except OSError:
             pass
@@ -693,6 +717,50 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     async def _missing_field(_request: Request, exc: KeyError):
         return _err(400, "bad_request", f"missing field {exc}")
 
+    # ---- 网页上加手机:新手机拿门票来申请(13.5 方式二)----
+    def _ticket(who: tuple[Device, Person]) -> Device:
+        if who[0].kind != KIND_TICKET:
+            raise _TicketOnly()
+        return who[0]
+
+    @app.post("/v1/pair/commit")
+    async def pair_commit(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        t = _ticket(who)
+        o = await _json(request)
+        try:
+            r = phone_pairs.commit(t.id, str(o.get("name") or "手机").strip() or "手机", str(o.get("model") or "").strip(),
+                                   pp.unb64(str(o.get("commit") or "")[:64]))
+        except ValueError as e:
+            return _err(409 if str(e) == "ticket_closed" else 400, str(e))
+        except Exception:  # noqa: BLE001  base64 不对
+            return _err(400, "bad_commit")
+        log.info("有手机拿门票来申请(%s)", who[1].id[:8])
+        return {"requestId": r.id, "nc": pp.b64(r.n_c)}
+
+    @app.post("/v1/pair/reveal")
+    async def pair_reveal(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        t = _ticket(who)
+        o = await _json(request)
+        try:
+            r = phone_pairs.reveal(t.id, str(o.get("requestId") or "")[:40], pp.unb64(str(o.get("pub") or "")[:64]),
+                                   pp.unb64(str(o.get("np") or "")[:40]))
+        except ValueError as e:
+            return _err(400, str(e))
+        except Exception:  # noqa: BLE001
+            return _err(400, "bad_reveal")
+        return {"number": r.number, "computer": cfg.name, "person": who[1].name}
+
+    @app.post("/v1/pair/result")
+    async def pair_result(request: Request, who: tuple[Device, Person] = Depends(caller)):
+        t = _ticket(who)
+        o = await _json(request)
+        r = phone_pairs.result(t.id, str(o.get("requestId") or "")[:40])
+        if r is None:
+            return {"state": "expired"}
+        if r.state == "approved":
+            return {"state": "approved", "sealed": r.sealed}
+        return {"state": "waiting" if r.state == "ready" else r.state}
+
     @app.api_route("/v1/{rest:path}", methods=["GET", "POST"])
     async def model_proxy(request: Request, rest: str, who: tuple[Device, Person] = Depends(caller)):
         """转给本机的模型服务。设备带来的 Authorization 不往后传(那是设备的钥匙,不是模型的 key)。"""
@@ -732,9 +800,16 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     async def _unauth_handler(_request: Request, _exc: _Unauthorized):
         return _err(401, "unauthorized", "missing, invalid or revoked device key")
 
+    @app.exception_handler(_TicketOnly)
+    async def _ticket_handler(_request: Request, _exc: _TicketOnly):
+        return _err(403, "pair_ticket_only", "this code can only ask to add a phone; approve it on the web page")
+
+
     app.state.registry = registry
     app.state.queue = queue
     app.state.pairing = pairing
+    app.state.phone_pairs = phone_pairs
+    app.state.make_code = make_code
     app.state.archives = archives
     app.state.notes = notes_worker
     return app

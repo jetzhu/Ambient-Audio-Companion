@@ -45,6 +45,7 @@ import com.jetzhu.aac.sync.ArchiveLevel
 import com.jetzhu.aac.sync.ComputerCheck
 import com.jetzhu.aac.sync.NetKind
 import com.jetzhu.aac.sync.PairCommand
+import com.jetzhu.aac.sync.PhonePairing
 import com.jetzhu.aac.sync.SyncRunner
 import com.jetzhu.aac.sync.SyncStatus
 import com.journeyapps.barcodescanner.ScanContract
@@ -75,9 +76,53 @@ fun ComputerSettingsSection(showTitle: Boolean = true) {
     var checking by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val scanPrompt = stringResource(R.string.computer_scan_prompt)
+    // 网页上「让新手机来申请」的门票:申请 → 显示数字 → 等网页上批准 → 拿到设备码再照常认电脑
+    var asked by remember { mutableStateOf<PhonePairing.Asked?>(null) }
+    var pairJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     fun check(candidate: String) {
         if (candidate.isBlank() || checking) return
+        val parsed = com.jetzhu.aac.link.LinkCode.parse(candidate.trim())
+        if (parsed?.pairTicket == true) {
+            checking = true
+            problem = null
+            pairJob = scope.launch {
+                val pairing = PhonePairing(com.jetzhu.aac.sync.LinkTransport(context.applicationContext, parsed))
+                var handedOver = false
+                try {
+                    val a = pairing.ask(PairCommand.phoneName(context).orEmpty().ifBlank { "手机" }, android.os.Build.MODEL.orEmpty())
+                    asked = a
+                    val deadline = System.currentTimeMillis() + 11 * 60_000L
+                    while (System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(2_000)
+                        when (val o = pairing.result(a.requestId)) {
+                            is PhonePairing.Outcome.Approved -> {
+                                asked = null
+                                checking = false
+                                code = ""
+                                handedOver = true
+                                check(o.deviceCode)           // 拿到的是真的设备码:照常认这台电脑
+                                return@launch
+                            }
+                            PhonePairing.Outcome.Rejected -> { problem = context.getString(R.string.pair_rejected); break }
+                            PhonePairing.Outcome.Expired -> { problem = context.getString(R.string.pair_expired); break }
+                            PhonePairing.Outcome.Waiting -> Unit
+                        }
+                    }
+                    if (problem == null) problem = context.getString(R.string.pair_expired)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    problem = context.getString(R.string.pair_failed, syncResultTextOf(context, (e as? com.jetzhu.aac.sync.SyncError)?.code ?: "error"))
+                } finally {
+                    if (!handedOver) {
+                        asked = null
+                        checking = false
+                    }
+                }
+            }
+            return
+        }
         checking = true
         problem = null
         scope.launch {
@@ -107,7 +152,16 @@ fun ComputerSettingsSection(showTitle: Boolean = true) {
     }
 
     val id = identity
-    if (id != null && !editing) {
+    val showing = asked
+    if (showing != null) {
+        // 申请发出去了:显示数字,等网页上批准
+        Text(stringResource(R.string.pair_asked, showing.computer, showing.person), style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.pair_number_hint), style = small, color = dim)
+        Text(showing.number.chunked(3).joinToString(" "), style = MaterialTheme.typography.displaySmall,
+            modifier = Modifier.testTag("pair_number"))
+        Text(stringResource(R.string.pair_waiting), style = small, color = dim)
+        TextButton(onClick = { pairJob?.cancel(); asked = null; checking = false }) { Text(stringResource(android.R.string.cancel)) }
+    } else if (id != null && !editing) {
         Text(stringResource(R.string.computer_ok, id.first, id.second), style = MaterialTheme.typography.bodyMedium)
         Row(Modifier.fillMaxWidth()) {
             TextButton(onClick = { editing = true; problem = null }) { Text(stringResource(R.string.computer_change)) }

@@ -468,6 +468,8 @@ private fun eventText(context: Context, event: String): String = context.getStri
         "email_code_sent" -> R.string.web_ev_email
         "passkey_added" -> R.string.web_ev_passkey_added
         "passkey_removed" -> R.string.web_ev_passkey_removed
+        "phone_added" -> R.string.web_ev_phone_added
+        "stepup" -> R.string.web_ev_stepup
         else -> R.string.web_ev_other
     },
 )

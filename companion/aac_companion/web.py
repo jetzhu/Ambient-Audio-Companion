@@ -42,6 +42,8 @@ IDLE_S = 15 * 60
 MAX_S = 8 * 3600
 PENDING_S = 10 * 60                  # 口令对了以后,第二道验证要在 10 分钟内过(邮件码也是 10 分钟)
 SECOND_TRIES = 5
+STEPUP_S = 5 * 60                    # 加手机前再过一道,管 5 分钟
+WEB_CODE_S = 10 * 60                 # 网页上显示的设备码(方式一)10 分钟内要用上
 CHALLENGE_S = 3 * 60                 # 通行密钥的挑战:浏览器那边最多等 2 分钟,这里留 3 分钟
 SESSION_COOKIE = "aac_s"
 BROWSER_COOKIE = "aac_b"
@@ -67,6 +69,7 @@ class WebSession:
     secure: bool
     created: float = field(default_factory=time.monotonic)
     last: float = field(default_factory=time.monotonic)
+    stepup_until: float = 0.0           # 加手机前再过的那一道,到这个时候(monotonic)为止有效
 
 
 @dataclass
@@ -459,9 +462,237 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         log.info("加了通行密钥(%s):%s", s.pid[:8], ch.rp_id)
         return {"ok": True, "id": kid}
 
+    # ---------------------------------------------------------------- 加手机(HH-22,13.5)
+    from . import phone_pairing as pp
+    from .household import KIND_TICKET
+    phone_pairs = st.phone_pairs
+    web_codes: dict[str, str] = {}                     # 成员 → 网页上(方式一)发的、还没用上的设备 id
+
+    def stepup_left(s: WebSession) -> int:
+        return max(0, int(s.stepup_until - time.monotonic()))
+
+    def qr_uri(code: str) -> str:
+        import segno
+        return segno.make(code, error="l", boost_error=False, micro=False).svg_data_uri(scale=5, border=4)
+
+    def close_pending(pid: str) -> None:
+        """这个人开着的门票和没用上的码一律作废(新开一个、取消、登出时)。"""
+        t = phone_pairs.ticket_of(pid)
+        if t is not None:
+            phone_pairs.drop(t.device_id)
+            registry.revoke_device(t.device_id)
+        dev = web_codes.pop(pid, None)
+        if dev and dev in registry.devices and registry.devices[dev].claim_by is not None:
+            registry.revoke_device(dev)
+        for gone in phone_pairs.expired_tickets():
+            registry.revoke_device(gone)
+
+    def unique_name(pid: str, name: str) -> str:
+        name = (name or "").strip()[:40] or "手机"
+        taken = {d.name for d in registry.devices.values() if d.active}
+        out, n = name, 2
+        while out in taken:
+            out, n = f"{name} ({n})", n + 1
+        return out
+
+    def tell_owner(pid: str, device_name: str, how: str, request: Request) -> None:
+        """加上了:记进登录记录(手机上能看到),设了邮箱的再发一封信。信里只有名字、电脑、时间、来源。"""
+        auth.record(pid, "phone_added", how, device_name, source_of(request))
+        addr = auth.email_of(pid)
+        if addr and auth.mailer.configured():
+            body_ = (f"「{device_name}」刚从网页加到了你在电脑「{st.computer_name}」上的名下({how})。"
+                     f"不是你加的:在手机上 设置 → 我的电脑 → 网页访问 里登出所有浏览器,并请电脑的主人运行 aac devices revoke \"{device_name}\"。\n\n"
+                     f"\"{device_name}\" was just added to your account on the computer \"{st.computer_name}\" from the web page. "
+                     f"If this wasn't you, sign out all browsers on your phone and ask the computer's owner to revoke it.")
+            try:
+                auth.mailer.send(addr, "AAC:加了一部手机 / A phone was added", body_)
+            except Exception as e:  # noqa: BLE001
+                log.info("加手机的通知信没发出去:%s", type(e).__name__)
+
+    @app.get("/api/phones")
+    async def phones(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        for gone in phone_pairs.expired_tickets():
+            registry.revoke_device(gone)
+        seen = registry.last_seen()
+        out = [{"id": d.id[:8], "name": d.name, "created": d.created,
+                "lastSeen": seen.get(d.id) or None, "waiting": d.claim_by is not None}
+               for d in registry.phones_of(s.pid)]
+        t = phone_pairs.ticket_of(s.pid)
+        reqs = [{"id": r.id, "name": r.name, "model": r.model, "number": r.number, "state": r.state}
+                for r in (t.requests.values() if t else []) if r.number is not None]   # 还没亮出数字的不列
+        code = None
+        dev = registry.devices.get(web_codes.get(s.pid, ""))
+        if dev is not None:
+            code = {"name": dev.name, "state": "claimed" if dev.claim_by is None and dev.revoked is None
+                    else ("expired" if not dev.active else "waiting"),
+                    "until": int(dev.claim_by * 1000) if dev.claim_by else None}
+        return {"phones": out, "stepupLeft": stepup_left(s),
+                "ticket": {"until": int(t.until * 1000), "done": t.done} if t else None,
+                "requests": reqs, "code": code,
+                "confirmWith": {"phoneCode": True, "writtenCode": auth.codes_left(s.pid) > 0,
+                                "passkey": bool(auth.passkey_ids(s.pid, pk.rp_id_for((request.headers.get("host") or "").lower()) or ""))}}
+
+    @app.post("/api/phones/confirm")
+    async def phones_confirm(request: Request):
+        """加手机前再过一道:手机上给的确认码,或者一个抄写码。通行密钥走下面那两个口。"""
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        if (r := too_many(s.pid, request)) is not None:
+            return r
+        o = await body(request)
+        method, code = str(o.get("method") or ""), str(o.get("code") or "")[:40]
+        if method == "phone":
+            ok = await asyncio.to_thread(auth.passkey_enrol_check, s.pid, code, True) == "ok"
+        elif method == "code":
+            ok = await asyncio.to_thread(auth.use_code, s.pid, code)
+        else:
+            return err(400, "bad_method")
+        if not ok:
+            return failed(s.pid, request, f"stepup_{method}")
+        auth.succeeded(f"p:{s.pid}", f"ip:{source_of(request)}")
+        s.stepup_until = time.monotonic() + STEPUP_S
+        auth.record(s.pid, "stepup", method, None, source_of(request))
+        return {"ok": True, "stepupLeft": stepup_left(s), "codesLeft": auth.codes_left(s.pid)}
+
+    @app.post("/api/phones/confirm/passkey/options")
+    async def phones_confirm_pk_options(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        got = new_challenge(request, "stepup", request.cookies.get(SESSION_COOKIE))
+        if got is None:
+            return err(400, "no_passkey_here")
+        cid, ch = got
+        ids = await asyncio.to_thread(auth.passkey_ids, s.pid, ch.rp_id)
+        if not ids:
+            return err(400, "no_passkey_here")
+        return {"challengeId": cid, "publicKey": {"challenge": pk.b64u(ch.challenge), "rpId": ch.rp_id, "timeout": pk.TIMEOUT_MS,
+                                                  "userVerification": "required",
+                                                  "allowCredentials": [{"type": "public-key", "id": c} for c in ids]}}
+
+    @app.post("/api/phones/confirm/passkey")
+    async def phones_confirm_pk(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        o = await body(request)
+        ch = take_challenge(request, str(o.get("challengeId") or "")[:64], "stepup")
+        if ch is None or ch.sid != request.cookies.get(SESSION_COOKIE):
+            return err(400, "expired")
+        hit = await asyncio.to_thread(auth.find_passkey, str(o.get("id") or "")[:1400])
+        try:
+            if hit is None or hit[0] != s.pid or hit[2]["rpId"] != ch.rp_id:
+                raise pk.PasskeyError("not this person's passkey here")
+            count = pk.verify_assertion(rp_id=ch.rp_id, origin=ch.origin, challenge=ch.challenge,
+                                        client_data=pk.unb64u(str(o.get("clientDataJSON") or "")),
+                                        auth_data=pk.unb64u(str(o.get("authenticatorData") or "")),
+                                        signature=pk.unb64u(str(o.get("signature") or "")), stored=hit[2])
+        except pk.PasskeyError as e:
+            log.info("加手机前的通行密钥确认不成功:%s", e)
+            return failed(s.pid, request, "stepup_passkey")
+        await asyncio.to_thread(auth.passkey_used, s.pid, hit[1], count)
+        s.stepup_until = time.monotonic() + STEPUP_S
+        auth.record(s.pid, "stepup", "passkey", None, source_of(request))
+        return {"ok": True, "stepupLeft": stepup_left(s)}
+
+    def make_code_or_none(key: str, ticket: bool = False) -> str | None:
+        try:
+            return st.make_code(key, ticket)
+        except ValueError as e:                        # 碰头点没配(前门没读到 link.env)
+            log.warning("做不了设备码:%s", e)
+            return None
+
+    @app.post("/api/phones/ticket")
+    async def phones_ticket(request: Request):
+        """方式二:开一张申请门票。门票本身不是钥匙,批准时才要再过一道。"""
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        close_pending(s.pid)
+        dev, key = registry.add_ticket(s.pid, pp.TICKET_S)
+        code = make_code_or_none(key, ticket=True)
+        if code is None:
+            registry.revoke_device(dev.id)
+            return err(503, "no_link_settings")
+        phone_pairs.open(s.pid, dev.id, dev.claim_by)
+        log.info("网页上开了一张加手机的门票(%s)", s.pid[:8])
+        return {"qr": qr_uri(code), "until": int(dev.claim_by * 1000)}
+
+    @app.post("/api/phones/approve")
+    async def phones_approve(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        if stepup_left(s) <= 0:
+            return err(403, "stepup_needed")
+        o = await body(request)
+        made: list = []
+
+        def code_for(r):
+            dev, key = registry.add_device(s.pid, unique_name(s.pid, r.name), claim_within_s=WEB_CODE_S)
+            code = make_code_or_none(key)
+            if code is None:
+                registry.revoke_device(dev.id)
+                raise ValueError("no_link_settings")
+            made.append(dev)
+            return code, dev.id
+        try:
+            r = phone_pairs.approve(s.pid, str(o.get("requestId") or "")[:40], code_for)
+        except ValueError as e:
+            return err(409 if str(e) in ("not_ready", "no_request") else 503, str(e))
+        tell_owner(s.pid, made[0].name, f"request {r.model}".strip(), request)
+        log.info("网页上批准了一部手机(%s)", s.pid[:8])
+        return {"ok": True, "name": made[0].name}
+
+    @app.post("/api/phones/reject")
+    async def phones_reject(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        o = await body(request)
+        try:
+            phone_pairs.reject(s.pid, str(o.get("requestId") or "")[:40])
+        except ValueError:
+            return err(404, "no_request")
+        return {"ok": True}
+
+    @app.post("/api/phones/code")
+    async def phones_code(request: Request):
+        """方式一:直接显示设备码的二维码(要先再过一道;10 分钟、用一次)。"""
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        if stepup_left(s) <= 0:
+            return err(403, "stepup_needed")
+        o = await body(request)
+        close_pending(s.pid)
+        dev, key = registry.add_device(s.pid, unique_name(s.pid, str(o.get("name") or "")), claim_within_s=WEB_CODE_S)
+        code = make_code_or_none(key)
+        if code is None:
+            registry.revoke_device(dev.id)
+            return err(503, "no_link_settings")
+        web_codes[s.pid] = dev.id
+        tell_owner(s.pid, dev.name, "qr", request)
+        log.info("网页上显示了一个设备码(%s)", s.pid[:8])
+        return {"qr": qr_uri(code), "until": int(dev.claim_by * 1000), "name": dev.name}
+
+    @app.post("/api/phones/cancel")
+    async def phones_cancel(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        close_pending(s.pid)
+        return {"ok": True}
+
     @app.post("/api/logout")
     async def logout(request: Request):
-        sessions.pop(request.cookies.get(SESSION_COOKIE) or "", None)
+        gone = sessions.pop(request.cookies.get(SESSION_COOKIE) or "", None)
+        if gone is not None:
+            close_pending(gone.pid)                        # 登出:开着的门票、没用上的码一起作废
         resp = JSONResponse({"ok": True})
         resp.delete_cookie(SESSION_COOKIE, path="/")
         return resp
@@ -499,7 +730,7 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
                 "browser": d["browsers"][s.bid]["name"], "codesLeft": len(d["codes"]),
                 "hasArchive": archives.exists(s.pid), "tz": tz_of(s.pid), "idleS": IDLE_S,
                 "passkeys": len(d.get("passkeys") or {}),
-                "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout", "passkey"))][-20:]}
+                "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout", "passkey", "phone", "stepup"))][-20:]}
 
     @app.post("/api/ask")
     async def ask(request: Request):

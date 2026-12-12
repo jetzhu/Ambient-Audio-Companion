@@ -10,6 +10,8 @@ Before=aac-link.service
 
 [Service]
 WorkingDirectory=@DEST@
+# link.env 里的碰头点设置:网页上加手机时前门要用它做设备码(frontdoor.env 在后面,同名的以它为准)
+EnvironmentFile=-@DEST@/link.env
 EnvironmentFile=@DEST@/frontdoor.env
 ExecStart=@DEST@/.venv/bin/python -m aac_companion
 Restart=always

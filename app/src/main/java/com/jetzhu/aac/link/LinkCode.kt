@@ -44,6 +44,8 @@ class LinkCode(
     /** 设备码里写着的电脑实例 id 和名字(直连码里没有) */
     val computerId: String? = null,
     val computerName: String? = null,
+    /** 网页上「让新手机来申请」开的门票("p":1):只能拿来申请加手机,电脑上批准以后才换成真的设备码 */
+    val pairTicket: Boolean = false,
 ) {
     /** 设备 id:两头各自从钥匙算出来(household.device_id_of) */
     fun deviceId(): String = Sealing.hex(derive("device/id")).take(32)
@@ -70,6 +72,7 @@ class LinkCode(
         @SerialName("f") val stunOwn: List<String> = emptyList(),
         @SerialName("c") val computerId: String? = null,
         @SerialName("n") val computerName: String? = null,
+        @SerialName("p") val pair: Int? = null,
     )
 
     companion object {
@@ -109,7 +112,8 @@ class LinkCode(
                 val invite = wire.invite?.trim()?.takeIf { INVITE.matches(it) }
                 val computerId = wire.computerId?.trim()?.takeIf { version == 2 && it.matches(Regex("[0-9a-f]{8,64}")) }
                 val computerName = wire.computerName?.trim()?.take(60)?.takeIf { version == 2 && it.isNotEmpty() }
-                LinkCode(url.toString().trimEnd('/'), wire.secret, stun, invite, stunOwn, version, computerId, computerName)
+                LinkCode(url.toString().trimEnd('/'), wire.secret, stun, invite, stunOwn, version, computerId, computerName,
+                    pairTicket = version == 2 && wire.pair == 1)
             } catch (e: Exception) { // 不是 base64 / 不是 JSON
                 null
             }

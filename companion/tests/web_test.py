@@ -595,11 +595,150 @@ def test_passkey() -> None:
               "妈妈".encode() not in (d / "web" / f"{mom.id}.sealed").read_bytes())
 
 
+def test_phones() -> None:
+    """网页上加手机(HH-22):门票只许申请、数字比对、再过一道才批、设备码封给那部手机、方式一的二维码。"""
+    print("网页上加手机")
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from fastapi.testclient import TestClient
+
+    from aac_companion import phone_pairing as pp
+    from aac_companion.config import load
+    from aac_companion.household import KIND_TICKET, Registry, http_token_of
+    from aac_companion.link import linkcode
+    from aac_companion.server import create_app
+    from aac_companion.web import create_web_app
+
+    # 和手机那头(PairCryptoTest.kt)对同一组样本
+    pub0, np0, nc0 = bytes(range(32)), bytes(range(100, 116)), bytes(range(200, 216))
+    check("承诺和数字:和手机一样的样本", pp.commitment(pub0, np0).hex() ==
+          "db28044a818f6898d4a2ac217b6557892bd89578641a79b1f42d14ccbe602064" and pp.number(pub0, np0, nc0) == "508995")
+    seven = X25519PrivateKey.from_private_bytes(bytes([7] * 32))
+    check("封起来的设备码:手机那头的样本拆得开", pp.open_sealed(
+        {"epk": "2pTaa98Yoc3M_4wwtb0f-wz56bS6V9TYXLk3aLCtUxM", "nonce": "ZL17XDqKTnCbmEn5",
+         "ct": "ppfGjt3hKlu8V5kJoiPL6g8Gi38q6PNCLsI5irCTfvrNMA"}, seven) == "aaclink2.test-code")
+
+    os.environ["AAC_LINK_MAILBOX"] = "https://mp.example.org/aac-mailbox"
+    os.environ["AAC_COMPANION_NOTES"] = "0"
+    d = Path(tempfile.mkdtemp(prefix="aac-phones-"))
+    reg = Registry(d, computer_name="测试电脑")
+    mom, dad = reg.add_person("妈妈"), reg.add_person("爸爸")
+    _, mk = reg.add_device(mom.id, "妈妈的手机")
+    _, dk = reg.add_device(dad.id, "爸爸的手机")
+    M = {"Authorization": f"Bearer {http_token_of(mk)}"}
+    salt = b64(os.urandom(16))
+    PW = "correct horse battery staple"
+    verifier = hashlib.sha256(base64.urlsafe_b64decode(auth_of(PW, salt, wa.KDF) + "==")).hexdigest()
+    codes = [wa.new_code() for _ in range(wa.CODES)]
+    X = {"X-AAC": "1"}
+
+    def phone_keys():
+        priv = X25519PrivateKey.generate()
+        return priv, priv.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw), os.urandom(16)
+
+    with TestClient(create_app(load(d), registry=reg)) as c:
+        c.post("/v1/web/set", headers=M, json={"enabled": True, "password": {"salt": salt, "kdf": wa.KDF, "verifier": verifier},
+                                               "codes": [wa.code_hash(wa.normalize_code(x)) for x in codes]})
+        web = create_web_app(c.app, 8770)
+        w = TestClient(web, base_url=f"http://{HOST}")
+        check("登录", w.post("/api/login/code", headers=X, json={"name": "妈妈", "code": codes[0]}).status_code == 200)
+        ph = w.get("/api/phones").json()
+        check("「手机」页:列出自己的手机,一开始没过那一道", [x["name"] for x in ph["phones"]] == ["妈妈的手机"] and ph["stepupLeft"] == 0)
+        check("没登录看不到", TestClient(web, base_url=f"http://{HOST}").get("/api/phones").status_code == 401)
+
+        # ---- 方式二:门票 ----
+        r = w.post("/api/phones/ticket", headers=X).json()
+        check("开门票:给二维码(SVG)", r["qr"].startswith("data:image/svg+xml") and r["until"] > time.time() * 1000)
+        tk = [x for x in reg.devices.values() if x.kind == KIND_TICKET and x.active]
+        check("门票是名单里的一台临时设备", len(tk) == 1 and tk[0].person == mom.id)
+        T = {"Authorization": f"Bearer {http_token_of(tk[0].key)}"}
+        check("门票问不了别的:whoami 403", c.get("/v1/whoami", headers=T).status_code == 403)
+        check("……同步也不行", c.post("/v1/sync/hello", headers=T, json={}).status_code == 403)
+        check("正经设备走不了申请的口", c.post("/v1/pair/commit", headers=M, json={}).status_code == 403)
+
+        priv, pub, n_p = phone_keys()
+        r1 = c.post("/v1/pair/commit", headers=T, json={"name": "妈妈的新手机", "model": "Pixel 8",
+                                                         "commit": pp.b64(pp.commitment(pub, n_p))}).json()
+        bad = c.post("/v1/pair/reveal", headers=T, json={"requestId": r1["requestId"], "pub": pp.b64(pub), "np": pp.b64(os.urandom(16))})
+        check("亮出来的和承诺的对不上:不收", bad.status_code == 400)
+        r1 = c.post("/v1/pair/commit", headers=T, json={"name": "妈妈的新手机", "model": "Pixel 8",
+                                                         "commit": pp.b64(pp.commitment(pub, n_p))}).json()
+        rv = c.post("/v1/pair/reveal", headers=T, json={"requestId": r1["requestId"], "pub": pp.b64(pub), "np": pp.b64(n_p)}).json()
+        mine = pp.number(pub, n_p, pp.unb64(r1["nc"]))
+        check("两边算出同一个数字,带着电脑和成员的名字", rv["number"] == mine and rv["person"] == "妈妈" and rv["computer"])
+        # 拍到门票的人也来申请
+        _, epub, enp = phone_keys()
+        r2 = c.post("/v1/pair/commit", headers=T, json={"name": "别人", "model": "X", "commit": pp.b64(pp.commitment(epub, enp))}).json()
+        rv2 = c.post("/v1/pair/reveal", headers=T, json={"requestId": r2["requestId"], "pub": pp.b64(epub), "np": pp.b64(enp)}).json()
+        reqs = w.get("/api/phones").json()["requests"]
+        check("网页上列出申请:名字、型号、数字", {x["number"] for x in reqs} == {mine, rv2["number"]} and len(reqs) == 2)
+        check("没批之前:手机等着", c.post("/v1/pair/result", headers=T, json={"requestId": r1["requestId"]}).json()["state"] == "waiting")
+
+        check("没再过一道:批不了", w.post("/api/phones/approve", headers=X, json={"requestId": r1["requestId"]}).json()["error"] == "stepup_needed")
+        check("再过一道:错的抄写码不收", w.post("/api/phones/confirm", headers=X, json={"method": "code", "code": wa.new_code()}).status_code == 401)
+        web.state.auth._fails.clear()
+        ok = w.post("/api/phones/confirm", headers=X, json={"method": "code", "code": codes[1]}).json()
+        check("再过一道:抄写码(用掉一个)", ok["ok"] and ok["stepupLeft"] > 200 and ok["codesLeft"] == 8)
+        check("拒绝别人的申请", w.post("/api/phones/reject", headers=X, json={"requestId": r2["requestId"]}).json()["ok"])
+        check("被拒的那部手机知道", c.post("/v1/pair/result", headers=T, json={"requestId": r2["requestId"]}).json()["state"] == "rejected")
+        ap = w.post("/api/phones/approve", headers=X, json={"requestId": r1["requestId"]}).json()
+        check("批准", ap.get("ok") and ap["name"] == "妈妈的新手机")
+        res = c.post("/v1/pair/result", headers=T, json={"requestId": r1["requestId"]}).json()
+        code = pp.open_sealed(res["sealed"], priv)
+        key = linkcode.parse(code)["s"]
+        check("手机拿到封着的设备码,用自己的钥匙拆开", res["state"] == "approved" and code.startswith("aaclink2.")
+              and "p" not in linkcode.parse(code))
+        newdev = next(x for x in reg.devices.values() if x.name == "妈妈的新手机")
+        check("新设备算在妈妈名下,等着第一次连上来", newdev.person == mom.id and newdev.claim_by is not None)
+        check("批过一个以后门票不再收申请", c.post("/v1/pair/commit", headers=T, json={"name": "x", "model": "",
+              "commit": pp.b64(os.urandom(32))}).status_code == 409)
+        N = {"Authorization": f"Bearer {http_token_of(key + '=' * (-len(key) % 4))}"}
+        check("新手机用新钥匙连上来", c.get("/v1/whoami", headers=N).json()["person"] == "妈妈")
+        reg.refresh(force=True)
+        check("……连上以后门票作废", not reg.devices[tk[0].id].active)
+        log_ev = [e["event"] for e in c.post("/v1/web/status", headers=M).json()["log"]]
+        check("登录记录里有「加了手机」", "phone_added" in log_ev and "stepup" in log_ev)
+        page_ev = [e["event"] for e in w.get("/api/me").json()["log"]]
+        check("网页的登录记录里也看得到", "phone_added" in page_ev and "stepup" in page_ev)
+
+        # ---- 方式一:网页上直接显示设备码 ----
+        q = w.post("/api/phones/code", headers=X, json={"name": "妈妈的手机"}).json()
+        check("方式一:同名的自动加编号,给二维码", q["name"] == "妈妈的手机 (2)" and q["qr"].startswith("data:image/svg+xml"))
+        check("……网页上显示在等", w.get("/api/phones").json()["code"]["state"] == "waiting")
+        w.post("/api/phones/cancel", headers=X)
+        reg.refresh(force=True)
+        check("取消:这个码作废", not next(x for x in reg.devices.values() if x.name == "妈妈的手机 (2)").active)
+        for sess in web.state.sessions.values():
+            sess.stepup_until = 0
+        check("过了 5 分钟要再过一道", w.post("/api/phones/code", headers=X, json={"name": "x"}).json()["error"] == "stepup_needed")
+
+        # ---- 爸爸的会话碰不到妈妈的申请 ----
+        r = w.post("/api/phones/ticket", headers=X).json()
+        tk2 = [x for x in reg.devices.values() if x.kind == KIND_TICKET and x.active][0]
+        T2 = {"Authorization": f"Bearer {http_token_of(tk2.key)}"}
+        _, p3, n3 = phone_keys()
+        r3 = c.post("/v1/pair/commit", headers=T2, json={"name": "z", "model": "", "commit": pp.b64(pp.commitment(p3, n3))}).json()
+        c.post("/v1/pair/reveal", headers=T2, json={"requestId": r3["requestId"], "pub": pp.b64(p3), "np": pp.b64(n3)})
+        dad_codes = [wa.new_code() for _ in range(wa.CODES)]
+        D = {"Authorization": f"Bearer {http_token_of(dk)}"}
+        c.post("/v1/web/set", headers=D, json={"enabled": True, "password": {"salt": salt, "kdf": wa.KDF, "verifier": verifier},
+                                               "codes": [wa.code_hash(wa.normalize_code(x)) for x in dad_codes]})
+        wd = TestClient(web, base_url=f"http://{HOST}")
+        wd.post("/api/login/code", headers=X, json={"name": "爸爸", "code": dad_codes[0]})
+        wd.post("/api/phones/confirm", headers=X, json={"method": "code", "code": dad_codes[1]})
+        check("爸爸批不了妈妈那边的申请", wd.post("/api/phones/approve", headers=X, json={"requestId": r3["requestId"]}).status_code == 409)
+        w.post("/api/logout", headers=X)
+        reg.refresh(force=True)
+        check("妈妈登出:开着的门票作废", not reg.devices[tk2.id].active)
+    os.environ.pop("AAC_LINK_MAILBOX", None)
+
+
 def main() -> None:
     test_units()
     test_web()
     test_email()
     test_passkey()
+    test_phones()
     print(f"✅ 网页访问测试全部通过({passed} 项)")
 
 

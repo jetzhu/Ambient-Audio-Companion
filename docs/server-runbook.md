@@ -154,10 +154,30 @@ and takes them off the list. It first offers an export and asks you to type the 
 
 ---
 
+### 3.4 Adding a phone from the web page (no access to the PC)
+
+For when the PC is out of reach but you're signed in to the web page (§4). It only adds a phone for **the person who is signed in**.
+On the page, open the **Phones** tab.
+
+1. **Confirm once more.** A phone is a lasting key to the whole archive, so the password plus authenticator or email
+   code you signed in with isn't enough. Within 5 minutes before adding, confirm with one of:
+   - the 8-digit code from one of your phones (网页访问 → 在网页上加通行密钥: the same code);
+   - a written-down code (it gets used up);
+   - a passkey (only at the address where it was added).
+2. **Let the new phone ask (recommended).** The page shows a QR code that can only ask to join, valid 10 minutes.
+   On the new phone: 设置 → 我的电脑 → 扫码添加电脑, scan it. Both the phone and the page then show a 6-digit number.
+   **Approve only if they match.** Approving creates the phone's own device key and sends it to that phone encrypted;
+   the phone then adds the computer by itself. Seeing or photographing this QR code doesn't let anyone in.
+3. **Or show a connection QR code directly.** Quicker, but that code is a key: it's covered until you click to show it,
+   covers itself when you switch windows, and works once within 10 minutes. Don't share your screen while it's shown.
+
+Your other phones' sign-in list, and your email if set, get "加了手机". `devices list` on the PC shows the new phone like any other,
+and `devices revoke` removes it. Request codes nobody used are cancelled after 10 minutes, or when you sign out or press Cancel.
+
 ## 4. Web access (when the phone isn't at hand)
 
 The page is at **http://localhost:8770** on the archive PC, and from your other devices at **https://\<pc\>.\<tailnet\>.ts.net:8770** once Tailscale is set up (§4.5).
-It can only read and ask. Nothing on it changes settings, forgets or erases.
+It reads and asks. The one thing it can change is adding a phone for the signed-in person (§3.4). Nothing on it changes settings, forgets or erases.
 
 **Each person sets their own sign-in on their phone:** 设置 → 我的电脑 → 网页访问.
 The owner of the PC can't set anyone's password and can't see it.
@@ -185,6 +205,7 @@ bash companion/link-service/install.sh admin people web <person> off    # switch
 
 - **Ask:** answers cite numbered sources. Click a source to see what was said around that moment, and listen while the audio is still kept.
 - **Notes:** browse notes and daily digests by day.
+- **Phones:** your phones, and adding another one (§3.4).
 - **Sign-ins:** recent sign-ins, and the card for adding a passkey.
 
 ### 4.2 Sender account for email codes (owner, once)

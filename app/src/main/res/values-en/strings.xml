@@ -540,6 +540,14 @@
     <string name="computer_cmd_copy">Copy</string>
     <string name="computer_cmd_share">Send to myself</string>
     <string name="computer_cmd_copied">Copied</string>
+    <string name="pair_asked">Asked the computer “%1$s” to add this phone for “%2$s”.</string>
+    <string name="pair_number_hint">Look at the number next to this request on the web page. If it is the same as below, press Approve there; if not, press Reject.</string>
+    <string name="pair_waiting">Waiting for approval on the web page… (within 10 minutes)</string>
+    <string name="pair_rejected">The request was rejected on the web page.</string>
+    <string name="pair_expired">The request expired. On the web page choose “Let the new phone ask” again and scan once more.</string>
+    <string name="pair_failed">The request could not be sent: %1$s</string>
+    <string name="web_ev_phone_added">Phone added</string>
+    <string name="web_ev_stepup">Confirmed before adding a phone</string>
     <string name="computer_step2">2. The computer shows a QR code. Scan it from here:</string>
     <string name="computer_step3">3. When the computer says \"已连上\" (connected) and this page shows the computer and your name, you are done. The QR code works once, for 15 minutes; if it expires, run it again on the computer.</string>
     <string name="computer_scan">Scan to add a computer</string>
@@ -707,7 +715,7 @@
     <string name="web_passkey_remove">Remove</string>
     <string name="web_passkey_add">Add a passkey on the web</string>
     <string name="web_passkey_code_title">Code for adding a passkey</string>
-    <string name="web_passkey_code_explain">On the computer, sign in to the web page (http://localhost:8770 or the Tailscale address, not 127.0.0.1; the passkey works only at the address where it is added), open \"Sign-ins\" and enter the code below under \"Add passkey\". It is valid for 10 minutes, adds one passkey, and stops working after 5 wrong tries.</string>
+    <string name="web_passkey_code_explain">On the computer, sign in to the web page (http://localhost:8770 or the Tailscale address, not 127.0.0.1; the passkey works only at the address where it is added), open \"Sign-ins\" and enter the code below under \"Add passkey\". It is valid for 10 minutes, adds one passkey, and stops working after 5 wrong tries. The same code also confirms adding a phone on the web page\'s Phones tab.</string>
     <string name="web_passkey_code_cancel">Cancel this code</string>
     <string name="web_passkey_code_done">Done</string>
     <string name="web_passkey_pending">A passkey code is still unused; it expires in about %1$d min.</string>
