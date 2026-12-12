@@ -82,6 +82,7 @@ object ApiKeyStore {
     private const val KEY_CONV_HOTWORD_ON = "conv_hotword_on"           // 唤醒词(CONV-18;开关在「对话」页上,默认关)
     private const val KEY_CONV_HOTWORDS = "conv_hotwords"               // 唤醒词表:一行一种识别器会写成的样子
     private const val KEY_CONV_ECHO_CANCEL = "conv_echo_cancel"         // 外放时开口打断(回声消除,C7;真机量过之前默认关)
+    private const val KEY_CONV_BARGE_IN = "conv_barge_in"               // AAC 说话时可以开口打断:自动(默认)/ 从不(C8)
     private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
@@ -390,6 +391,11 @@ object ApiKeyStore {
     fun isConvEchoCancel(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_ECHO_CANCEL, false)
 
     fun setConvEchoCancel(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_ECHO_CANCEL, on).apply() }
+
+    /** 开口打断:自动 = 戴耳机或者开着回声消除时可以(默认);关 = 从不,只能点「停」 */
+    fun isConvBargeIn(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_BARGE_IN, true)
+
+    fun setConvBargeIn(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_BARGE_IN, on).apply() }
 
     /** 唤醒词开着(默认关):录音期间任何人说出它都会开始对话,熄屏时也一样 */
     fun isConvHotWordOn(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_HOTWORD_ON, false)

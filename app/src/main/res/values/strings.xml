@@ -838,4 +838,6 @@
     <string name="set_conv_hotwords_hint">语音识别把唤醒词写成什么,就把那种写法加进来;不分大小写,空格和标点不算。开关在「对话」页上。</string>
     <string name="set_conv_echo">外放时可以开口打断(回声消除,试验)</string>
     <string name="set_conv_echo_hint">开着:AAC 从喇叭说话时照常听,开口就能打断它,旁人的话也照常有文字;存下的录音不受影响。关着:AAC 出声时不听,只能点「停」。下一次对话起生效。</string>
+    <string name="set_conv_barge">AAC 说话时可以开口打断</string>
+    <string name="set_conv_barge_hint">开着:戴耳机时(或开着下面的回声消除),在 AAC 念完之前开口,它就停下来听你说。关着:只能点「停」。拔掉耳机时 AAC 总是马上停下。</string>
 </resources>

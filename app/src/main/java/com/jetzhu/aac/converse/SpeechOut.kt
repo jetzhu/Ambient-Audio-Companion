@@ -67,8 +67,11 @@ object SpeechOut {
     /** 回声消除开着(C7):AAC 出声时识别照常,吃消过回声的那一份;闸不关 */
     @Volatile var echoCancelling = false
 
-    /** 这一帧(采集时刻 [atMs])是不是在 AAC 出声的时候(回声消除开着时永远不关闸) */
-    fun gated(atMs: Long): Boolean = !echoCancelling && playing(atMs)
+    /** 这一帧(采集时刻 [atMs])是不是在 AAC 出声的时候(回声消除开着、或者声音进耳机时不关闸) */
+    fun gated(atMs: Long): Boolean = !echoCancelling && !OutputRoute.private && playing(atMs)
+
+    /** 正在念的这一句是什么时候开始出声的;没在念 = 0 */
+    fun sentenceStartedAt(): Long = playingSince
 
     /** 这一刻 AAC 在不在出声(加尾音) */
     fun playing(atMs: Long): Boolean {
@@ -137,6 +140,8 @@ object SpeechOut {
     private var focus: AudioFocusRequest? = null
 
     private fun ensureWorker(app: Context) {
+        // 拔耳机就停(「念」按钮念的也一样)
+        try { OutputRoute.init(app) } catch (e: Exception) { Logger.w(TAG, "看出声设备出错: ${e.javaClass.simpleName}") }
         if (worker?.isActive == true) return
         worker = scope.launch {
             for (item in queue) {

@@ -838,4 +838,6 @@
     <string name="set_conv_hotwords_hint">Add however speech recognition writes the hot word; case, spaces and punctuation are ignored. The switch is on the Conversation page.</string>
     <string name="set_conv_echo">Interrupt by speaking on the loudspeaker (echo cancelling, trial)</string>
     <string name="set_conv_echo_hint">On: while AAC speaks from the loudspeaker it keeps listening, you can talk over it to interrupt, and other people still get live text; the saved recording is unchanged. Off: it stops listening while AAC speaks; tap Stop instead. Takes effect from the next conversation.</string>
+    <string name="set_conv_barge">Interrupt AAC by speaking</string>
+    <string name="set_conv_barge_hint">On: with headphones (or with echo cancelling below), start talking before AAC finishes and it stops to listen. Off: tap Stop instead. AAC always stops at once when headphones are unplugged.</string>
 </resources>

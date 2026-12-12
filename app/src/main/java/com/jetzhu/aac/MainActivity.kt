@@ -545,6 +545,11 @@ class MainActivity : ComponentActivity() {
                 //   --ez off true:停掉模拟
                 if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) { Logger.w(TAG, "conv_say: 只在模拟器上"); return true }
                 val feed = com.jetzhu.aac.audio.ConversationFeed
+                //   --ez phones true|false:当作戴着耳机(测 C8)
+                if (intent.hasExtra("phones")) {
+                    com.jetzhu.aac.converse.OutputRoute.debugForcePhones = intent.getBooleanExtra("phones", false)
+                    Logger.i(TAG, "conv_say: 当作戴耳机 ${com.jetzhu.aac.converse.OutputRoute.debugForcePhones}"); return true
+                }
                 //   --ez echo true|false:回声消除开关(下一次对话起)
                 if (intent.hasExtra("echo")) {
                     com.jetzhu.aac.query.ApiKeyStore.setConvEchoCancel(this, intent.getBooleanExtra("echo", false))

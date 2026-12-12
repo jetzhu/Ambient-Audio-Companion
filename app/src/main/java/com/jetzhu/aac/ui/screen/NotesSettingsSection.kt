@@ -185,6 +185,10 @@ private fun ConversationSettings(context: android.content.Context) {
     ConvSwitch(R.string.set_conv_locked, R.string.set_conv_locked_hint, lockedChatOnly, "conv_locked_chat_only") {
         ApiKeyStore.setConvLockedChatOnly(context, it); lockedChatOnly = it
     }
+    var barge by remember { mutableStateOf(ApiKeyStore.isConvBargeIn(context)) }
+    ConvSwitch(R.string.set_conv_barge, R.string.set_conv_barge_hint, barge, "conv_barge_in") {
+        ApiKeyStore.setConvBargeIn(context, it); barge = it
+    }
     var echo by remember { mutableStateOf(ApiKeyStore.isConvEchoCancel(context)) }
     ConvSwitch(R.string.set_conv_echo, R.string.set_conv_echo_hint, echo, "conv_echo_cancel") {
         ApiKeyStore.setConvEchoCancel(context, it); echo = it

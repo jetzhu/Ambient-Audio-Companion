@@ -187,6 +187,8 @@ object ConversationController {
         ConversationFeed.attach(sink)
         // 回声消除(C7):开着时 AAC 出声也照常识别(吃消过回声的那一份),可以开口打断;关着时半双工
         val echoOn = ApiKeyStore.isConvEchoCancel(app)
+        OutputRoute.newConversation(app)
+        val bargeAllowed = ApiKeyStore.isConvBargeIn(app)
         val canceller = if (echoOn) EchoCanceller(PlaybackTap::fill) else null
         if (canceller != null) { ConversationFeed.setEchoStage(canceller); SpeechOut.echoCancelling = true }
         Logger.i(TAG, "对话开始,等识别器" + if (echoOn) "(回声消除开着)" else "")
@@ -252,15 +254,25 @@ object ConversationController {
                             scope.launch { ConversationFeed.flush(); ch.trySend(Event.FlushDone(supported = true, drop = true)) }
                             continue
                         }
-                        // 回声消除开着、回答已经出完、AAC 还在念:有人开口(而且说的不是 AAC 自己的话)就停下来听
-                        if (canceller != null && answering && !thinking && !collecting) {
+                        // 开着回声消除、或者 AAC 的声音进耳机,回答已经出完、AAC 还在念:有人开口(说的不是 AAC 自己的话)就停下来听
+                        if (bargeAllowed && (canceller != null || OutputRoute.private) && answering && !thinking && !collecting) {
                             detector.onVoice(e.speech, e.at)
-                            if (detector.started && bargeIn(lastInterim)) {
-                                Logger.i(TAG, "开口打断(回声衰减 ${"%.0f".format(canceller.erleDb)} dB)")
-                                writer?.onStopped()
-                                SpeechOut.stop()
-                                answering = false
-                                _state.value = State.Hearing(lastInterim)
+                            if (detector.started && EchoTextFilter.tokens(lastInterim).size >= 2) {
+                                val own = !bargeIn(lastInterim)
+                                val phones = canceller == null
+                                if (phones && own) {
+                                    // 戴着"耳机"却听到了 AAC 自己的话:其实是外放(蓝牙音箱之类),从现在起关闸
+                                    OutputRoute.onInterruptedOnPhones(0, ownWords = true)
+                                    detector.reset(); lastInterim = ""
+                                } else if (!own) {
+                                    val into = System.currentTimeMillis() - SpeechOut.sentenceStartedAt()
+                                    Logger.i(TAG, if (phones) "开口打断(耳机)" else "开口打断(回声衰减 ${"%.0f".format(canceller!!.erleDb)} dB)")
+                                    writer?.onStopped()
+                                    SpeechOut.stop()
+                                    answering = false
+                                    _state.value = State.Hearing(lastInterim)
+                                    if (phones) OutputRoute.onInterruptedOnPhones(into, ownWords = false)
+                                }
                             }
                             continue
                         }
