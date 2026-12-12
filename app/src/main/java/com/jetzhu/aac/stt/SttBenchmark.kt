@@ -204,6 +204,17 @@ object SttBenchmark {
         return out to sr
     }
 
+    /** 读 WAV 成单声道 16 位 PCM 的字节(给 AudioTrack 播,语音合成的文件用);读不了返回 null */
+    internal fun parseWavPcm16(file: File): Pair<ByteArray, Int>? {
+        val (pcm, sr) = parseWav(file) ?: return null
+        val out = ByteArray(pcm.size * 2)
+        for (i in pcm.indices) {
+            val v = (pcm[i] * 32768f).toInt().coerceIn(-32768, 32767)
+            out[2 * i] = (v and 0xFF).toByte(); out[2 * i + 1] = (v shr 8).toByte()
+        }
+        return out to sr
+    }
+
     /**
      * 重采样到 16k。下采样(24k→16k)用**逐输出样本的源窗口均值**(box 低通)做抗混叠 —
      * 纯线性插值会把 8kHz 以上混叠折回,严重伤辅音(英文识别尤其),前一版 sherpa 英文乱码即此因。

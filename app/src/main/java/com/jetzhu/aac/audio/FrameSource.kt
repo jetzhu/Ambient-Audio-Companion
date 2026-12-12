@@ -32,13 +32,16 @@ object CaptureStats {
     val encoded = AtomicLong()
     val recognitionFed = AtomicLong()
     val recognitionDropped = AtomicLong()
+    /** AAC 自己出声时给识别的那一份换成了静音的帧数(半双工,第 8.2 节) */
+    val recognitionGated = AtomicLong()
 
     fun snapshot(): Map<String, Long> = mapOf(
         "captured" to captured.get(), "sourceDropped" to sourceDropped.get(), "encoded" to encoded.get(),
         "recognitionFed" to recognitionFed.get(), "recognitionDropped" to recognitionDropped.get(),
+        "recognitionGated" to recognitionGated.get(),
     )
 
-    fun reset() { listOf(captured, sourceDropped, encoded, recognitionFed, recognitionDropped).forEach { it.set(0) } }
+    fun reset() { listOf(captured, sourceDropped, encoded, recognitionFed, recognitionDropped, recognitionGated).forEach { it.set(0) } }
 }
 
 /**

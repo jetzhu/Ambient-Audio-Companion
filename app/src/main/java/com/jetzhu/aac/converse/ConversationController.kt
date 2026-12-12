@@ -80,7 +80,9 @@ object ConversationController {
     }
     val state: StateFlow<State> = _state.ro
 
-    val isOn: Boolean get() = _state.value.let { it is State.Listening || it is State.Hearing || it is State.Thinking || it is State.Speaking || it is State.Starting }
+    val isOn: Boolean get() = isOnState(_state.value)
+
+    fun isOnState(s: State): Boolean = s is State.Listening || s is State.Hearing || s is State.Thinking || s is State.Speaking || s is State.Starting
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private var job: Job? = null
@@ -91,7 +93,9 @@ object ConversationController {
         data class Interim(val text: String) : Event
         data class Sentence(val text: String) : Event
         data class FlushDone(val supported: Boolean, val drop: Boolean) : Event
-        data object AnswerDone : Event
+        data class AnswerDone(val answer: String?, val lookedUp: Boolean) : Event
+        data class Speaking(val on: Boolean) : Event
+        data object StopSpeaking : Event
         data object CaptureEnded : Event
         data object Tick : Event
         data object SendNow : Event
@@ -109,6 +113,7 @@ object ConversationController {
         if (!com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(app)) { _state.value = State.Unavailable(Why.NO_RECOGNISER); return false }
         if (!com.jetzhu.aac.query.LlmRouter.hasAnyProvider(app)) { _state.value = State.Unavailable(Why.NO_MODEL); return false }
         _state.value = State.Starting
+        SpeechOut.warm(app)
         val ch = Channel<Event>(Channel.UNLIMITED)
         events = ch
         job = scope.launch {
@@ -138,6 +143,9 @@ object ConversationController {
     /** 「不发这句」:这一轮不发给模型(这句话仍然在时间线里) */
     fun dropTurn() { events?.trySend(Event.DropTurn) }
 
+    /** 「停」:AAC 停下这段话,回到在听 */
+    fun stopSpeaking() { val ch = events; if (ch != null) ch.trySend(Event.StopSpeaking) else SpeechOut.stop() }
+
     private suspend fun run(app: Context, ch: Channel<Event>) {
         val sink = object : ConversationSink {
             override fun onVoice(speech: Boolean, atMs: Long) { ch.trySend(Event.Voice(speech, atMs)) }
@@ -150,6 +158,9 @@ object ConversationController {
         var lastInterim = ""
         var collecting = false      // 判了说完,等定稿
         var thinking = false
+        var answering = false      // 这一轮的回答还在念(或者排着)
+        var spoke = false
+        var chunker = SentenceChunker()
         var ignoreSentences = true  // 开始时先定稿一次:那之前环境里没说完的半句单独成段,不算进第一轮
         val startedAt = System.currentTimeMillis()
         var idleSince = startedAt
@@ -162,6 +173,7 @@ object ConversationController {
         var heardUpTo = 0L  // 识别器处理到的那一帧的采集时刻:10 秒的钟按它走,识别落后时钟也跟着慢
         var lastVoiceEventAt = 0L
         val ticker = scope.launch { while (isActive) { delay(200); ch.trySend(Event.Tick) } }
+        val speakingWatch = scope.launch { SpeechOut.speaking.collect { ch.trySend(Event.Speaking(it)) } }
 
         fun endTurn(drop: Boolean) {
             if (collecting) return
@@ -185,6 +197,19 @@ object ConversationController {
                         if (!thinking && !collecting && detector.started && e.text.isNotBlank()) _state.value = State.Hearing(e.text)
                     }
                     is Event.Sentence -> if (!ignoreSentences && !thinking && (detector.started || collecting)) sentences += e.text
+                    is Event.Speaking -> {
+                        if (e.on && (thinking || answering)) _state.value = State.Speaking
+                        if (!e.on && answering && !thinking) {
+                            // 这一轮念完了:10 秒的钟从最后一个样本播完起算
+                            answering = false
+                            idleSince = maxOf(SpeechOut.lastEndMs(), heardUpTo)
+                            backToListening()
+                        }
+                    }
+                    Event.StopSpeaking -> {
+                        SpeechOut.stop()
+                        Logger.i(TAG, "用户让 AAC 停下")
+                    }
                     is Event.Voice -> {
                         heardUpTo = e.at
                         lastVoiceEventAt = System.currentTimeMillis()
@@ -199,14 +224,14 @@ object ConversationController {
                             scope.launch { ConversationFeed.flush(); ch.trySend(Event.FlushDone(supported = true, drop = true)) }
                             continue
                         }
-                        if (thinking || collecting || ignoreSentences) continue
+                        if (thinking || answering || collecting || ignoreSentences) continue
                         when (detector.onVoice(e.speech, e.at)) {
                             TurnDetector.Verdict.ENDED -> endTurn(drop = false)
                             TurnDetector.Verdict.TOO_SHORT -> backToListening()
                             TurnDetector.Verdict.NONE -> if (detector.started && _state.value == State.Listening) _state.value = State.Hearing(lastInterim)
                         }
                     }
-                    Event.SendNow -> if (!thinking && (detector.started || lastInterim.isNotBlank())) endTurn(drop = false)
+                    Event.SendNow -> if (!thinking && !answering && (detector.started || lastInterim.isNotBlank())) endTurn(drop = false)
                     Event.DropTurn -> if (!thinking && (detector.started || lastInterim.isNotBlank())) endTurn(drop = true)
                     is Event.FlushDone -> {
                         if (ignoreSentences) { ignoreSentences = false; sentences.clear(); continue }
@@ -222,16 +247,48 @@ object ConversationController {
                         val locked = (app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
                         val recordsAllowed = !(locked && ApiKeyStore.isConvLockedChatOnly(app))
                         val t0 = System.currentTimeMillis()
-                        val sent = AskRunner.ask(app, text, spoken = true, recordsAllowed = recordsAllowed) {
+                        chunker = SentenceChunker()
+                        spoke = false
+                        val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
+                        val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(text) >= 0.3f
+                        var fillerSaid = false
+                        var firstSound = 0L
+                        val sent = AskRunner.ask(app, text, spoken = true, recordsAllowed = recordsAllowed,
+                            onProgress = { tool, partial ->
+                                // 要查记录:先说一句,等的时候不是一片沉默
+                                if (tool != null && !fillerSaid) {
+                                    fillerSaid = true
+                                    if (!textOnly) { SpeechOut.say(app, if (zh) "我查一下记录。" else "Let me check your records."); spoke = true }
+                                }
+                                // 回答边出边念;"来自记录的回答只显示文字"开着时等回答完了再看要不要念
+                                if (!textOnly && partial.isNotBlank()) for (sentence in chunker.feed(partial)) {
+                                    if (firstSound == 0L) { firstSound = System.currentTimeMillis(); Logger.i(TAG, "第一句开始排上(说完后 ${firstSound - t0} ms)") }
+                                    SpeechOut.say(app, sentence); spoke = true
+                                }
+                            },
+                        ) { r ->
                             Logger.i(TAG, "这一轮回答完了(${System.currentTimeMillis() - t0} ms)")
-                            ch.trySend(Event.AnswerDone)
+                            ch.trySend(Event.AnswerDone(r?.answer, r?.lookedUp == true))
                         }
                         if (!sent) { Logger.w(TAG, "正在回答别的问题,这一轮没发"); thinking = false; backToListening() }
                     }
-                    Event.AnswerDone -> {
+                    is Event.AnswerDone -> {
                         thinking = false
-                        idleSince = maxOf(heardUpTo, System.currentTimeMillis() - IDLE_LAG_GRACE_MS)
-                        backToListening()
+                        val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
+                        val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(e.answer ?: sentences.joinToString("")) >= 0.3f
+                        when {
+                            e.answer == null -> { SpeechOut.say(app, if (zh) "现在答不上来,请看屏幕上的说明。" else "I can't answer right now. See the screen for why."); spoke = true }
+                            textOnly && e.lookedUp -> {}
+                            textOnly -> { SentenceChunker().finish(e.answer).forEach { SpeechOut.say(app, it) }; spoke = true }
+                            else -> chunker.finish(e.answer).forEach { SpeechOut.say(app, it); spoke = true }
+                        }
+                        if (spoke && SpeechOut.speaking.value) {
+                            answering = true
+                            _state.value = State.Speaking
+                        } else {
+                            idleSince = maxOf(heardUpTo, System.currentTimeMillis() - IDLE_LAG_GRACE_MS)
+                            backToListening()
+                        }
                     }
                     Event.Tick -> {
                         val now = System.currentTimeMillis()
@@ -243,7 +300,7 @@ object ConversationController {
                             continue
                         }
                         // 没人在说、不在想:识别器听到的 10 秒里没人说话,就结束
-                        if (!thinking && !collecting && !detector.started && heardUpTo - idleSince >= IDLE_END_MS) {
+                        if (!thinking && !answering && !collecting && !detector.started && heardUpTo - idleSince >= IDLE_END_MS) {
                             finishNow(sink, ticker, EndReason.NO_SPEECH); return
                         }
                         // 识别器 30 秒没出一帧(卡住了):按墙钟结束
@@ -254,6 +311,7 @@ object ConversationController {
         } finally {
             ConversationFeed.detach(sink)
             ticker.cancel()
+            speakingWatch.cancel()
         }
     }
 
@@ -264,6 +322,7 @@ object ConversationController {
     }
 
     private fun finish(reason: EndReason) {
+        SpeechOut.stop()
         events?.close()
         events = null
         Logger.i(TAG, "对话结束:$reason")

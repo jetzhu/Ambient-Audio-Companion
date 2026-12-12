@@ -130,6 +130,42 @@ private fun ConversationSettings(context: android.content.Context) {
     Text(stringResource(R.string.set_conv_pause_hint), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(10.dp))
+    // 念回答(CONV-13):语速、手机上有没有离线语音、来自记录的回答只显示文字
+    var rate by remember { mutableStateOf(ApiKeyStore.getConvSpeechRate(context)) }
+    Text(stringResource(R.string.set_conv_rate), style = MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (r in ApiKeyStore.CONV_RATE_CHOICES) {
+            FilterChip(
+                selected = rate == r,
+                onClick = { ApiKeyStore.setConvSpeechRate(context, r); rate = r },
+                label = { Text(stringResource(R.string.set_conv_rate_x, r)) },
+            )
+        }
+    }
+    val voices by androidx.compose.runtime.produceState<Pair<Boolean, Boolean>?>(null) { value = com.jetzhu.aac.converse.SpeechOut.offlineVoices(context) }
+    voices?.let { (zh, en) ->
+        Text(
+            stringResource(R.string.set_conv_voices,
+                stringResource(if (zh) R.string.set_conv_voice_yes else R.string.set_conv_voice_no),
+                stringResource(if (en) R.string.set_conv_voice_yes else R.string.set_conv_voice_no)),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (zh && en) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("conv_voices"),
+        )
+        if (!zh || !en) {
+            androidx.compose.material3.TextButton(onClick = {
+                try {
+                    context.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {}
+            }) { Text(stringResource(R.string.set_conv_voice_settings)) }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    var recordsTextOnly by remember { mutableStateOf(ApiKeyStore.isConvRecordsTextOnly(context)) }
+    ConvSwitch(R.string.set_conv_records_text_only, R.string.set_conv_records_text_only_hint, recordsTextOnly, "conv_records_text_only") {
+        ApiKeyStore.setConvRecordsTextOnly(context, it); recordsTextOnly = it
+    }
+    Spacer(Modifier.height(10.dp))
     ConvSwitch(R.string.set_conv_start_on_open, R.string.set_conv_start_on_open_hint, startOnOpen, "conv_start_on_open") {
         ApiKeyStore.setConvStartOnOpen(context, it); startOnOpen = it
     }

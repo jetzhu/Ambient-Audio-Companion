@@ -243,7 +243,16 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit, onLookupAgain: 
                     Text(stringResource(R.string.conv_lookup_again), style = MaterialTheme.typography.labelSmall)
                 }
             }
-            AnsweredBy(turn)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { AnsweredBy(turn) }
+                // 「念」:把这一条念出来(CONV-13)
+                if (turn.answer.isNotBlank()) {
+                    val ctx = LocalContext.current
+                    TextButton(onClick = { com.jetzhu.aac.converse.SpeechOut.sayAll(ctx, turn.answer) }, modifier = Modifier.testTag("conv_read_aloud")) {
+                        Text(stringResource(R.string.conv_read_aloud), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
         }
     }
 }
@@ -512,6 +521,11 @@ private fun ConversationBar(onStart: () -> Unit) {
                             maxLines = 3,
                             modifier = Modifier.weight(1f).testTag("conv_state"),
                         )
+                        if (s == ConversationController.State.Speaking) {
+                            TextButton(onClick = { ConversationController.stopSpeaking() }, modifier = Modifier.testTag("conv_stop_speaking")) {
+                                Text(stringResource(R.string.conv_stop_speaking))
+                            }
+                        }
                         TextButton(onClick = { ConversationController.stop() }, modifier = Modifier.testTag("conv_end")) {
                             Text(stringResource(R.string.conv_end))
                         }

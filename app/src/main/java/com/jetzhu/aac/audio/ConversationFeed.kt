@@ -45,6 +45,12 @@ object ConversationFeed {
     /** null = 原样 */
     fun setEchoStage(stage: EchoStage?) { echoStage = stage ?: EchoStage.PASS_THROUGH }
 
+    /**
+     * AAC 自己出声的时候(第 8.2 节,半双工):给识别的那一份换成静音,对话和时间线的转写都不会把 AAC 的话当成有人说的。
+     * 由 [com.jetzhu.aac.converse.SpeechOut] 填上;参数是这一帧的采集时刻。
+     */
+    @Volatile var playbackGate: ((Long) -> Boolean)? = null
+
     /** 录音服务填上:在识别的那个线程上把在途的话定稿(最多晚一帧)。返回识别器支不支持 */
     @Volatile internal var flushHandler: (suspend () -> Boolean)? = null
 

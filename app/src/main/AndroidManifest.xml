@@ -34,6 +34,10 @@
     <!-- 连不上 Tailscale 里的地址时,要能看到并叫醒官方 Tailscale App(tailscale/TailscaleWake) -->
     <queries>
         <package android:name="com.tailscale.ipn" />
+        <!-- 念回答要连上手机的语音引擎(CONV-13):目标版本 Android 11 以上要声明,不然可能看不到引擎 -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <!--

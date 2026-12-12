@@ -77,6 +77,8 @@ object ApiKeyStore {
     private const val KEY_CONV_PAUSE = "conv_pause_ms"                  // 停顿多久算说完(CONV-4)
     private const val KEY_CONV_START_ON_OPEN = "conv_start_on_open"     // 进「对话」页就开始对话(默认关)
     private const val KEY_CONV_LOCKED_CHAT_ONLY = "conv_locked_chat_only" // 锁屏时只聊天,查记录要先解锁(默认关)
+    private const val KEY_CONV_RATE = "conv_speech_rate"                // 念回答的语速(CONV-13)
+    private const val KEY_CONV_RECORDS_TEXT_ONLY = "conv_records_text_only" // 来自记录的回答外放时只显示文字(默认关)
     private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
@@ -380,6 +382,19 @@ object ApiKeyStore {
     fun isConvStartOnOpen(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_START_ON_OPEN, false)
 
     fun setConvStartOnOpen(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_START_ON_OPEN, on).apply() }
+
+    /** 念回答的语速:0.8 到 1.5 倍 */
+    val CONV_RATE_CHOICES = listOf(0.8f, 1.0f, 1.2f, 1.5f)
+
+    fun getConvSpeechRate(context: Context): Float =
+        getPrefs(context).getFloat(KEY_CONV_RATE, 1.0f).takeIf { it in 0.5f..2.0f } ?: 1.0f
+
+    fun setConvSpeechRate(context: Context, rate: Float) { getPrefs(context).edit().putFloat(KEY_CONV_RATE, rate).apply() }
+
+    /** 来自记录的回答外放时只显示文字(CONV-13,jet 定的:默认关,也就是照念) */
+    fun isConvRecordsTextOnly(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_RECORDS_TEXT_ONLY, false)
+
+    fun setConvRecordsTextOnly(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_RECORDS_TEXT_ONLY, on).apply() }
 
     /** 锁屏时只聊天、查记录要先解锁(CONV-17,jet 2026-12-11:有这个设置,默认关) */
     fun isConvLockedChatOnly(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_LOCKED_CHAT_ONLY, false)

@@ -106,6 +106,7 @@ object AskRunner {
     fun ask(
         context: Context, question: String, spoken: Boolean = false, forceLookup: Boolean = false,
         recordsAllowed: Boolean = true,
+        onProgress: (tool: String?, partial: String) -> Unit = { _, _ -> },
         onDone: (AskResult?) -> Unit = {},
     ): Boolean {
         val q = question.trim()
@@ -119,7 +120,7 @@ object AskRunner {
                 val model = TurnModel(app)
                 val r = threadEngine(app, model).answer(s, q, spoken, forceLookup, recordsAllowed) { p ->
                     _running.value = Running(q, AskEngine.Progress(p.step, p.tool), p.partial, spoken)
-                    onPartial?.invoke(p.partial)
+                    try { onProgress(p.tool, p.partial) } catch (e: Exception) { Logger.w(TAG, "边出边给的回调出错: ${e.javaClass.simpleName}") }
                 }
                 val tagged = r.copy(
                     answeredBy = model.chosen?.let { AskModels.label(app, it) },
@@ -139,9 +140,6 @@ object AskRunner {
         }
         return true
     }
-
-    /** 回答边出边给的那一份(对话那边拿去一句一句念);null = 没人要 */
-    @Volatile var onPartial: ((String) -> Unit)? = null
 
     /** 同一个问题,一定先查记录,重答一遍(没查记录的回答旁边的「查记录再答」) */
     fun askAgainWithLookup(context: Context, turn: AskResult): Boolean = ask(context, turn.question, turn.spoken, forceLookup = true)

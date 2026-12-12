@@ -814,4 +814,14 @@
     <string name="set_conv_start_on_open_hint">关着时点「开始对话」或叫唤醒词才开始。</string>
     <string name="set_conv_locked">锁屏时只聊天,查记录要先解锁</string>
     <string name="set_conv_locked_hint">开着时,手机锁着就不查你的记录:旁边的人对着锁着的手机问,问不出你的事。</string>
+    <string name="conv_stop_speaking">停</string>
+    <string name="conv_read_aloud">念</string>
+    <string name="set_conv_rate">念回答的语速</string>
+    <string name="set_conv_rate_x">%1$.1f 倍</string>
+    <string name="set_conv_voices">手机上的离线语音:中文%1$s,英文%2$s。只用装在手机上的,文字不会发到网上去合成。</string>
+    <string name="set_conv_voice_yes">有</string>
+    <string name="set_conv_voice_no">没有(这种语言的回答只显示文字)</string>
+    <string name="set_conv_voice_settings">去系统里装语音</string>
+    <string name="set_conv_records_text_only">来自记录的回答外放时只显示文字</string>
+    <string name="set_conv_records_text_only_hint">开着时,查了你记录的回答不念出来,旁边的人听不到;不查记录的照念。</string>
 </resources>

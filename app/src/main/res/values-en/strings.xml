@@ -814,4 +814,14 @@
     <string name="set_conv_start_on_open_hint">When off, it starts from Start conversation or the hot word.</string>
     <string name="set_conv_locked">While locked, chat only; records need unlocking</string>
     <string name="set_conv_locked_hint">When on, a locked phone doesn\'t look in your records, so someone nearby can\'t get your records out of it.</string>
+    <string name="conv_stop_speaking">Stop</string>
+    <string name="conv_read_aloud">Read aloud</string>
+    <string name="set_conv_rate">Speaking rate</string>
+    <string name="set_conv_rate_x">%1$.1f×</string>
+    <string name="set_conv_voices">Offline voices on this phone: Chinese %1$s, English %2$s. Only voices installed on the phone are used; text is never sent online to be spoken.</string>
+    <string name="set_conv_voice_yes">yes</string>
+    <string name="set_conv_voice_no">none (answers in that language are shown as text only)</string>
+    <string name="set_conv_voice_settings">Install voices in system settings</string>
+    <string name="set_conv_records_text_only">Show answers from records as text only on the loudspeaker</string>
+    <string name="set_conv_records_text_only_hint">When on, answers that used your records aren\'t read aloud, so people nearby don\'t hear them; other answers still are.</string>
 </resources>

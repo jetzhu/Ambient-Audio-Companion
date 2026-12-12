@@ -967,7 +967,8 @@ class RecordingService : Service() {
                 for (f in ch) {
                     if (discard.get()) continue   // 作废了:排着队的帧不再喂
                     // 给识别那一份先过回声处理(没有对话时原样);录进时间线的不经过这里
-                    val pcm = try { ConversationFeed.echoStage.process(f.pcm, f.atMs) } catch (e: Throwable) { f.pcm }
+                    val pcm = if (ConversationFeed.playbackGate?.invoke(f.atMs) == true) { CaptureStats.recognitionGated.incrementAndGet(); FloatArray(f.pcm.size) }
+                        else try { ConversationFeed.echoStage.process(f.pcm, f.atMs) } catch (e: Throwable) { f.pcm }
                     CaptureStats.recognitionFed.incrementAndGet()
                     try { transcriber.feed(pcm) } catch (e: Throwable) { Logger.w(TAG, "feed 异常", e) }
                     // 有对话在听时:在处理过的这一份上算有没有人声,报给它(CONV-4)

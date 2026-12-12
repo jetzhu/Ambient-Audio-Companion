@@ -323,7 +323,8 @@ private fun formatElapsed(ms: Long): String {
 @Composable
 private fun ConversationLine() {
     val st by com.jetzhu.aac.converse.ConversationController.state.collectAsState()
-    if (!com.jetzhu.aac.converse.ConversationController.isOn) return
+    // 要从收集到的状态判断(读了它,状态变了这里才会重画)
+    if (!com.jetzhu.aac.converse.ConversationController.isOnState(st)) return
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Text(
             stringResource(R.string.conv_capsule, conversationStateText(st)),
