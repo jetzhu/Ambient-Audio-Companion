@@ -594,6 +594,71 @@ class MainActivity : ComponentActivity() {
                 Logger.i(TAG, "conv_say: 模拟中,排着 ${sayQueue.size} 句")
                 return true
             }
+            "tts_say" -> {
+                // 真手机也能用:让这台手机用自己的语音把一句话念出来(两台手机对测:一台问,另一台在对话里听)。
+                //   --es text <话,空格写成 _>;--ez stop true:立刻停。日志里只有字数,没有文字。
+                if (intent.getBooleanExtra("stop", false)) { com.jetzhu.aac.converse.SpeechOut.stop(); Logger.i(TAG, "tts_say: 停"); return true }
+                val text = intent.getStringExtra("text")?.replace('_', ' ')?.trim().orEmpty()
+                if (text.isEmpty()) { Logger.w(TAG, "tts_say: 没给 text"); return true }
+                com.jetzhu.aac.converse.SpeechOut.sayAll(applicationContext, text)
+                Logger.i(TAG, "tts_say: 排上 ${text.length} 个字")
+                return true
+            }
+            "tts_file" -> {
+                // 真手机也能用:用这台手机的离线语音把一句话合成成 files/<name>(WAV),给另一台没有离线语音的手机拿去放(两台手机对测)。
+                //   --es text <话,空格写成 _>  --es name <文件名,默认 tts_test.wav>。日志里只有字数和大小。
+                val text = intent.getStringExtra("text")?.replace('_', ' ')?.trim().orEmpty()
+                val name = java.io.File(intent.getStringExtra("name") ?: "tts_test.wav").name
+                if (text.isEmpty()) { Logger.w(TAG, "tts_file: 没给 text"); return true }
+                val app = applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                    val ready = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                    val t = android.speech.tts.TextToSpeech(app) { ready.complete(it == android.speech.tts.TextToSpeech.SUCCESS) }
+                    try {
+                        if (!ready.await()) { Logger.w(TAG, "tts_file: 语音引擎起不来"); return@launch }
+                        val chinese = text.count { it.code in 0x4E00..0x9FFF } * 2 > text.length
+                        val v = com.jetzhu.aac.converse.SpeechOut.offlineVoice(t, chinese)
+                        if (v == null) { Logger.w(TAG, "tts_file: 没有离线语音"); return@launch }
+                        t.voice = v
+                        val out = java.io.File(app.filesDir, name)
+                        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                            override fun onStart(id: String?) {}
+                            override fun onDone(id: String?) { done.complete(true) }
+                            @Deprecated("deprecated") override fun onError(id: String?) { done.complete(false) }
+                            override fun onError(id: String?, code: Int) { done.complete(false) }
+                        })
+                        t.synthesizeToFile(text, android.os.Bundle(), out, "tts_file")
+                        val ok = kotlinx.coroutines.withTimeoutOrNull(20_000) { done.await() } ?: false
+                        Logger.i(TAG, "tts_file: ${if (ok) "好了" else "没合成出来"},${text.length} 个字,${out.length()} 字节")
+                    } finally { t.shutdown() }
+                }
+                return true
+            }
+            "play_wav" -> {
+                // 真手机也能用:从喇叭放 files/<wav>(两台手机对测:这台放,另一台在对话里听)。不给 wav = App 自带的 test/jfk.wav。
+                //   音量用系统的媒体音量,这里不改。日志里只有时长。
+                val name = intent.getStringExtra("wav")?.let { java.io.File(it).name }
+                val mp = android.media.MediaPlayer()
+                try {
+                    mp.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    if (name != null) mp.setDataSource(java.io.File(filesDir, name).absolutePath)
+                    else assets.openFd("test/jfk.wav").use { mp.setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+                    mp.setOnCompletionListener { Logger.i(TAG, "play_wav: 放完了"); it.release() }
+                    mp.prepare()
+                    mp.start()
+                    Logger.i(TAG, "play_wav: 开始放(${mp.duration} ms)")
+                } catch (e: Exception) {
+                    Logger.w(TAG, "play_wav: 放不了 ${e.javaClass.simpleName}"); mp.release()
+                }
+                return true
+            }
+            "hw_test" -> {
+                // 真手机也能用:唤醒词临时开着 --ei secs 秒(默认 30),只在内存里,到时按设置恢复;期间很短的定稿句写进日志(看放的测试声音认成了什么)
+                com.jetzhu.aac.converse.HotWordWatch.debugForce(this, intent.getIntExtra("secs", 30) * 1000L)
+                return true
+            }
             "conv_stop" -> {
                 com.jetzhu.aac.converse.ConversationController.stop()
                 Logger.i(TAG, "conv_stop")

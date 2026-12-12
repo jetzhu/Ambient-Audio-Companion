@@ -17,6 +17,10 @@ class HotWordTest {
         assertTrue(hw.find("嗯 EA-Vision") != null)
         assertNull(hw.find("我们的愿景 vision 很重要"))
         assertNull(hw.find("eave is on"))
+        // Pixel 上实测的写法(2026-12-12):"ANY VISIONWHAT TIME IS",后面的话和它粘在一起
+        assertTrue(hw.find("ANY VISIONWHAT TIME IS") != null)
+        assertEquals("WHAT TIME IS", hw.stripLeading("ANY VISION WHAT TIME IS"))
+        assertNull(hw.find("VISION WHAT IS THE CAPITAL"))
     }
 
     @Test
