@@ -130,6 +130,18 @@ private fun ConversationSettings(context: android.content.Context) {
     Text(stringResource(R.string.set_conv_pause_hint), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(10.dp))
+    // 唤醒词表(CONV-18):开关在「对话」页上;这里只改"识别器会写成的样子",一行一种
+    var words by remember { mutableStateOf(ApiKeyStore.getConvHotWords(context)) }
+    Text(stringResource(R.string.set_conv_hotwords), style = MaterialTheme.typography.bodyMedium)
+    androidx.compose.material3.OutlinedTextField(
+        value = words,
+        onValueChange = { words = it; ApiKeyStore.setConvHotWords(context, it); com.jetzhu.aac.converse.HotWordWatch.refresh(context) },
+        minLines = 3, maxLines = 6,
+        modifier = Modifier.fillMaxWidth().testTag("conv_hotwords"),
+    )
+    Text(stringResource(R.string.set_conv_hotwords_hint), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(10.dp))
     // 念回答(CONV-13):语速、手机上有没有离线语音、来自记录的回答只显示文字
     var rate by remember { mutableStateOf(ApiKeyStore.getConvSpeechRate(context)) }
     Text(stringResource(R.string.set_conv_rate), style = MaterialTheme.typography.bodyMedium)

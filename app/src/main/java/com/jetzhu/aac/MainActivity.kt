@@ -557,6 +557,7 @@ class MainActivity : ComponentActivity() {
                         val s = said
                         said = null
                         if (s != null) feed.listener?.onSentence(s, System.currentTimeMillis() - 2000, System.currentTimeMillis())
+                        if (s != null) feed.hotWord?.onSentence(s, System.currentTimeMillis() - 2000, System.currentTimeMillis())
                         true
                     }
                     while (true) {
@@ -571,10 +572,13 @@ class MainActivity : ComponentActivity() {
                         Logger.i(TAG, "conv_say: 开始说(${ms} ms)")
                         for (i in 1..frames) {
                             feed.listener?.onInterim(text.take((text.length * i + frames - 1) / frames))
+                            feed.hotWord?.onInterim(text.take((text.length * i + frames - 1) / frames))
                             feed.listener?.onVoice(true, System.currentTimeMillis())
                             kotlinx.coroutines.delay(100)
                         }
                         said = text
+                        // 没在对话:没人来定稿,说完过一会儿自己定稿(给唤醒词看完整的一句)
+                        if (feed.listener == null) { kotlinx.coroutines.delay(600); feed.simulatedFlush?.invoke() }
                     }
                 }
                 Logger.i(TAG, "conv_say: 模拟中,排着 ${sayQueue.size} 句")

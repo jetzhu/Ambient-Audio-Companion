@@ -27,6 +27,12 @@ object ConversationFeed {
     /** 录音服务往这里推;模拟器上模拟说话时([simulating])录音那一路不推,由测试来推 */
     val sink: ConversationSink? get() = if (simulating) null else attached
 
+    /** 唤醒词(CONV-18):不管有没有在对话,开着时收在途文字和定稿的句子 */
+    @Volatile var hotWord: ConversationSink? = null
+
+    /** 给唤醒词的(模拟说话时录音那一路不推,由测试来推) */
+    val hotWordSink: ConversationSink? get() = if (simulating) null else hotWord
+
     /** 对话自己接的那个(模拟说话时测试往它推) */
     val listener: ConversationSink? get() = attached
 

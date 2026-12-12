@@ -107,7 +107,7 @@ object ConversationController {
      * 开始对话。没在录就先开始录音(和时间线上的按钮同一条路;麦克风权限由界面先要),暂停着就恢复。
      * 返回开始了没有(已经在对话、用不了时 false)。
      */
-    fun start(context: Context): Boolean {
+    fun start(context: Context, byHotWord: Boolean = false): Boolean {
         if (isOn) return false
         val app = context.applicationContext
         if (!com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(app)) { _state.value = State.Unavailable(Why.NO_RECOGNISER); return false }
@@ -125,7 +125,7 @@ object ConversationController {
             }
             val recording = withTimeoutOrNull(15_000) { RecordingController.state.first { it is RecordingState.Recording } }
             if (recording == null) { finish(EndReason.NOT_RECORDING); return@launch }
-            run(app, ch)
+            run(app, ch, byHotWord)
         }
         return true
     }
@@ -152,7 +152,7 @@ object ConversationController {
 
     fun stopSpeaking() { val ch = events; if (ch != null) ch.trySend(Event.StopSpeaking) else SpeechOut.stop() }
 
-    private suspend fun run(app: Context, ch: Channel<Event>) {
+    private suspend fun run(app: Context, ch: Channel<Event>, byHotWord: Boolean = false) {
         val sink = object : ConversationSink {
             override fun onVoice(speech: Boolean, atMs: Long) { ch.trySend(Event.Voice(speech, atMs)) }
             override fun onInterim(text: String) { ch.trySend(Event.Interim(text)) }
@@ -169,7 +169,9 @@ object ConversationController {
         var chunker = SentenceChunker()
         var writer: AssistantTurnWriter? = null   // 这一轮 AAC 说的话,边念边记(CONV-7)
         var turnSpan: Pair<Long, Long>? = null
-        var ignoreSentences = true  // 开始时先定稿一次:那之前环境里没说完的半句单独成段,不算进第一轮
+        // 开始时先定稿一次:那之前环境里没说完的半句单独成段,不算进第一轮。
+        // 由唤醒词开始的除外:这个人可能还在接着说("EA Vision,明天几点开会"),那句话就是第一轮
+        var ignoreSentences = !byHotWord
         val startedAt = System.currentTimeMillis()
         var idleSince = startedAt
         var screenOffMs = 0L
@@ -229,6 +231,12 @@ object ConversationController {
                             Logger.i(TAG, "在听了(等了 ${System.currentTimeMillis() - startedAt} ms)")
                             beep(start = true)
                             _state.value = State.Listening
+                            if (byHotWord) {
+                                // 叫完唤醒词还在接着说:不定稿,这一帧照常算
+                                detector.onVoice(e.speech, e.at)
+                                if (detector.started) _state.value = State.Hearing(lastInterim)
+                                continue
+                            }
                             // 先定稿一次:开始之前环境里没说完的半句单独成段,不算进第一轮
                             scope.launch { ConversationFeed.flush(); ch.trySend(Event.FlushDone(supported = true, drop = true)) }
                             continue
@@ -246,7 +254,8 @@ object ConversationController {
                         if (ignoreSentences) { ignoreSentences = false; sentences.clear(); continue }
                         collecting = false
                         turnSpan = detector.turnSpan ?: turnSpan
-                        val text = (if (e.supported) sentences.joinToString(" ") else lastInterim).trim()
+                        // 唤醒词本身不发给模型(转写里照原样留着)
+                        val text = HotWordWatch.strip((if (e.supported) sentences.joinToString(" ") else lastInterim).trim()).trim()
                         if (e.drop || !TurnDetector.enoughText(text)) {
                             Logger.i(TAG, if (e.drop) "这一轮不发(用户点了不发)" else "这一轮太短,不算")
                             backToListening()

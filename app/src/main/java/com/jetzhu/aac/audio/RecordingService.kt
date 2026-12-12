@@ -948,6 +948,9 @@ class RecordingService : Service() {
                     if (!seg.pending && seg.text.isNotBlank()) ConversationFeed.sink?.let { s ->
                         try { s.onSentence(seg.text, sessionStartMs + seg.startMs, sessionStartMs + seg.endMs) } catch (e: Throwable) { Logger.w(TAG, "对话收句子出错", e) }
                     }
+                    if (!seg.pending && seg.text.isNotBlank()) ConversationFeed.hotWordSink?.let { s ->
+                        try { s.onSentence(seg.text, sessionStartMs + seg.startMs, sessionStartMs + seg.endMs) } catch (e: Throwable) { Logger.w(TAG, "唤醒词收句子出错", e) }
+                    }
                 }
             }
             // 实时行:在途假设推给 UI(不入库),也给对话
@@ -955,6 +958,7 @@ class RecordingService : Service() {
                 if (!discard.get()) {
                     RecordingController.updateInterim(it)
                     ConversationFeed.sink?.let { s -> try { s.onInterim(it) } catch (e: Throwable) { Logger.w(TAG, "对话收在途文字出错", e) } }
+                    ConversationFeed.hotWordSink?.let { s -> try { s.onInterim(it) } catch (e: Throwable) { Logger.w(TAG, "唤醒词收在途文字出错", e) } }
                 }
             }
             val transcriber = selectTranscriber(onSeg, onInterim) ?: run {

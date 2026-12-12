@@ -831,4 +831,9 @@
     <string name="consent_data_conv">⚠ 对话 — 开始对话后,每次你停下来,刚才这段话(需要时连同查到的记录片段)会自动发给所选的 AI,不用点。旁边的人说的话、电视里的话也会被当成问题。所选的模型没应答时,会按设置里的顺序换下一个;允许了云端模型时可能换到云端。回答的文字交给手机上的语音引擎去念(只用装在手机上的离线语音),旁边的人听得到,里面可能有记录里的内容。打开了唤醒词时,录音期间任何人说出它都会开始对话,熄屏、锁屏时也一样。AAC 说过的话会留在时间线里(标着 AAC),能被搜到、会写进笔记,连了电脑的一起交给电脑;忘掉一段时一起删。开始对话时如果没在录音,会开始录音</string>
     <string name="query_source_aac">AAC 以前说的</string>
     <string name="query_only_aac_sources">出处只有 AAC 自己以前的回答,不是记录里有人说的话。</string>
+    <string name="conv_hotword">唤醒词「EA Vision」</string>
+    <string name="conv_hotword_on_hint">开着:录音时有人说出它就开始对话,熄屏时也一样。谁的声音都算。</string>
+    <string name="conv_hotword_off_hint">关着:只有点上面的按钮才开始对话。</string>
+    <string name="set_conv_hotwords">唤醒词的写法(一行一种)</string>
+    <string name="set_conv_hotwords_hint">语音识别把唤醒词写成什么,就把那种写法加进来;不分大小写,空格和标点不算。开关在「对话」页上。</string>
 </resources>

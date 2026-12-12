@@ -36,6 +36,8 @@ class AacApplication : Application() {
         com.jetzhu.aac.sync.NetworkWatch.start(this)
         // 插上电就同步一次(交什么照样看网络)
         com.jetzhu.aac.sync.PowerWatch.start(this)
+        // 唤醒词(开着时;录音时看实时转写)
+        com.jetzhu.aac.converse.HotWordWatch.refresh(this)
         // 预热数据库,避免 Service 首次写入时阻塞
         appScope.launch {
             val db = AacDatabase.get(this@AacApplication)

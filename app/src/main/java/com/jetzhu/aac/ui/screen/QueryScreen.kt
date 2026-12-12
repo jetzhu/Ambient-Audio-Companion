@@ -515,6 +515,7 @@ private fun ConversationBar(onStart: () -> Unit) {
                         Text(stringResource(R.string.conv_start))
                     }
                     note?.let { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("conv_note")) }
+                    HotWordSwitch()
                 }
                 else -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -548,6 +549,28 @@ private fun ConversationBar(onStart: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** 唤醒词开关(CONV-18;jet 定的:就在「对话」页上,默认关) */
+@Composable
+private fun HotWordSwitch() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var on by remember { mutableStateOf(ApiKeyStore.isConvHotWordOn(context)) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.conv_hotword), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(if (on) R.string.conv_hotword_on_hint else R.string.conv_hotword_off_hint),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(
+            checked = on,
+            onCheckedChange = { v ->
+                ApiKeyStore.setConvHotWordOn(context, v); on = v
+                com.jetzhu.aac.converse.HotWordWatch.refresh(context)
+            },
+            modifier = Modifier.testTag("conv_hotword_switch"),
+        )
     }
 }
 

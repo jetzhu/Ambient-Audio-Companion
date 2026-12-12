@@ -79,6 +79,8 @@ object ApiKeyStore {
     private const val KEY_CONV_LOCKED_CHAT_ONLY = "conv_locked_chat_only" // 锁屏时只聊天,查记录要先解锁(默认关)
     private const val KEY_CONV_RATE = "conv_speech_rate"                // 念回答的语速(CONV-13)
     private const val KEY_CONV_RECORDS_TEXT_ONLY = "conv_records_text_only" // 来自记录的回答外放时只显示文字(默认关)
+    private const val KEY_CONV_HOTWORD_ON = "conv_hotword_on"           // 唤醒词(CONV-18;开关在「对话」页上,默认关)
+    private const val KEY_CONV_HOTWORDS = "conv_hotwords"               // 唤醒词表:一行一种识别器会写成的样子
     private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
     // 近端 PC companion(ADR-018,slice 2):配对换来的连接信息 + 开关
     private const val KEY_COMPANION_NAME = "companion_name"
@@ -382,6 +384,20 @@ object ApiKeyStore {
     fun isConvStartOnOpen(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_START_ON_OPEN, false)
 
     fun setConvStartOnOpen(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_START_ON_OPEN, on).apply() }
+
+    /** 唤醒词开着(默认关):录音期间任何人说出它都会开始对话,熄屏时也一样 */
+    fun isConvHotWordOn(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_HOTWORD_ON, false)
+
+    fun setConvHotWordOn(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_HOTWORD_ON, on).apply() }
+
+    /** 唤醒词表(一行一种写法);没改过是 [com.jetzhu.aac.converse.HotWord.DEFAULT] */
+    fun getConvHotWords(context: Context): String =
+        getPrefs(context).getString(KEY_CONV_HOTWORDS, null) ?: com.jetzhu.aac.converse.HotWord.DEFAULT.joinToString("\n")
+
+    fun setConvHotWords(context: Context, lines: String) {
+        val clean = com.jetzhu.aac.converse.HotWord.parse(lines)
+        getPrefs(context).edit().apply { if (clean.isEmpty()) remove(KEY_CONV_HOTWORDS) else putString(KEY_CONV_HOTWORDS, clean.joinToString("\n")) }.apply()
+    }
 
     /** 念回答的语速:0.8 到 1.5 倍 */
     val CONV_RATE_CHOICES = listOf(0.8f, 1.0f, 1.2f, 1.5f)

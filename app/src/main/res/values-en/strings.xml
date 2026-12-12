@@ -831,4 +831,9 @@
     <string name="consent_data_conv">⚠ Conversation — once a conversation is on, every time you pause, what you just said (with record excerpts when needed) is sent automatically to the chosen AI, without a tap. What people nearby or a TV say is taken as a question too. If the chosen model does not answer, the next one in the order set in Settings is tried; if you allow cloud models, that can be a cloud one. The answer text goes to the phone\u2019s speech engine (offline voices only) and is read aloud, so people nearby can hear it, including anything from your records. With the wake word on, anyone saying it while recording starts a conversation, also with the screen off or locked. What AAC said stays in the timeline (marked AAC), can be searched, goes into notes, and goes to your computer if one is connected; forgetting a span removes it too. Starting a conversation starts recording if it was off</string>
     <string name="query_source_aac">What AAC said earlier</string>
     <string name="query_only_aac_sources">The only sources are AAC\'s own earlier answers, not anything said in your records.</string>
+    <string name="conv_hotword">Hot word "EA Vision"</string>
+    <string name="conv_hotword_on_hint">On: while recording, anyone saying it starts a conversation, even with the screen off.</string>
+    <string name="conv_hotword_off_hint">Off: a conversation starts only from the button above.</string>
+    <string name="set_conv_hotwords">Hot word spellings (one per line)</string>
+    <string name="set_conv_hotwords_hint">Add however speech recognition writes the hot word; case, spaces and punctuation are ignored. The switch is on the Conversation page.</string>
 </resources>
