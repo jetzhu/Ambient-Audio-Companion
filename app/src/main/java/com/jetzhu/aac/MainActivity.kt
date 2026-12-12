@@ -731,8 +731,9 @@ class MainActivity : ComponentActivity() {
                 val before = intent.getIntExtra("before_ms", 3000); val after = intent.getIntExtra("after_ms", 5000)
                 val app = applicationContext
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    val t = java.time.LocalTime.parse(at)
-                    val atMs = java.time.LocalDate.now().atTime(t).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    // HH:MM:SS.mmm = 今天;也可以写 YYYY-MM-DDTHH:MM:SS.mmm
+                    val ldt = if ('T' in at) java.time.LocalDateTime.parse(at) else java.time.LocalDate.now().atTime(java.time.LocalTime.parse(at))
+                    val atMs = ldt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
                     val rec = com.jetzhu.aac.data.AacDatabase.get(app).recordingDao().findWithAudioAt(atMs)
                     if (rec == null) { Logger.w(TAG, "stt_rec: 这一刻没有音频"); return@launch }
                     val tmp = java.io.File(app.cacheDir, "stt_rec.ogg")
@@ -773,6 +774,16 @@ class MainActivity : ComponentActivity() {
                 com.jetzhu.aac.converse.ConversationController.stop()
                 Logger.i(TAG, "conv_stop")
                 return true
+            }
+            "hw_text" -> {
+                // 模拟器上:把一段字当成实时转写出来的交给唤醒词(测「试一试」和按读音比;模拟器的识别器跟不上实时)
+                //   --es text <字,空格写成 _>  --ez final true = 定稿句(默认在途)
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) { Logger.w(TAG, "hw_text: 只在模拟器上"); return true }
+                val t = (intent.getStringExtra("text") ?: "").replace('_', ' ')
+                val sink = com.jetzhu.aac.audio.ConversationFeed.hotWordSink
+                if (sink == null) { Logger.w(TAG, "hw_text: 唤醒词和试一试都没开"); return true }
+                if (intent.getBooleanExtra("final", false)) sink.onSentence(t, 0, 0) else sink.onInterim(t)
+                Logger.i(TAG, "hw_text: 交了 ${t.length} 个字")
             }
             "converse_feed" -> {
                 // 模拟器上:把一段 WAV 当成麦克风说的插进正在录的那一路(C0、第 16 节)。真手机上不做任何事。

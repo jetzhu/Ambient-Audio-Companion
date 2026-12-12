@@ -831,7 +831,7 @@
     <string name="consent_data_conv">⚠ 对话 — 开始对话后,每次你停下来,刚才这段话(需要时连同查到的记录片段)会自动发给所选的 AI,不用点。旁边的人说的话、电视里的话也会被当成问题。所选的模型没应答时,会按设置里的顺序换下一个;允许了云端模型时可能换到云端。回答的文字交给手机上的语音引擎去念(只用装在手机上的离线语音),旁边的人听得到,里面可能有记录里的内容。打开了唤醒词时,录音期间任何人说出它都会开始对话,熄屏、锁屏时也一样。AAC 说过的话会留在时间线里(标着 AAC),能被搜到、会写进笔记,连了电脑的一起交给电脑;忘掉一段时一起删。开始对话时如果没在录音,会开始录音</string>
     <string name="query_source_aac">AAC 以前说的</string>
     <string name="query_only_aac_sources">出处只有 AAC 自己以前的回答,不是记录里有人说的话。</string>
-    <string name="conv_hotword">唤醒词「Vision Vision」</string>
+    <string name="conv_hotword">唤醒词「%1$s」</string>
     <string name="conv_hotword_on_hint">开着:录音时有人说出它就开始对话,熄屏时也一样。谁的声音都算。</string>
     <string name="conv_hotword_off_hint">关着:只有点上面的按钮才开始对话。</string>
     <string name="set_conv_hotwords">唤醒词的写法(一行一种)</string>
@@ -840,4 +840,20 @@
     <string name="set_conv_echo_hint">开着:AAC 从喇叭说话时照常听,开口就能打断它,旁人的话也照常有文字;存下的录音不受影响。关着:AAC 出声时不听,只能点「停」。下一次对话起生效。</string>
     <string name="set_conv_barge">AAC 说话时可以开口打断</string>
     <string name="set_conv_barge_hint">开着:戴耳机时(或开着下面的回声消除),在 AAC 念完之前开口,它就停下来听你说。关着:只能点「停」。拔掉耳机时 AAC 总是马上停下。</string>
+    <string name="hw_try_button">试一试</string>
+    <string name="hw_try_title">试一试唤醒词</string>
+    <string name="hw_try_name">唤醒词</string>
+    <string name="hw_try_not_recording">要在录音时才听得到:先在「时间线」开始录音。</string>
+    <string name="hw_try_say">对着手机说三遍「%1$s」,每遍之间停一下。下面会显示听成了什么、算不算叫到了(这里叫到了不会开始对话)。</string>
+    <string name="hw_try_heard_none">听到:(还没有)</string>
+    <string name="hw_try_heard">听到:%1$s</string>
+    <string name="hw_try_hits">叫到了 %1$d 次</string>
+    <string name="hw_try_hit_exact">✓ 写法对上:%1$s</string>
+    <string name="hw_try_hit_sound">≈ 读音相近,也算:%1$s</string>
+    <string name="hw_try_add_hint">说了却没算上?把识别器写成的样子(可以改短一点)加进表:</string>
+    <string name="hw_try_add">加进表</string>
+    <string name="hw_try_added">加了:%1$s</string>
+    <string name="hw_try_done">好了</string>
+    <string name="set_conv_hotword_sound">读音相近也算</string>
+    <string name="set_conv_hotword_sound_hint">识别器写得不一样、但读起来差不多(比如 "Vision Visions")也算叫到了。关掉就只认表里的写法。</string>
 </resources>

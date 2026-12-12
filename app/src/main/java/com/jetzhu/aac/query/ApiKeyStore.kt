@@ -81,6 +81,7 @@ object ApiKeyStore {
     private const val KEY_CONV_RECORDS_TEXT_ONLY = "conv_records_text_only" // 来自记录的回答外放时只显示文字(默认关)
     private const val KEY_CONV_HOTWORD_ON = "conv_hotword_on"           // 唤醒词(CONV-18;开关在「对话」页上,默认关)
     private const val KEY_CONV_HOTWORDS = "conv_hotwords"               // 唤醒词表:一行一种识别器会写成的样子
+    private const val KEY_CONV_HOTWORD_SOUND = "conv_hotword_sound"     // 唤醒词读音相近也算(默认开)
     private const val KEY_CONV_ECHO_CANCEL = "conv_echo_cancel"         // 外放时开口打断(回声消除,C7;真机量过之前默认关)
     private const val KEY_CONV_BARGE_IN = "conv_barge_in"               // AAC 说话时可以开口打断:自动(默认)/ 从不(C8)
     private const val KEY_NOTES_CALLS = "notes_calls_day"               // 今天为写笔记问了几次模型("yyyy-MM-dd:次数")
@@ -405,6 +406,15 @@ object ApiKeyStore {
     /** 唤醒词表(一行一种写法);没改过是 [com.jetzhu.aac.converse.HotWord.DEFAULT] */
     fun getConvHotWords(context: Context): String =
         getPrefs(context).getString(KEY_CONV_HOTWORDS, null) ?: com.jetzhu.aac.converse.HotWord.DEFAULT.joinToString("\n")
+
+    /** 唤醒词写法不一样、读音相近也算(默认开;[com.jetzhu.aac.converse.SoundKey]) */
+    fun isConvHotWordSoundAlike(context: Context): Boolean = getPrefs(context).getBoolean(KEY_CONV_HOTWORD_SOUND, true)
+
+    fun setConvHotWordSoundAlike(context: Context, on: Boolean) { getPrefs(context).edit().putBoolean(KEY_CONV_HOTWORD_SOUND, on).apply() }
+
+    /** 唤醒词表的第一行(界面上显示的那个名字) */
+    fun getConvHotWordName(context: Context): String =
+        com.jetzhu.aac.converse.HotWord.parse(getConvHotWords(context)).firstOrNull() ?: com.jetzhu.aac.converse.HotWord.DEFAULT.first()
 
     fun setConvHotWords(context: Context, lines: String) {
         val clean = com.jetzhu.aac.converse.HotWord.parse(lines)

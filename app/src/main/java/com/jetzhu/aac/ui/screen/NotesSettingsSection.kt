@@ -141,6 +141,19 @@ private fun ConversationSettings(context: android.content.Context) {
     )
     Text(stringResource(R.string.set_conv_hotwords_hint), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var soundAlike by remember { mutableStateOf(ApiKeyStore.isConvHotWordSoundAlike(context)) }
+    androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.set_conv_hotword_sound), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.set_conv_hotword_sound_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(
+            checked = soundAlike,
+            onCheckedChange = { v -> ApiKeyStore.setConvHotWordSoundAlike(context, v); soundAlike = v; com.jetzhu.aac.converse.HotWordWatch.refresh(context) },
+            modifier = Modifier.testTag("conv_hotword_sound"),
+        )
+    }
     Spacer(Modifier.height(10.dp))
     // 念回答(CONV-13):语速、手机上有没有离线语音、来自记录的回答只显示文字
     var rate by remember { mutableStateOf(ApiKeyStore.getConvSpeechRate(context)) }

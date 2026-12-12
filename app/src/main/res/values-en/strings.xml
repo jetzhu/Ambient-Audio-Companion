@@ -831,7 +831,7 @@
     <string name="consent_data_conv">⚠ Conversation — once a conversation is on, every time you pause, what you just said (with record excerpts when needed) is sent automatically to the chosen AI, without a tap. What people nearby or a TV say is taken as a question too. If the chosen model does not answer, the next one in the order set in Settings is tried; if you allow cloud models, that can be a cloud one. The answer text goes to the phone\u2019s speech engine (offline voices only) and is read aloud, so people nearby can hear it, including anything from your records. With the wake word on, anyone saying it while recording starts a conversation, also with the screen off or locked. What AAC said stays in the timeline (marked AAC), can be searched, goes into notes, and goes to your computer if one is connected; forgetting a span removes it too. Starting a conversation starts recording if it was off</string>
     <string name="query_source_aac">What AAC said earlier</string>
     <string name="query_only_aac_sources">The only sources are AAC\'s own earlier answers, not anything said in your records.</string>
-    <string name="conv_hotword">Hot word "Vision Vision"</string>
+    <string name="conv_hotword">Hot word “%1$s”</string>
     <string name="conv_hotword_on_hint">On: while recording, anyone saying it starts a conversation, even with the screen off.</string>
     <string name="conv_hotword_off_hint">Off: a conversation starts only from the button above.</string>
     <string name="set_conv_hotwords">Hot word spellings (one per line)</string>
@@ -840,4 +840,20 @@
     <string name="set_conv_echo_hint">On: while AAC speaks from the loudspeaker it keeps listening, you can talk over it to interrupt, and other people still get live text; the saved recording is unchanged. Off: it stops listening while AAC speaks; tap Stop instead. Takes effect from the next conversation.</string>
     <string name="set_conv_barge">Interrupt AAC by speaking</string>
     <string name="set_conv_barge_hint">On: with headphones (or with echo cancelling below), start talking before AAC finishes and it stops to listen. Off: tap Stop instead. AAC always stops at once when headphones are unplugged.</string>
+    <string name="hw_try_button">Try it</string>
+    <string name="hw_try_title">Try the hot word</string>
+    <string name="hw_try_name">Hot word</string>
+    <string name="hw_try_not_recording">It can only hear while recording: start recording on the Timeline first.</string>
+    <string name="hw_try_say">Say “%1$s” to the phone three times, pausing in between. Below you see what was heard and whether it counted (it will not start a conversation here).</string>
+    <string name="hw_try_heard_none">Heard: (nothing yet)</string>
+    <string name="hw_try_heard">Heard: %1$s</string>
+    <string name="hw_try_hits">Counted %1$d times</string>
+    <string name="hw_try_hit_exact">✓ Spelling matched: %1$s</string>
+    <string name="hw_try_hit_sound">≈ Sounds alike, counted: %1$s</string>
+    <string name="hw_try_add_hint">Said it but it did not count? Add how it was written (shorten it if you like) to the list:</string>
+    <string name="hw_try_add">Add</string>
+    <string name="hw_try_added">Added: %1$s</string>
+    <string name="hw_try_done">Done</string>
+    <string name="set_conv_hotword_sound">Count sound-alikes</string>
+    <string name="set_conv_hotword_sound_hint">Count it when the recogniser writes something different that sounds almost the same (such as “Vision Visions”). Off: only spellings in the list count.</string>
 </resources>

@@ -557,11 +557,17 @@ private fun ConversationBar(onStart: () -> Unit) {
 private fun HotWordSwitch() {
     val context = androidx.compose.ui.platform.LocalContext.current
     var on by remember { mutableStateOf(ApiKeyStore.isConvHotWordOn(context)) }
+    var trying by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf(ApiKeyStore.getConvHotWordName(context)) }
+    if (trying) com.jetzhu.aac.ui.screen.HotWordTryDialog(onDismiss = { trying = false; name = ApiKeyStore.getConvHotWordName(context) })
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.conv_hotword), style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.conv_hotword, name), style = MaterialTheme.typography.bodyMedium)
             Text(stringResource(if (on) R.string.conv_hotword_on_hint else R.string.conv_hotword_off_hint),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = { trying = true }, modifier = Modifier.testTag("conv_hotword_try")) {
+            Text(stringResource(R.string.hw_try_button))
         }
         androidx.compose.material3.Switch(
             checked = on,
