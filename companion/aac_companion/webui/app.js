@@ -144,11 +144,18 @@ async function passkeyRegister(code) {
   if (o.status !== 200) return o;
   const pub = o.body.publicKey;
   let cred;
+  const make = withPrf => navigator.credentials.create({ publicKey: { ...pub, challenge: unb64url(pub.challenge),
+    user: { ...pub.user, id: unb64url(pub.user.id) },
+    excludeCredentials: (pub.excludeCredentials || []).map(c => ({ ...c, id: unb64url(c.id) })),
+    ...(withPrf ? { extensions: { prf: {} } } : {}) } });
   try {
-    cred = await navigator.credentials.create({ publicKey: { ...pub, challenge: unb64url(pub.challenge),
-      user: { ...pub.user, id: unb64url(pub.user.id) },
-      excludeCredentials: (pub.excludeCredentials || []).map(c => ({ ...c, id: unb64url(c.id) })),
-      extensions: { prf: {} } } });
+    try {
+      cred = await make(true);
+    } catch (e) {
+      // Windows Hello(Firefox、Edge 走系统那一套时)见到空的 prf 请求会回 UnknownError:不要 prf 再试一次
+      if (!e || (e.name !== "UnknownError" && e.name !== "NotSupportedError")) throw e;
+      cred = await make(false);
+    }
   } catch (e) { return { status: 0, body: { error: e && e.name === "InvalidStateError" ? "already_added" : "cancelled", why: e && e.name } }; }
   if (!cred || !cred.response.getPublicKey) return { status: 0, body: { error: "cancelled", why: "NoPublicKey" } };
   const r = cred.response;
