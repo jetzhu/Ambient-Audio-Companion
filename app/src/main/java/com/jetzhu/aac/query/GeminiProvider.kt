@@ -98,6 +98,38 @@ class GeminiProvider(
         }
     }
 
+    override val streams: Boolean get() = true
+
+    /** 流式(C9):`streamGenerateContent?alt=sse`,每行一个完整应答,取里面新出来的字;取消协程就断开 */
+    override suspend fun askStreaming(
+        systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        val useModel = model ?: defaultModel
+        val req = GeminiRequest(
+            systemInstruction = systemPrompt.takeIf { it.isNotBlank() }
+                ?.let { GeminiContent(parts = listOf(GeminiPart(it))) },
+            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(userMessage)))),
+            generationConfig = GenConfig(maxOutputTokens = maxTokens ?: this.maxTokens),
+        )
+        Logger.d(TAG, "请求(流式): model=$useModel, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        val httpReq = Request.Builder()
+            .url("$ENDPOINT_BASE/models/$useModel:streamGenerateContent?alt=sse")
+            .post(json.encodeToString(req).toRequestBody(JSON_MEDIA))
+            // 流式这条 key 放在头里,不放进地址(地址可能出现在报错和日志里)
+            .header("x-goog-api-key", apiKey)
+            .header("content-type", "application/json")
+            .build()
+        val stream = GeminiStream(onDelta)
+        val t0 = System.currentTimeMillis()
+        return when (val r = SseCall.run(http, httpReq, "Gemini API", TAG) { stream.data(it) }) {
+            is AacResult.Failure -> r
+            is AacResult.Success -> stream.finish()?.let { a ->
+                Logger.i(TAG, "回答 OK(流式,${System.currentTimeMillis() - t0}ms): len=${a.length}")
+                AacResult.Success(a)
+            } ?: AacResult.Failure(AacError.Unknown("Gemini API ${stream.why}"))
+        }
+    }
+
     companion object {
         private const val TAG = "GeminiProvider"
         private const val ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta"

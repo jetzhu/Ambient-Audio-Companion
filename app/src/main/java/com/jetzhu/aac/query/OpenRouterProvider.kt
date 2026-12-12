@@ -96,6 +96,33 @@ class OpenRouterProvider(
         }
     }
 
+    override val streams: Boolean get() = true
+
+    /** 流式(C9):OpenAI 那套 SSE,和自己的模型共用 [ChatStream];取消协程就断开 */
+    override suspend fun askStreaming(
+        systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        val useModel = model ?: defaultModel
+        Logger.d(TAG, "请求(流式): model=$useModel, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        val httpReq = Request.Builder()
+            .url(ENDPOINT)
+            .post(LocalChat.requestBody(useModel, maxTokens ?: this.maxTokens, systemPrompt, userMessage, stream = true).toRequestBody(JSON_MEDIA))
+            .header("Authorization", "Bearer $apiKey")
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream")
+            .header("HTTP-Referer", "https://github.com/jetzhu/aac-models")
+            .header("X-Title", "AAC")
+            .build()
+        val stream = ChatStream(onDelta)
+        val t0 = System.currentTimeMillis()
+        var answer: String? = null
+        val r = SseCall.bytes(http, httpReq, "OpenRouter API", TAG, { b, n -> stream.feed(b, 0, n) }, { answer = stream.finish() })
+        if (r is AacResult.Failure) return r
+        val a = answer ?: return AacResult.Failure(AacError.Unknown("OpenRouter API:${stream.why}"))
+        Logger.i(TAG, "回答 OK(流式,${System.currentTimeMillis() - t0}ms): len=${a.length}")
+        return AacResult.Success(a)
+    }
+
     companion object {
         private const val TAG = "OpenRouterProvider"
         private const val ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"

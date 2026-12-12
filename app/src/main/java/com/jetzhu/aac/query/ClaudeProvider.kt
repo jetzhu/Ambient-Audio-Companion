@@ -97,6 +97,39 @@ class ClaudeProvider(
         }
     }
 
+    override val streams: Boolean get() = true
+
+    /** 流式(C9):`stream: true`,读 SSE 里 `text_delta` 的字;取消协程就断开 */
+    override suspend fun askStreaming(
+        systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        val req = MessagesRequest(
+            model = model ?: defaultModel,
+            maxTokens = maxTokens ?: this.maxTokens,
+            system = systemPrompt.takeIf { it.isNotBlank() },
+            messages = listOf(MessagePart(role = "user", content = userMessage)),
+            stream = true,
+        )
+        Logger.d(TAG, "请求(流式): model=${req.model}, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        val httpReq = Request.Builder()
+            .url(ENDPOINT)
+            .post(json.encodeToString(req).toRequestBody(JSON_MEDIA))
+            .header("x-api-key", apiKey)
+            .header("anthropic-version", API_VERSION)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream")
+            .build()
+        val stream = ClaudeStream(onDelta)
+        val t0 = System.currentTimeMillis()
+        return when (val r = SseCall.run(http, httpReq, "Claude API", TAG) { stream.data(it) }) {
+            is AacResult.Failure -> r
+            is AacResult.Success -> stream.finish()?.let { a ->
+                Logger.i(TAG, "回答 OK(流式,${System.currentTimeMillis() - t0}ms): len=${a.length}")
+                AacResult.Success(a)
+            } ?: AacResult.Failure(AacError.Unknown("Claude API ${stream.why}"))
+        }
+    }
+
     companion object {
         private const val TAG = "ClaudeProvider"
         private const val ENDPOINT = "https://api.anthropic.com/v1/messages"
@@ -123,6 +156,7 @@ private data class MessagesRequest(
     @SerialName("max_tokens") val maxTokens: Int,
     val system: String? = null,
     val messages: List<MessagePart>,
+    val stream: Boolean? = null,
 )
 
 @Serializable

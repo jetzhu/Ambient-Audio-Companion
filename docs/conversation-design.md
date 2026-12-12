@@ -720,7 +720,7 @@ jet 定的:两样都行,模型每一轮自己定;为了它判断错的时候不�
 | `query/LocalLlmProvider`(`LocalChat`) | 请求里没有 `stream` | OpenAI 那套的流式应答(SSE)。Ollama、LM Studio、llama.cpp、vLLM 都支持 | M1 |
 | `query/LinkLlmProvider`、`link/LinkChannel`、`DirectLink`、`RelayLink`、`DirectLinks` | `request()` 用 `DcHttp.Collector` 把应答攒齐 | 加一个每到一块应答就回调的版本。协议(`dc-http/1`)本来就是一块一块的,**电脑端不用改** | M1 |
 | `query/LlmRouter` | `ask` / `askDetailed` | `askStreaming`:先试选的,出字前失败才换(第 10.3 节) | M1 |
-| `ClaudeProvider`、`GeminiProvider`、`OpenRouterProvider` | 整段返回 | 各自的流式接口;没做之前走默认实现 | C9 |
+| `ClaudeProvider`、`GeminiProvider`、`OpenRouterProvider` | 整段返回 | 各自的流式接口;没做之前走默认实现(C9 已做) | C9 |
 | 记账 | `LlmRouter` 里统一记 | 不变;用途加 `CallTag.CONVERSE`,时间段 = 给模型看过的材料加上这一轮用户说话的时间 | C1、C4 |
 
 M1 里问答页显示的还是整段的回答(`AskEngine` 的回复是一个 JSON,不适合边出边显示);流式在 M1 里只用来看"出没出第一个字"。边出边显示、边出边念是 C1、C3 的事。
@@ -1001,7 +1001,14 @@ jet 定的:问答和对话是**同一个页**(还是四个页:时间线 · 笔�
 
 C5 到 C9 互不依赖,先后随意;上表是 jet 给的先后(唤醒词、回声消除,然后耳机和流式)。
 
-**进度(2026-12-12,`conversation` 分支):** M1、C0、C1、C2、C3、C4、C5、C6、C7、C8 做完(C7 默认关,等 Pixel 上量过)。做的时候和设计不一样的地方:
+**进度(2026-12-12,`conversation` 分支):** M1、C0 到 C9 都做完(C7 默认关,等 Pixel 上量过)。做的时候和设计不一样的地方:
+
+- **C9 云端的流式(2026-12-12)**:Claude(`stream: true`,读 `content_block_delta` 里的 `text_delta`;思考块不算回答;
+  `error` 事件、结束原因 `refusal` 都当没答上)、Gemini(`streamGenerateContent?alt=sse`,`thought: true` 的部分不算;
+  流式这条把 key 放在 `x-goog-api-key` 头里,不放进地址)、OpenRouter(OpenAI 那套,和自己的模型共用 `ChatStream`)。
+  三家共用 `CloudStream.kt` 里的 `SseCall`:取消协程就断开 HTTP,所以 4 秒没出字换下一档对它们也起作用。
+  收到第一件事(Claude 的 `message_start`、OpenRouter 的角色块)就算"活着"。**要留意**:Gemini 2.5 默认先想再说,
+  想的时候流里什么都不发,想得久的问题可能 4 秒内出不了第一块、被换成下一档(它排最后时不受这条线限制)。没在真的云端账号上试过(这里没有 key)。
 
 - **vLLM 的流式会丢回答**:模型的回复以 `<tool_call>` 开头时,流里只有"思考"、没有正文。流里只出了思考就不流式再问一次(`LocalLlmProvider`、`LinkLlmProvider` 的 `lostAnswer`)。
 - **10 秒的钟按识别器的时间走**:用识别器处理到的那一帧的采集时刻算,识别落后时钟也跟着慢,免得人还在说、识别还没跟上就被判"没人说话"。识别器 30 秒一帧都没出,按墙钟结束。
