@@ -1076,7 +1076,7 @@ class RecordingService : Service() {
         transcriptDiscard?.set(true)
         transcriptChannel?.close()
         transcriptChannel = null
-        RecordingController.updateInterim("")
+        RecordingController.discardInterim()   // 不是定稿:时间线不留这截话
     }
 
     /**
@@ -1119,7 +1119,8 @@ class RecordingService : Service() {
                 Logger.i(TAG, "实时段落在已忘掉的时间段里,不写")
                 return
             }
-            Logger.i(TAG, "实时段[+${relStart}ms]: ${if (seg.pending) "⏳占位(手机转写 ${seg.text.length} 字)" else seg.text.take(60)}")
+            // 日志只记字数,不记内容
+            Logger.i(TAG, "实时段[+${relStart}ms]: ${if (seg.pending) "⏳占位(手机转写 ${seg.text.length} 字)" else "${seg.text.length} 字"}")
         } catch (e: Throwable) {
             Logger.w(TAG, "写实时转写段失败(FK?): ${e.message}")
         }

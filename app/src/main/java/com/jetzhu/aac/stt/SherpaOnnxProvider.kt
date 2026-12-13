@@ -345,8 +345,8 @@ class SherpaOnnxProvider(
 /** 句末标点(中英):句号/问号/叹号,中英文码点都含。不含逗号(句内)。 */
 private const val TERMINALS = ".。!！?？"
 
-/** 按句末标点切句,保留标点;末尾无标点的残句作为最后一个元素。 */
-private fun splitSentences(s: String): List<String> {
+/** 按句末标点切句,保留标点;末尾无标点的残句作为最后一个元素。(internal:调试动作 ui_feed 照录音的样子切句也用) */
+internal fun splitSentences(s: String): List<String> {
     val res = ArrayList<String>()
     val sb = StringBuilder()
     for (c in s) {
@@ -358,14 +358,14 @@ private fun splitSentences(s: String): List<String> {
 }
 
 /** 去掉标点,保留字母/数字/CJK/空格,供残句继续累积(下轮重新加标点)。 */
-private fun stripPunct(s: String): String =
+internal fun stripPunct(s: String): String =
     s.filter { it.isLetterOrDigit() || it.isWhitespace() }
 
 /**
  * 标点归一化:CT-Transformer 对英文也输出全角标点(,。!?)。
  * CJK 占比低(英文句)→ 转半角 + 标点后补空格,更易读;中文/混中句保留全角。
  */
-private fun normalizePunct(s: String): String {
+internal fun normalizePunct(s: String): String {
     val cjk = s.count { it.code in 0x4E00..0x9FFF }
     val letters = s.count { it.isLetter() }
     val isChinese = letters > 0 && cjk.toDouble() / letters >= 0.2

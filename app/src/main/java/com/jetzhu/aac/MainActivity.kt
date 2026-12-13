@@ -803,6 +803,26 @@ class MainActivity : ComponentActivity() {
                 if (intent.getBooleanExtra("final", false)) sink.onSentence(t, 0, 0) else sink.onInterim(t)
                 Logger.i(TAG, "hw_text: 交了 ${t.length} 个字")
             }
+            "ui_feed" -> {
+                // 模拟器上:照录音的样子造一段在途的话慢慢长出来,再按标点模式定稿成真的段(真标点模型加标点),
+                // 看时间线上实时行 → 定稿段的过渡。要先在录音(start)。日志只有字数。真手机上不做任何事。
+                //   --es text <话,空格写成 _;标点处当作停顿>  [--ef pace 1.0](越大越快)
+                if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) { Logger.w(TAG, "ui_feed: 只在模拟器上"); return true }
+                val t = (intent.getStringExtra("text") ?: "").replace('_', ' ')
+                val pace = intent.getFloatExtra("pace", 1f)
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                    val r = try { com.jetzhu.aac.audio.TimelineFeedDebug.run(applicationContext, t, pace) } catch (e: Throwable) { "出错: ${e.javaClass.simpleName}" }
+                    Logger.i(TAG, "ui_feed: $r")
+                }
+                return true
+            }
+            "ui_smooth" -> {
+                // 时间线定稿过渡的平滑开关(前后对比用;只影响显示):--es v on|off
+                intent.getStringExtra("v")?.let { com.jetzhu.aac.ui.screen.TimelineSmoothing.enabled = it != "off" }
+                Logger.i(TAG, "ui_smooth: ${if (com.jetzhu.aac.ui.screen.TimelineSmoothing.enabled) "开" else "关(老样子)"}")
+                return true
+            }
             "converse_feed" -> {
                 // 模拟器上:把一段 WAV 当成麦克风说的插进正在录的那一路(C0、第 16 节)。真手机上不做任何事。
                 //   --es wav <files 目录下的文件名>  不给 = App 自带的 test/jfk.wav

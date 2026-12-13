@@ -78,6 +78,33 @@ object RecordingController {
 
     /** 仅 Service 内部调用 — 推送实时行文本(频繁,~10/s)。 */
     internal fun updateInterim(text: String) {
+        if (debugInterimOwned) return
+        _interim.value = text
+    }
+
+    /**
+     * 实时行被作废清空的次数(忘掉一段时丢掉在途的话,见 [discardInterim])。
+     * 时间线据此知道这次清空不是"定稿出去了":不把这截话留着等定稿段(它不会来,也不该再显示)。
+     */
+    @Volatile
+    internal var interimDiscards = 0
+        private set
+
+    /** 仅 Service 内部调用 — 作废在途的话、清空实时行(先记数再清,界面收到空串时已能看到记数变了)。 */
+    internal fun discardInterim() {
+        interimDiscards++
+        updateInterim("")
+    }
+
+    /**
+     * 调试(只在模拟器上的 ui_feed 动作):为 true 时实时行归调试动作推,录音服务推来的不显示
+     * (模拟器的麦克风是静音,识别器每一帧都会推空串,把造出来的实时行冲掉)。
+     */
+    @Volatile
+    internal var debugInterimOwned = false
+
+    /** 调试动作推实时行(见 [debugInterimOwned])。 */
+    internal fun debugInterim(text: String) {
         _interim.value = text
     }
 
