@@ -213,6 +213,25 @@ class LocalLlmProvider(
         }
     }
 
+    /** 写笔记、日摘要(见 [NotesCall]):不流式,max_tokens 大些、带思考上限,用完了 token 关掉思考重问一次。 */
+    override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> = withContext(Dispatchers.IO) {
+        Logger.d(TAG, "请求(写笔记): model=$model, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        NotesCall.ask(hostPort, model, systemPrompt, userMessage, onSent) { body ->
+            try {
+                val httpReq = Request.Builder()
+                    .url(chatUrl)
+                    .post(body.toRequestBody(JSON_MEDIA))
+                    .header("content-type", "application/json")
+                    .apply { apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") } }
+                    .build()
+                http.newCall(httpReq).execute().use { resp -> NotesCall.Sent.Answer(resp.code, resp.body?.string().orEmpty()) }
+            } catch (e: Exception) {
+                Logger.w(TAG, "本地 LLM 异常(写笔记):${e.javaClass.simpleName}")
+                NotesCall.Sent.Failed(AacResult.Failure(AacError.Unknown("本地 LLM 异常: ${e.javaClass.simpleName}", e)))
+            }
+        }
+    }
+
     override val streams: Boolean get() = true
 
     /**
@@ -367,12 +386,45 @@ internal object LocalChat {
         explicitNulls = false
     }
 
-    fun requestBody(model: String, maxTokens: Int, systemPrompt: String, userMessage: String, stream: Boolean = false): String {
+    /**
+     * @param thinkingBudget 带 `thinking_token_budget`(vLLM 认:思考最多花这么多 token);null = 不带
+     * @param thinkingOff 带 `"chat_template_kwargs": {"enable_thinking": false}`(vLLM / Qwen 一类认:不思考)
+     */
+    fun requestBody(
+        model: String, maxTokens: Int, systemPrompt: String, userMessage: String, stream: Boolean = false,
+        thinkingBudget: Int? = null, thinkingOff: Boolean = false,
+    ): String {
         val messages = buildList {
             if (systemPrompt.isNotBlank()) add(LocalMessage(role = "system", content = systemPrompt))
             add(LocalMessage(role = "user", content = userMessage))
         }
-        return json.encodeToString(LocalRequest(model = model, maxTokens = maxTokens, messages = messages, stream = if (stream) true else null))
+        return json.encodeToString(
+            LocalRequest(
+                model = model, maxTokens = maxTokens, messages = messages, stream = if (stream) true else null,
+                thinkingTokenBudget = thinkingBudget, chatTemplateKwargs = if (thinkingOff) mapOf("enable_thinking" to false) else null,
+            )
+        )
+    }
+
+    /**
+     * 不流式的一整段应答里的东西:回答(没有或者是空的为 null)、结束原因、token 数、思考有多少字(只要字数)。
+     * 应答不是合法 JSON 时抛异常。
+     */
+    class Completion(
+        val content: String?, val finish: String?, val promptTokens: Int?, val completionTokens: Int?, val reasoningChars: Int,
+    )
+
+    fun completion(responseText: String): Completion {
+        val r = json.decodeFromString<LocalResponse>(responseText)
+        val c = r.choices.firstOrNull()
+        val m = c?.message
+        return Completion(
+            content = m?.content?.takeIf { it.isNotBlank() },
+            finish = c?.finishReason,
+            promptTokens = r.usage?.promptTokens,
+            completionTokens = r.usage?.completionTokens,
+            reasoningChars = (m?.reasoning ?: m?.reasoningContent)?.length ?: 0,
+        )
     }
 
     /** 流式应答里的一块(`data: {...}` 那一行的 JSON):这一块新出来的回答文字;没有返回 ""。看不懂抛异常。 */
@@ -405,6 +457,9 @@ private data class LocalRequest(
     @SerialName("max_tokens") val maxTokens: Int,
     val messages: List<LocalMessage>,
     val stream: Boolean? = null,
+    /** null 不写出来(explicitNulls = false):不认这个字段的服务看不到它 */
+    @SerialName("thinking_token_budget") val thinkingTokenBudget: Int? = null,
+    @SerialName("chat_template_kwargs") val chatTemplateKwargs: Map<String, Boolean>? = null,
 )
 
 /**
@@ -494,11 +549,27 @@ private data class LocalMessage(
 @Serializable
 private data class LocalResponse(
     val choices: List<LocalChoice> = emptyList(),
+    val usage: LocalUsage? = null,
 )
 
 @Serializable
 private data class LocalChoice(
-    val message: LocalMessage? = null,
+    val message: LocalReplyMessage? = null,
+    @SerialName("finish_reason") val finishReason: String? = null,
+)
+
+/** 应答里的 message:思考过程(vLLM 放在 reasoning,有的服务叫 reasoning_content)只拿来数字数 */
+@Serializable
+private data class LocalReplyMessage(
+    val content: String? = null,
+    val reasoning: String? = null,
+    @SerialName("reasoning_content") val reasoningContent: String? = null,
+)
+
+@Serializable
+private data class LocalUsage(
+    @SerialName("prompt_tokens") val promptTokens: Int? = null,
+    @SerialName("completion_tokens") val completionTokens: Int? = null,
 )
 
 /**
@@ -554,6 +625,9 @@ class ReachabilityGuardedProvider(
 
     override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> =
         guarded { it.ask(systemPrompt, userMessage, model) }
+
+    override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> =
+        guarded { it.askForNotes(systemPrompt, userMessage, onSent) }
 
     /** 走地址的和走直连的都能流式 */
     override val streams: Boolean get() = true

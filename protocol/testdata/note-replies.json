@@ -1,0 +1,268 @@
+{
+ "_说明": "写笔记的答复怎么读:电脑(companion/tests/notewriter_test.py)和手机(app/src/sharedTest/.../NoteParserTest.kt)读同一份,结果必须一样。lines 是给模型看的每一行的开始时间(行号 n → lines[n-1])。全是编的话,没有真的转写。",
+ "lines": [
+  1000,
+  2000,
+  3000
+ ],
+ "cases": [
+  {
+   "name": "skip 里用英文双引号引原话(真实失败的样子)",
+   "answer": "{\"skip\": \"转写全是零碎短语(如\"好冷\"\"吃饭了吗\"),听不出意思\"}",
+   "expect": {
+    "kind": "nothing",
+    "reason": "转写全是零碎短语(如\"好冷\"\"吃饭了吗\"),听不出意思"
+   }
+  },
+  {
+   "name": "摘要和条目里用英文双引号",
+   "answer": "{\"title\": \"约周六爬山\", \"summary\": \"小王说\"早上八点\"在东门集合,大家说\"好的\"。\", \"language\": \"zh\", \"items\": [{\"kind\": \"fact\", \"text\": \"集合地点是\"公园东门\"\", \"line\": 1}, {\"kind\": \"action\", \"text\": \"小李订\"山下\"的餐厅\", \"line\": 2, \"owner\": \"小李\", \"due\": \"2026-12-19\"}]}",
+   "expect": {
+    "kind": "note",
+    "title": "约周六爬山",
+    "summary": "小王说\"早上八点\"在东门集合,大家说\"好的\"。",
+    "language": "zh",
+    "items": [
+     {
+      "kind": "fact",
+      "text": "集合地点是\"公园东门\"",
+      "atMs": 1000,
+      "owner": null,
+      "due": null
+     },
+     {
+      "kind": "action",
+      "text": "小李订\"山下\"的餐厅",
+      "atMs": 2000,
+      "owner": "小李",
+      "due": "2026-12-19"
+     }
+    ]
+   }
+  },
+  {
+   "name": "外层坏了、里面的条目是好的:用修好的外层,不读成条目(以前报「没有 title」)",
+   "answer": "{\"title\": \"预算会\", \"summary\": \"谈到\"预算\"的事。\", \"items\": [{\"kind\": \"fact\", \"text\": \"预算三十万\", \"line\": 3}]}",
+   "expect": {
+    "kind": "note",
+    "title": "预算会",
+    "summary": "谈到\"预算\"的事。",
+    "language": null,
+    "items": [
+     {
+      "kind": "fact",
+      "text": "预算三十万",
+      "atMs": 3000,
+      "owner": null,
+      "due": null
+     }
+    ]
+   }
+  },
+  {
+   "name": "包在代码块里、前后有话、里面有英文双引号",
+   "answer": "好的:\n```json\n{\"title\": \"散步\", \"summary\": \"说\"天气不错\"。\", \"language\": \"zh\"}\n```\n希望有帮助。",
+   "expect": {
+    "kind": "note",
+    "title": "散步",
+    "summary": "说\"天气不错\"。",
+    "language": "zh",
+    "items": []
+   }
+  },
+  {
+   "name": "字符串里有换行(控制字符):两端读出来一样",
+   "answer": "{\"title\": \"T\", \"summary\": \"第一句。\n第二句。\t完\"}",
+   "expect": {
+    "kind": "note",
+    "title": "T",
+    "summary": "第一句。\n第二句。\t完",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "合法的答复照旧:转义的引号、「」、花括号都不动",
+   "answer": "{\"title\": \"和 Alice 的会\", \"summary\": \"Alice 说\\\"上限\\\"是 200 万,{不变},「好的」。\", \"language\": \"mixed\", \"items\": [{\"kind\": \"person\", \"text\": \"Alice\", \"line\": 1}, {\"kind\": \"fact\", \"text\": \"上限 200 万\", \"line\": 9}]}",
+   "expect": {
+    "kind": "note",
+    "title": "和 Alice 的会",
+    "summary": "Alice 说\"上限\"是 200 万,{不变},「好的」。",
+    "language": "mixed",
+    "items": [
+     {
+      "kind": "person",
+      "text": "Alice",
+      "atMs": 1000,
+      "owner": null,
+      "due": null
+     },
+     {
+      "kind": "fact",
+      "text": "上限 200 万",
+      "atMs": null,
+      "owner": null,
+      "due": null
+     }
+    ]
+   }
+  },
+  {
+   "name": "合法的答复包在代码块里",
+   "answer": "```json\n{\"title\": \"T\", \"summary\": \"S\", \"items\": []}\n```",
+   "expect": {
+    "kind": "note",
+    "title": "T",
+    "summary": "S",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "前面一段不是 JSON 的花括号不碍事",
+   "answer": "说明 {不是 json} 然后 {\"title\": \"T2\", \"summary\": \"S\"}",
+   "expect": {
+    "kind": "note",
+    "title": "T2",
+    "summary": "S",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "前面有一个单独的坏对象、后面有一个好的:用好的那个(修补不改变本来读得出的答复)",
+   "answer": "{\"title\": \"草稿\"坏\"} 更正:{\"title\": \"T\", \"summary\": \"S\"}",
+   "expect": {
+    "kind": "note",
+    "title": "T",
+    "summary": "S",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "写到一半重起一个:前面的 '{' 修补后只是把后面那个吞进一个键里、没有真包住它(同一个 '}' 结束),用后面那个",
+   "answer": "{\"title\": \"草稿\", \"\n{\"title\": \"A\", \"summary\": \"B\", \"items\": []}",
+   "expect": {
+    "kind": "note",
+    "title": "A",
+    "summary": "B",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "前面的话里有 {\" 这样的字:不把后面的答复吞进去",
+   "answer": "格式:{\"\n{\"title\": \"A\", \"summary\": \"B\"}",
+   "expect": {
+    "kind": "note",
+    "title": "A",
+    "summary": "B",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "前面的 '{' 修补后和里面的条目在同一个 '}' 结束,不算包住:不拿它当外层(读到的是条目,报「没有 title」)",
+   "answer": "{\"title\": \"草稿\", \"\n{\"kind\": \"fact\", \"text\": \"x\", \"line\": 1}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "没有 title"
+   }
+  },
+  {
+   "name": "外面包了一层、外层别的字段引号坏了:里面本来就是一条完整的答复,用里面的",
+   "answer": "{\"note\": {\"title\": \"A\", \"summary\": \"B\"}, \"comment\": \"这是\"最终\"版\"}",
+   "expect": {
+    "kind": "note",
+    "title": "A",
+    "summary": "B",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "前面的兄弟字段引号坏了:里面本来就是一条完整的答复,用里面的",
+   "answer": "{\"x\": \"a\"b\", \"y\": {\"title\": \"A\", \"summary\": \"B\"}}",
+   "expect": {
+    "kind": "note",
+    "title": "A",
+    "summary": "B",
+    "language": null,
+    "items": []
+   }
+  },
+  {
+   "name": "严格 JSON:没加引号的键不收(两端一样)",
+   "answer": "{title: \"t\", summary: \"s\"}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  },
+  {
+   "name": "严格 JSON:没加引号的值不收(两端一样)",
+   "answer": "{\"title\": \"T\", \"summary\": S}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  },
+  {
+   "name": "严格 JSON:skip 的值没加引号也不收",
+   "answer": "{\"skip\": 没有内容}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  },
+  {
+   "name": "严格 JSON:NaN、True 这类不收",
+   "answer": "{\"title\": \"T\", \"summary\": \"S\", \"n\": NaN} {\"title\": \"T\", \"summary\": \"S\", \"ok\": True}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  },
+  {
+   "name": "外层既有没加引号的键又有英文双引号:修补也读不出外层,照旧读到里面的条目,报「没有 title」(两端一样)",
+   "answer": "{title: \"预算会\", \"summary\": \"谈到\"预算\"的事。\", \"items\": [{\"kind\": \"fact\", \"text\": \"预算三十万\", \"line\": 3}]}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "没有 title"
+   }
+  },
+  {
+   "name": "做不到:引号紧挨着逗号(他说\"好\",……)修不回来,照旧读不懂",
+   "answer": "{\"title\": \"散步\", \"summary\": \"他说\"好\",然后走了。\"}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  },
+  {
+   "name": "做不到:外层修不回来时,里面好的条目照旧被读到,报「没有 title」",
+   "answer": "{\"title\": \"散步\", \"summary\": \"他说\"好\",然后走了。\", \"items\": [{\"kind\": \"fact\", \"text\": \"x\", \"line\": 1}]}",
+   "expect": {
+    "kind": "unreadable",
+    "why": "没有 title"
+   }
+  },
+  {
+   "name": "没有对象",
+   "answer": "对不起,我不能处理这个请求。",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  },
+  {
+   "name": "没配上的括号",
+   "answer": "{\"title\": \"T\", \"summary\": \"说\"好\"",
+   "expect": {
+    "kind": "unreadable",
+    "why": "答复里没有 JSON 对象"
+   }
+  }
+ ]
+}

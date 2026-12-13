@@ -76,6 +76,17 @@ class LinkLlmProvider(
         return AacResult.Success(answer)
     }
 
+    /** 写笔记、日摘要(见 [NotesCall]):经直连,不流式。直连没连上时失败里照旧带着 [LinkUnavailable](调用方据此去试别的路)。 */
+    override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> {
+        Logger.d(TAG, "请求(直连,写笔记): system=${systemPrompt.length}字, user=${userMessage.length}字")
+        return NotesCall.ask("link", model, systemPrompt, userMessage, onSent) { body ->
+            when (val r = exchange(body, post)) {
+                is Exchanged.Failed -> NotesCall.Sent.Failed(r.failure)
+                is Exchanged.Got -> NotesCall.Sent.Answer(r.status, r.text)
+            }
+        }
+    }
+
     private fun finish(r: Reply.Ok, stream: ChatStream): AacResult<String> {
         val answer = try {
             stream.finish()
@@ -97,11 +108,27 @@ class LinkLlmProvider(
         body: String, systemPrompt: String, userMessage: String,
         transport: suspend (String, Map<String, String>, ByteArray) -> LinkReply,
     ): Reply {
+        Logger.d(TAG, "请求(直连): system=${systemPrompt.length}字, user=${userMessage.length}字")
+        return when (val r = exchange(body, transport)) {
+            is Exchanged.Failed -> Reply.Bad(r.failure)
+            is Exchanged.Got -> if (r.status !in 200..299) {
+                Logger.e(TAG, "本地 LLM(${r.how})${r.status} (${r.ms}ms): ${r.text.take(500)}")
+                Reply.Bad(AacResult.Failure(AacError.Unknown("本地 LLM ${r.status}: ${r.text.take(300)}")))
+            } else Reply.Ok(r.text, r.how, r.ms)
+        }
+    }
+
+    private sealed class Exchanged {
+        class Got(val status: Int, val text: String, val how: String, val ms: Long) : Exchanged()
+        class Failed(val failure: AacResult.Failure) : Exchanged()
+    }
+
+    /** 发出去、等应答收齐(任何状态码都交回);没连上、出错变成 [Exchanged.Failed]。 */
+    private suspend fun exchange(body: String, transport: suspend (String, Map<String, String>, ByteArray) -> LinkReply): Exchanged {
         val headers = buildMap {
             put("content-type", "application/json")
             apiKey?.takeIf { it.isNotBlank() }?.let { put("authorization", "Bearer $it") }
         }
-        Logger.d(TAG, "请求(直连): system=${systemPrompt.length}字, user=${userMessage.length}字")
         val t0 = System.currentTimeMillis()
         lastVia = null
         val reply = try {
@@ -109,21 +136,14 @@ class LinkLlmProvider(
         } catch (e: CancellationException) {
             throw e
         } catch (e: LinkUnavailable) {
-            return Reply.Bad(AacResult.Failure(AacError.Unknown("直连没连上:${e.message}", e)))
+            return Exchanged.Failed(AacResult.Failure(AacError.Unknown("直连没连上:${e.message}", e)))
         } catch (e: Exception) {
             Logger.e(TAG, "直连出错(${System.currentTimeMillis() - t0}ms): ${e.message}")
-            return Reply.Bad(AacResult.Failure(AacError.Unknown("直连出错:${e.message}", e)))
+            return Exchanged.Failed(AacResult.Failure(AacError.Unknown("直连出错:${e.message}", e)))
         }
         lastVia = reply.via
-        val resp = reply.response
         val how = if (reply.via == LinkChannel.Via.RELAY) "中继" else "直连"
-        val dt = System.currentTimeMillis() - t0
-        val text = String(resp.body)
-        if (resp.status !in 200..299) {
-            Logger.e(TAG, "本地 LLM($how)${resp.status} (${dt}ms): ${text.take(500)}")
-            return Reply.Bad(AacResult.Failure(AacError.Unknown("本地 LLM ${resp.status}: ${text.take(300)}")))
-        }
-        return Reply.Ok(text, how, dt)
+        return Exchanged.Got(reply.response.status, String(reply.response.body), how, System.currentTimeMillis() - t0)
     }
 
     companion object {

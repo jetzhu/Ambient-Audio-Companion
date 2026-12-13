@@ -176,8 +176,13 @@ data/people/<成员编号>/
 | `AAC_COMPANION_NOTES` | `1` | 设成 `0` 不写笔记(手机照旧自己写) |
 | `AAC_COMPANION_NOTES_MODEL` | 模型服务 `/v1/models` 的第一个 | 写笔记用哪个模型 |
 | `AAC_COMPANION_MODEL_REMOTE` | `0` | 模型服务是外面的(会把转写发出这台电脑和你自己的网络)就设成 `1`:那时只替在手机上允许了远程模型的成员写 |
+| `AAC_COMPANION_NOTES_MAX_TOKENS` | `8192` | 写笔记、日摘要一次最多生成多少 token(含思考);一次最多等的时间跟着它(每秒 30 个再加 30 秒,不少于 300 秒) |
+| `AAC_COMPANION_NOTES_THINKING_BUDGET` | `3000` | 请求里带 `thinking_token_budget`(会思考的模型思考最多花多少 token);`0` / `off` = 不带 |
 
 - 模型连不上、答复读不懂:那一段隔一阵再试(10 分钟起,逐次加长),别的段照写;日志里只有数量和出错类别,没有内容。
+- 会思考的模型把 token 用完了(答复是空的、`finish_reason` 是 `length`):关掉思考(`chat_template_kwargs`)再问那一段一次;
+  模型服务回 400 / 422 不收这些字段时去掉再问,问成了就记住不再带;收下却不理的(vLLM 对不认识的字段回 200)也看得出来、也记住
+  (思考上限不理时第一次问回到 4096)。前门重启就忘了。见 `protocol/records.md` §2a。
 - 测试是 `tests/notewriter_test.py`(假模型)。
 
 ### 网页访问:手机不在身边时,在电脑的浏览器里问和看(2026-12-10)

@@ -25,12 +25,18 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LocalLlmTest {
 
+    private companion object {
+        /** 模型服务报错和思考里带着它:失败原因里不能出现 */
+        const val SECRET = "机密暗号"
+    }
+
     private lateinit var server: MockWebServer
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
+        NotesCall.forgetRejected()
     }
 
     @After
@@ -237,6 +243,144 @@ class LocalLlmTest {
 
         server.enqueue(MockResponse().setBody("""{"choices":[]}"""))
         assertTrue(provider.ask("", "hi") is AacResult.Failure)
+    }
+
+    // ---------------------------------------------------------------- 写笔记(会思考的模型,NotesCall)
+
+    /** 像 vLLM 上会思考的模型:思考在 reasoning;[content] 为空、[finish] 为 length = 思考把 token 用完了 */
+    private fun completion(content: String, finish: String = "stop", code: Int = 200, thought: Boolean = true) = MockResponse()
+        .setResponseCode(code)
+        .setHeader("content-type", "application/json")
+        .setBody(
+            """{"choices":[{"index":0,"finish_reason":"$finish","message":{"role":"assistant","content":"$content"""" +
+                (if (thought) ""","reasoning":"想了很久$SECRET"""" else "") +
+                """}}],"usage":{"prompt_tokens":1200,"completion_tokens":8192}}"""
+        )
+
+    private fun notesProvider() = LocalLlmProvider.from(LocalLlmConfig(server.url("/").toString(), "m"))!!
+
+    @Test
+    fun notes_ask_for_more_tokens_with_a_thinking_budget_and_questions_do_not() = runBlocking {
+        server.enqueue(completion("笔记"))
+        server.enqueue(reply("答"))
+        val p = notesProvider()
+
+        assertEquals(AacResult.Success("笔记"), p.askForNotes("s", "u"))
+        val notes = server.takeRequest().body.readUtf8()
+        assertTrue(notes, "\"max_tokens\":8192" in notes && "\"thinking_token_budget\":3000" in notes)
+        assertFalse(notes, "chat_template_kwargs" in notes)
+
+        assertEquals(AacResult.Success("答"), p.ask("s", "u"))
+        val question = server.takeRequest().body.readUtf8()
+        assertTrue(question, "\"max_tokens\":4096" in question)
+        assertFalse("问答不带思考上限", "thinking_token_budget" in question)
+    }
+
+    @Test
+    fun when_thinking_uses_up_the_tokens_the_note_is_asked_again_once_with_thinking_off() = runBlocking {
+        server.enqueue(completion("", "length"))
+        server.enqueue(completion("笔记", thought = false))
+
+        assertEquals(AacResult.Success("笔记"), notesProvider().askForNotes("s", "u"))
+        server.takeRequest()
+        val again = server.takeRequest().body.readUtf8()
+        assertTrue(again, "\"chat_template_kwargs\":{\"enable_thinking\":false}" in again)
+        assertFalse("关了思考就不带思考上限", "thinking_token_budget" in again)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun a_cut_off_answer_is_also_asked_again_and_running_out_twice_is_its_own_failure() = runBlocking {
+        server.enqueue(completion("{\\\"title\\\": \\\"半", "length"))
+        server.enqueue(completion("", "length"))
+
+        val r = notesProvider().askForNotes("s", "u")
+        val why = (r as AacResult.Failure).error.message
+        assertEquals(NotesCall.RAN_OUT, why)
+        assertFalse(why.contains(SECRET))
+        assertEquals("只重问一次", 2, server.requestCount)
+    }
+
+    @Test
+    fun a_server_that_ignores_both_fields_is_noticed_and_later_notes_cost_one_old_sized_request() = runBlocking {
+        repeat(3) { server.enqueue(completion("", "length")) }   // 收下不理:一直思考到用完
+        val p = notesProvider()
+
+        assertEquals(NotesCall.RAN_OUT, (p.askForNotes("s", "u") as AacResult.Failure).error.message)
+        val first = server.takeRequest().body.readUtf8()
+        val again = server.takeRequest().body.readUtf8()
+        assertTrue(first, "\"max_tokens\":8192" in first && "thinking_token_budget" in first)
+        assertTrue(again, "chat_template_kwargs" in again)
+
+        assertEquals(NotesCall.RAN_OUT_NO_SWITCH, (p.askForNotes("s", "u") as AacResult.Failure).error.message)
+        val later = server.takeRequest().body.readUtf8()
+        assertTrue(later, "\"max_tokens\":4096" in later && "thinking_token_budget" !in later && "chat_template_kwargs" !in later)
+        assertEquals("看出来之后每段只问一次", 3, server.requestCount)
+    }
+
+    @Test
+    fun a_server_that_ignores_only_the_budget_still_gets_the_thinking_off_retry() = runBlocking {
+        server.enqueue(completion("", "length"))
+        server.enqueue(completion("笔记一", thought = false))
+        server.enqueue(completion("", "length"))
+        server.enqueue(completion("笔记二", thought = false))
+        val p = notesProvider()
+
+        assertEquals(AacResult.Success("笔记一"), p.askForNotes("s", "u"))
+        assertEquals(AacResult.Success("笔记二"), p.askForNotes("s", "u"))
+        val bodies = List(4) { server.takeRequest().body.readUtf8() }
+        assertTrue(bodies[2], "\"max_tokens\":4096" in bodies[2] && "thinking_token_budget" !in bodies[2])
+        assertTrue(bodies[3], "\"enable_thinking\":false" in bodies[3])
+    }
+
+    @Test
+    fun every_request_of_a_notes_call_is_reported_for_the_cost_log() = runBlocking {
+        server.enqueue(completion("", "length"))
+        server.enqueue(completion("笔记", thought = false))
+        val sent = ArrayList<Pair<Boolean, Int>>()
+        assertEquals(AacResult.Success("笔记"), notesProvider().askForNotes("s", "u") { ok, chars, _, ms -> assertTrue(ms >= 0); sent += ok to chars })
+        assertEquals(listOf(false to 0, true to 2), sent)
+    }
+
+    @Test
+    fun a_server_that_rejects_the_budget_is_asked_again_without_it_and_remembered() = runBlocking {
+        server.enqueue(completion("", code = 400))
+        server.enqueue(completion("笔记一"))
+        server.enqueue(completion("笔记二"))
+        val p = notesProvider()
+
+        assertEquals(AacResult.Success("笔记一"), p.askForNotes("s", "u"))
+        assertTrue("thinking_token_budget" in server.takeRequest().body.readUtf8())
+        assertFalse("thinking_token_budget" in server.takeRequest().body.readUtf8())
+        assertEquals(AacResult.Success("笔记二"), p.askForNotes("s", "u"))
+        assertFalse("记住了:不再带", "thinking_token_budget" in server.takeRequest().body.readUtf8())
+    }
+
+    @Test
+    fun a_server_that_rejects_the_thinking_switch_is_not_asked_again_after_running_out() = runBlocking {
+        server.enqueue(completion("", "length"))                 // 第一次:带思考上限,用完了
+        server.enqueue(completion("", code = 400))                // 关思考:不收
+        server.enqueue(completion("", "length"))                 // 去掉开关再问:还是用完了 → 记住不收开关
+        val p = notesProvider()
+        assertEquals(NotesCall.RAN_OUT, (p.askForNotes("s", "u") as AacResult.Failure).error.message)
+        assertEquals(3, server.requestCount)
+
+        server.enqueue(completion("", "length"))
+        assertEquals(NotesCall.RAN_OUT_NO_SWITCH, (p.askForNotes("s", "u") as AacResult.Failure).error.message)
+        assertEquals("关不了思考就不再重问", 4, server.requestCount)
+    }
+
+    @Test
+    fun a_400_that_stays_without_the_extra_fields_is_a_plain_failure_without_the_error_text() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"too long: $SECRET"}"""))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"too long: $SECRET"}"""))
+        server.enqueue(completion("笔记"))
+        val p = notesProvider()
+
+        assertEquals("本地 LLM 400", (p.askForNotes("s", "u") as AacResult.Failure).error.message)
+        assertEquals(AacResult.Success("笔记"), p.askForNotes("s", "u"))
+        server.takeRequest(); server.takeRequest()
+        assertTrue("没问成就不记成不收", "thinking_token_budget" in server.takeRequest().body.readUtf8())
     }
 
     @Test

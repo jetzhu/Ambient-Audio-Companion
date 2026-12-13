@@ -234,6 +234,7 @@ object LlmRouter {
         bulk: Boolean = false,
         only: (ApiKeyStore.LlmProviderId) -> Boolean = { true },
         tag: CallTag = CallTag.UNTAGGED,
+        forNotes: Boolean = false,
     ): AacResult<Answered> {
         val chain = ApiKeyStore.getLlmChain(context).filter(only)
         if (chain.isEmpty()) {
@@ -244,6 +245,7 @@ object LlmRouter {
             rpmOf = { ApiKeyStore.getRpm(context, it).toDouble() },
             build = { build(context, it, bulk) },
             onAttempt = logger(context, tag, systemPrompt, userMessage),
+            forNotes = forNotes,
         )
     }
 
@@ -274,7 +276,10 @@ object LlmRouter {
         is AacResult.Failure -> r
     }
 
-    /** [runChain] 的本体:多返回一个"是哪一档答的"。 */
+    /**
+     * [runChain] 的本体:多返回一个"是哪一档答的"。
+     * @param forNotes 写笔记、日摘要:各档用 [LLMProvider.askForNotes](自己的模型带思考上限、用完了 token 关掉思考重问)
+     */
     internal suspend fun runChainDetailed(
         chain: List<ApiKeyStore.LlmProviderId>,
         systemPrompt: String,
@@ -283,6 +288,7 @@ object LlmRouter {
         rpmOf: (rlKey: String) -> Double,
         build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
         onAttempt: Attempt = { _, _, _, _, _ -> },
+        forNotes: Boolean = false,
     ): AacResult<Answered> {
         var lastFailure: AacResult.Failure? = null
         for ((idx, id) in chain.withIndex()) {
@@ -297,8 +303,17 @@ object LlmRouter {
             val provider = build(id) ?: continue
             if (idx > 0) Logger.i(TAG, "兜底 → 第${idx + 1}档 ${id.name}")
             val startedAt = System.currentTimeMillis()
-            val r = provider.ask(systemPrompt, userMessage)
-            onAttempt(id, r is AacResult.Success, (r as? AacResult.Success)?.value?.length ?: 0, startedAt, System.currentTimeMillis() - startedAt)
+            // 写笔记:自己的模型一次可能发两三个请求(去掉不收的字段再问、关了思考重问),每个都记账(COST-1)
+            var reported = 0
+            val r = if (forNotes) {
+                provider.askForNotes(systemPrompt, userMessage) { ok, chars, at, ms -> reported++; onAttempt(id, ok, chars, at, ms) }
+            } else {
+                provider.ask(systemPrompt, userMessage)
+            }
+            // 没有一个个报的(问答;云端几家;还没发就不行了):照以前整个记一次
+            if (reported == 0) {
+                onAttempt(id, r is AacResult.Success, (r as? AacResult.Success)?.value?.length ?: 0, startedAt, System.currentTimeMillis() - startedAt)
+            }
             when (r) {
                 is AacResult.Success -> {
                     com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)

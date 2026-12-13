@@ -88,6 +88,9 @@ android {
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
         // 写笔记的提示词:和电脑端共用 protocol/prompts/ 下的文件,作为 Java 资源打包(NotePrompts 用 getResourceAsStream 读)
         getByName("main").resources.srcDir("$rootDir/protocol/prompts")
+        // 读模型答复的例子:电脑的测试读同一份文件(NoteParserTest),两端结果必须一样
+        getByName("test").resources.srcDir("$rootDir/protocol/testdata")
+        getByName("androidTest").resources.srcDir("$rootDir/protocol/testdata")
     }
     packaging {
         resources {

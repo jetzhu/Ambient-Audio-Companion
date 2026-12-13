@@ -155,6 +155,46 @@ class LlmChainTest {
         assertEquals(LlmRouter.Answered("云端写的", LlmProviderId.GEMINI), (r as AacResult.Success).value)
     }
 
+    @Test
+    fun notes_go_through_each_providers_notes_call() = runBlocking {
+        val notes = object : LLMProvider {
+            override val name = "own"
+            override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> = AacResult.Success("问答")
+            override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> = AacResult.Success("笔记")
+        }
+        val r = LlmRouter.runChainDetailed(listOf(LlmProviderId.LOCAL), "s", "u", bulk = true, rpmOf = { 0.0 }, build = { notes }, forNotes = true)
+        assertEquals("笔记", (r as AacResult.Success).value.text)
+        val q = LlmRouter.runChainDetailed(listOf(LlmProviderId.LOCAL), "s", "u", bulk = true, rpmOf = { 0.0 }, build = { notes })
+        assertEquals("问答", (q as AacResult.Success).value.text)
+    }
+
+    /** COST-1:写笔记时自己的模型一次发了几个请求(关了思考重问)就记几笔;云端几家(照 ask)记一笔 */
+    @Test
+    fun every_request_of_a_notes_call_is_reported_for_the_cost_log() = runBlocking {
+        val own = object : LLMProvider {
+            override val name = "own"
+            override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> = AacResult.Success("问答")
+            override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> {
+                onSent(false, 0, 1L, 10L)          // 用完了 token
+                onSent(true, 2, 2L, 3L)            // 关了思考重问
+                return AacResult.Success("笔记")
+            }
+        }
+        val seen = ArrayList<Triple<LlmProviderId, Boolean, Int>>()
+        LlmRouter.runChainDetailed(
+            listOf(LlmProviderId.LOCAL), "s", "u", bulk = true, rpmOf = { 0.0 }, build = { own }, forNotes = true,
+            onAttempt = { id, ok, chars, _, _ -> seen += Triple(id, ok, chars) },
+        )
+        assertEquals(listOf(Triple(LlmProviderId.LOCAL, false, 0), Triple(LlmProviderId.LOCAL, true, 2)), seen)
+
+        seen.clear()
+        LlmRouter.runChainDetailed(
+            listOf(LlmProviderId.GEMINI), "s", "u", bulk = true, rpmOf = { 0.0 }, build = { fake("cloud", AacResult.Success("三个字")) },
+            forNotes = true, onAttempt = { id, ok, chars, _, _ -> seen += Triple(id, ok, chars) },
+        )
+        assertEquals(listOf(Triple(LlmProviderId.GEMINI, true, 3)), seen)
+    }
+
     /** COST-1:真正发出去的每一次都报给记账,失败的也算;没配的那一档什么都没发,不算 */
     @Test
     fun every_attempt_that_was_sent_is_reported_for_the_cost_log() = runBlocking {

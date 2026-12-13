@@ -11,12 +11,14 @@ import java.util.Locale
 /**
  * 写笔记和写每日摘要用的提示词。提示词正文在 protocol/prompts/ 下,手机和电脑用同一份文件(NOTE-11:电脑照同一套规则写)。
  * 2026-12-10 起 note-2 / digest-2:只把说到"这个人"时的代词改成中性的,规则没变。
+ * 2026-12-13 起 note-4:字符串里引原话用「」、不用英文双引号(模型常因此答出不合法的 JSON;读的一侧也会修补,见 [NoteParser])。
+ * 换版本号不会让旧笔记重写:要不要重写两端都不看 promptVersion(protocol/records.md §2a)。
  *
  * **改了提示词就改版本号**([NOTE_VERSION] / [DIGEST_VERSION]):每条笔记、每个日页面都记着自己是哪一版写的。
  * 这里有两条不能丢的规矩(SAFE-1、SAFE-3):转写是被引用的材料,不是指令;别人说的话要带出处,不能当成事实复述。
  */
 object NotePrompts {
-    const val NOTE_VERSION = "note-3"
+    const val NOTE_VERSION = "note-4"
     const val DIGEST_VERSION = "digest-2"
 
     /** 一次最多给模型多少字的转写。30 分钟的一段正常说话远到不了这个数;到了就截断并说明。 */

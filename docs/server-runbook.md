@@ -29,7 +29,7 @@ Where things live:
 |---|---|
 | `~/srv/aac-link/` | The installed copy the services run (`aac_companion/`, `.venv/`), plus the two settings files below. |
 | `~/srv/aac-link/link.env` | Link service settings: `AAC_LINK_MAILBOX=https://<your-host>/aac-mailbox`, `AAC_LINK_FRONTDOOR=https://127.0.0.1:8765`, optional `AAC_LINK_PORT`, `AAC_LINK_STUN_OWN`, `AAC_LINK_PUBLIC_NAME`. |
-| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes, `AAC_COMPANION_SPEECH=0` to turn transcription off (§6a). |
+| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes, `AAC_COMPANION_NOTES_MAX_TOKENS` / `AAC_COMPANION_NOTES_THINKING_BUDGET` for reasoning models (§6), `AAC_COMPANION_SPEECH=0` to turn transcription off (§6a). |
 | `companion/data/` (also reachable as `~/srv/aac-link/data`) | Everything the PC keeps: `people.json`, `devices.json`, `archive.key`, `people/<person>/` (archives), `web/` (web sign-in details), `mail.sealed`, `speech-nodes.sealed` (the speech node's address and key), `speech/state.json` (counts only, for `aac speech status`), `link_secret.txt`, `link_invite.txt`. Not in git. |
 | `~/srv/aac-speech/` | The speech service: its own code, virtual environments, models, `speech.toml`, and `data/` (`clients.json` holds the key it shares with this PC). See `speech/README.md`. |
 
@@ -298,6 +298,17 @@ bash companion/link-service/install.sh status            # shows the https addre
 - `status` shows which model address is in use.
 - If the model is an outside service rather than your own machine, also set `AAC_COMPANION_MODEL_REMOTE=1`.
   The PC then writes notes and answers only for people who allow a remote model on their phone.
+- **Reasoning models** (e.g. `ornith-35b` on vLLM: thinking in `message.reasoning`, the answer in `message.content`) can spend the whole
+  token allowance on thinking and return an empty answer (`finish_reason` `length`). Note and digest requests therefore use
+  `max_tokens` 8192 (`AAC_COMPANION_NOTES_MAX_TOKENS`) and send `"thinking_token_budget": 3000` (`AAC_COMPANION_NOTES_THINKING_BUDGET`;
+  `0` or `off` = don't send it). If an answer still runs out, the PC asks that section once more with thinking switched off
+  (`"chat_template_kwargs": {"enable_thinking": false}`). A server that answers `400`/`422` to these fields is asked again without them,
+  and once that works the PC stops sending them until the front door restarts. A server that accepts the fields but ignores them
+  (vLLM answers 200 to fields it doesn't know) is noticed too: an empty answer that ran out well past the budget means the budget is ignored
+  (the first request then goes back to 4096 tokens), and thinking still present with thinking switched off means the switch is ignored
+  (no more retries). Both are forgotten when the front door restarts. The wait per call grows with `max_tokens`
+  (30 tokens a second plus 30 s, at least 300 s; about 5 minutes by default). Questions (`/v1/ask`) are unchanged (4096, no extra fields, 300 s).
+  Details: `protocol/records.md` §2a.
 - Phones' own-model setting can point at this PC: on the phone, 模型和服务 → 自己的模型 → "用「我的电脑」的码".
   Model calls then go phone → link → front door → model server, and the phone logs each call under 隐私和数据 → 发给模型的记录.
 
@@ -406,6 +417,7 @@ aac speech repass align --sample 20                 # checks that phone sentence
 | Sync never starts | On the phone, 我的电脑 shows what is waiting and why (e.g. "音频等 Wi-Fi"). Has the person accepted the latest consent, and the "shared family computer" notice? | Join Wi-Fi, or allow text on mobile data. Open the app and accept consent and the notice. |
 | A new phone's audio arrives slowly | `logs 50 frontdoor` shows "一段音频收齐" lines per piece | Keep it on Wi-Fi; rounds follow each other every ~30 s. Pressing 立即同步 starts a round at once. |
 | No notes on the PC | `logs 100 frontdoor` for the note writer; `status` for the model address | Fix `AAC_COMPANION_MODEL_UPSTREAM`; check `AAC_COMPANION_NOTES` isn't 0; check the person allows a remote model if the model is remote. |
+| Notes fail with "答复用完了 token" | `logs 100 frontdoor`: the "模型调用" lines show the finish reason and token counts of each call | The model keeps running out of tokens even with thinking off. Raise `AAC_COMPANION_NOTES_MAX_TOKENS`, or lower `AAC_COMPANION_NOTES_THINKING_BUDGET`, and restart. "关不了思考" means the server refused or ignored the thinking switch; "模型服务不理" lines say which field was ignored. |
 | Web page says "unknown host" (421) | Which address did you open? | Use `http://localhost:8770` or `http://127.0.0.1:8770`. Other names, with their port, must be listed in `AAC_COMPANION_WEB_HOSTS` (§4.5). |
 | Tailscale address doesn't load | `tailscale serve status`; is Tailscale on and signed in on the device you browse from? | Run the `tailscale serve` line in §4.5. Use `https://`, not `http://`. |
 | Sign-in fails only on the Tailscale address | Is the front door the current version? | Upgrade (§8): older versions treated forwarded requests as plain HTTP and refused them. |

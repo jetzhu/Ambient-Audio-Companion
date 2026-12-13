@@ -1,6 +1,16 @@
 package com.jetzhu.aac.notes
 
 import com.jetzhu.aac.records.NoteItemKind
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -99,6 +109,50 @@ class NoteParserTest {
         assertEquals(NoteParser.MAX_SUMMARY, n.summary.length)
         assertEquals(NoteParser.MAX_ITEMS, n.items.size)
         assertTrue(n.items.all { it.text.length <= NoteParser.MAX_ITEM_TEXT })
+    }
+
+    /** 读出来的结果写成和电脑 parse_note 一样的 JSON,好和共用的例子比 */
+    private fun asJson(d: NoteDraft): JsonElement {
+        fun s(v: String?): JsonElement = v?.let(::JsonPrimitive) ?: JsonNull
+        return when (d) {
+            is NoteDraft.Nothing -> JsonObject(mapOf("kind" to s("nothing"), "reason" to s(d.reason)))
+            is NoteDraft.Unreadable -> JsonObject(mapOf("kind" to s("unreadable"), "why" to s(d.why)))
+            is NoteDraft.Note -> JsonObject(mapOf(
+                "kind" to s("note"), "title" to s(d.title), "summary" to s(d.summary), "language" to s(d.language),
+                "items" to JsonArray(d.items.map {
+                    JsonObject(mapOf("kind" to s(it.kind), "text" to s(it.text), "atMs" to (it.atMs?.let(::JsonPrimitive) ?: JsonNull),
+                        "owner" to s(it.owner), "due" to s(it.due)))
+                }),
+            ))
+        }
+    }
+
+    /** 两端共用的例子(protocol/testdata/note-replies.json,电脑的 notewriter_test.py 读同一份):模型在字符串里用英文双引号引原话 */
+    @Test
+    fun shared_reply_vectors_read_the_same_as_on_the_pc() {
+        val text = (javaClass.getResourceAsStream("/note-replies.json") ?: error("note-replies.json 不在测试资源里"))
+            .use { it.readBytes().toString(Charsets.UTF_8) }
+        val doc = Json.parseToJsonElement(text).jsonObject
+        val times = doc.getValue("lines").jsonArray.map { it.jsonPrimitive.long }
+        val cases = doc.getValue("cases").jsonArray
+        assertTrue(cases.size >= 10)
+        for (c in cases) {
+            val o = c.jsonObject
+            val name = o.getValue("name").jsonPrimitive.content
+            assertEquals(name, o.getValue("expect"), asJson(NoteParser.parseNote(o.getValue("answer").jsonPrimitive.content, times)))
+        }
+    }
+
+    @Test
+    fun the_prompt_asks_for_corner_brackets_not_ascii_quotes() {
+        assertEquals("note-4", NotePrompts.NOTE_VERSION)
+        assertTrue(NotePrompts.NOTE_SYSTEM.contains("一律用「」") && NotePrompts.NOTE_SYSTEM.contains("不要用英文双引号"))
+    }
+
+    @Test
+    fun deep_nesting_and_long_runs_of_braces_do_not_hang_or_crash() {
+        assertTrue(NoteParser.parseNote("{\"a\":".repeat(5_000), lines) is NoteDraft.Unreadable)
+        assertEquals("T", note("{".repeat(5_000) + "{\"title\": \"T\", \"summary\": \"S\"}").title)
     }
 
     @Test

@@ -260,6 +260,42 @@ class LinkPathTest {
         assertFalse(garbage.error.cause is LinkUnavailable)
     }
 
+    // ---- 写笔记经直连(NotesCall):思考上限、用完了 token 关掉思考重问、连不上照旧认得出 ----
+
+    @Test
+    fun notes_over_the_link_carry_the_thinking_budget_and_ask_again_with_thinking_off_when_tokens_run_out() {
+        NotesCall.forgetRejected()
+        val bodies = ArrayList<String>()
+        val replies = ArrayDeque(listOf(
+            """{"choices":[{"finish_reason":"length","message":{"content":"","reasoning":"想"}}]}""",
+            """{"choices":[{"finish_reason":"stop","message":{"content":"笔记"}}]}""",
+        ))
+        val p = LinkLlmProvider("m", null) { _, _, body -> bodies += String(body); LinkReply(ok(replies.removeFirst()), LinkChannel.Via.UDP) }
+        assertEquals(AacResult.Success("笔记"), runBlocking { p.askForNotes("s", "u") })
+        assertTrue(bodies[0], "\"thinking_token_budget\":3000" in bodies[0] && "\"max_tokens\":8192" in bodies[0])
+        assertTrue(bodies[1], "\"enable_thinking\":false" in bodies[1] && "thinking_token_budget" !in bodies[1])
+
+        val down = runBlocking { viaLink { throw LinkUnavailable("电脑端没有回应") }.askForNotes("s", "u") } as AacResult.Failure
+        assertTrue("直连没连上:调用方还能去试别的路", down.error.cause is LinkUnavailable)
+    }
+
+    @Test
+    fun the_guard_passes_notes_calls_through_to_the_route() {
+        val asked = ArrayList<String>()
+        val r = object : LLMProvider {
+            override val name = "家里"
+            override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
+                asked += "ask"; return AacResult.Success("问答")
+            }
+            override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> {
+                asked += "notes"; return AacResult.Success("笔记")
+            }
+        }
+        val p = guarded(routes = listOf(r), link = null, later = Recovery.Found(Outcome.REACHABLE, 0))
+        assertEquals(AacResult.Success("笔记"), runBlocking { p.askForNotes("s", "u") })
+        assertEquals(listOf("notes"), asked)
+    }
+
     // ---- 配置:只填直连码也算填好了 ----
 
     @Test
