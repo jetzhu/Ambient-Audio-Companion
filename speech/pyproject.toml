@@ -1,0 +1,18 @@
+[project]
+name = "aac-speech"
+version = "0.1.0"
+description = "AAC 语音服务(转写):管事的进程加工作进程(docs/speech-service-design.md)"
+requires-python = ">=3.12"
+dependencies = ["aiohttp>=3.9"]
+
+[project.optional-dependencies]
+onnx = ["sherpa-onnx==2.0.4", "numpy>=2", "onnxruntime==1.32.0"]
+
+[project.scripts]
+aac-speech = "aac_speech.admin:main"
+
+[tool.setuptools]
+packages = ["aac_speech", "aac_speech_proto", "aac_speech_worker", "aac_speech_worker.engines"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

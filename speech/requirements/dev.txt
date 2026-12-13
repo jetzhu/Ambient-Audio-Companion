@@ -1,0 +1,4 @@
+# 跑测试用(不进常驻服务)
+-r supervisor.txt
+-r onnx-cpu.txt
+pytest==9.2.0

@@ -1,0 +1,17 @@
+# 模型文件的清单(docs/speech-service-design.md 5.8、12.5)。
+# 引擎键里的"模型版本" = main 那个文件的 sha256 的前 12 位。
+# `aac-speech models verify` 把每个文件的散列算一遍;服务启动时只对大小。
+# provenance:这份散列是怎么来的。"local-only" = 在这台电脑上对已有的文件算的,没有和上游发布的散列对过。
+
+[models.sensevoice-small-int8]
+# sherpa-onnx 的 SenseVoice-Small(zh / en / ja / ko / yue),int8 量化的那一份。
+# 来源:2026-12-12 做速度测试时从下面这个地址的 resolve/main 下的(会话记录里的下载命令);
+# 那次没有记下上游的版本号(commit),上游自己没有公布散列,所以没法和上游对:写 unverified。
+source     = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
+upstream_revision = "unverified"
+provenance = "local-only"
+main       = "model.int8.onnx"
+files = [
+  { name = "model.int8.onnx", size = 239233841, sha256 = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51" },
+  { name = "tokens.txt",      size = 315894,    sha256 = "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc" },
+]

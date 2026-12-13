@@ -1,0 +1,12 @@
+# 管事的进程(docs/speech-service-design.md 7.1、12.5):接口、认人、队列。
+# S1 加上握手和封以后再加 cryptography>=51(ML-KEM-768、AESGCM.decrypt_into)。
+aiohttp==3.14.5
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+attrs==26.1.0
+frozenlist==1.8.0
+idna==3.22
+multidict==7.2.1
+propcache==0.5.4
+yarl==1.25.1
+typing_extensions==4.16.0

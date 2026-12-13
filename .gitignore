@@ -65,3 +65,11 @@ scripts/dev-env.local.sh
 # 系统
 Thumbs.db
 *.swp
+
+# ---- 语音服务(见 speech/)----
+# 本机的设置和数据目录(clients.json、local-enrol.code 是钥匙,别提交)
+speech/speech.toml
+speech/data/
+speech/models/
+speech/.venv*/
+speech/**/local-enrol.code

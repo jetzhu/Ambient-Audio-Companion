@@ -1,0 +1,54 @@
+# aac-speech 的设置(docs/speech-service-design.md 12.4)。拷成 speech.toml,只有服务的账号能读。
+# 相对路径都相对于这个文件所在的目录。
+# 这是这台电脑上的本机节点(i7-6600U,2 核 4 线程,没有显卡)的写法。
+
+[service]
+name   = "this-pc"
+listen = "127.0.0.1:8790"           # 这一版只许回环地址(字面的 127.0.0.1 或 ::1);没有 TLS 和封(S1 之前)
+tls    = false
+allow_unsealed = true               # 只有"只听回环"的节点才许写 true(6.7);否则服务拒绝启动
+data_dir = "data"                   # clients.json(是钥匙)、instance.json、selftest.json、bench/
+# runtime_dir = ""                  # 空 = $XDG_RUNTIME_DIR/aac-speech/<进程号>(内存盘);工作进程的 TMPDIR 在它下面
+# log_file = ""                     # 空 = 标准错误(systemd 收进日志)。日志里只有编号、数量、用时
+models_lock = "models.lock"
+engine_output = "discard"           # keep = 留下引擎自己打印的东西(调试用;可能含内容,启动时大字警告)
+bench_sample = "../app/src/main/assets/test/jfk.wav"   # 量速度、自测用的公开样本(16 kHz 单声道 16 位);不配就用合成的声音
+
+[limits]
+max_inflight  = 4                   # 一台电脑在这里的 fresh + bulk 作业最多几个(排着的和在算的)
+max_live      = 4                   # live 另算
+queue_mb      = 256
+max_job_mb    = 8
+max_item_sec  = 30
+threads       = 2                   # 这台笔记本上 2;0 = 自己看核数
+idle_unload_s = 600
+live_worker   = "auto"              # auto = 没有显卡时给 live 留一个常驻的工作进程(8.6;模型在内存里多一份)
+live_quiet_s  = 20
+fresh_on_battery = false            # 用电池时 fresh、bulk 都停,live 照做(8.6)
+bulk_on_battery  = false
+result_ttl_s  = 900
+queued_ttl_s  = 3600                # 排着的作业电脑这么久不来问(也没有进展)才过期;一直在问就一直等
+timeout_base_s = 30.0
+timeout_factor = 4.0
+
+[spool]
+enabled = false                     # 默认什么内容都不落盘(6.3);这一版也没有做暂存
+
+[workers.onnx]
+# python = "venvs/onnx-cpu/bin/python"   # 这一类运行库自己的虚拟环境;不写 = 和管事的进程同一个
+
+[engines.asr.sensevoice-small]
+adapter   = "sherpa_onnx"
+worker    = "onnx"
+model     = "/home/eavision/Projects/AAC/asr-bench/models/sensevoice"    # 里面是 model.int8.onnx 和 tokens.txt
+lock      = "sensevoice-small-int8" # models.lock 里的哪一项
+device    = "cpu"
+precision = "int8"
+threads   = 2
+decode    = { use_itn = true, language = "auto", decoding_method = "greedy_search" }   # 会改变输出的设置;进引擎键
+rtf_estimate = 0.15                 # 还没量过时估时限用(2026-12-12 在这台电脑上 4 线程量的是 0.084)
+
+# 占位引擎:只给测试和故障注入用,不是转写;capabilities 里标 test = true,路由器平时不用
+# [engines.asr.stub]
+# adapter = "stub"
+# worker  = "stub"

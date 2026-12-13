@@ -1,0 +1,9 @@
+# 工作进程 onnx(CPU):sherpa-onnx 带 SenseVoice-Small。版本照这台电脑上做速度测试时的那一套(asr-bench/.venv)。
+# 工作进程不需要 aiohttp;它只 import aac_speech 里的 guard.py(纯标准库)。
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+numpy==2.5.5
+onnxruntime==1.32.0
+flatbuffers==26.12.11
+packaging==26.4
+protobuf==7.37.0

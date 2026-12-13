@@ -1,0 +1,53 @@
+# aac-speech 本机节点的用户服务(docs/speech-service-design.md 6.5、8.6、12.2)。
+# install.sh 把 @PREFIX@ 换成装的目录,写进 ~/.config/systemd/user/(带 --no-systemd 时不写)。
+# 只听回环:监听地址在 @PREFIX@/speech.toml 里,config.py 不许别的;这里另外用 IPAddressDeny 挡一道。
+[Unit]
+Description=AAC speech service (local node, loopback only)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=@PREFIX@/bin/aac-speech serve
+Restart=on-failure
+RestartSec=5
+# 停的时候等它把工作进程收拾完(工作进程读到管道断了也会自己退)
+TimeoutStopSec=30
+KillMode=mixed
+
+# 不把这台笔记本拖垮(8.6):低优先级,四个线程里最多用两个,磁盘读写让路
+Nice=10
+CPUQuota=200%
+IOSchedulingClass=idle
+
+# 内存不换页、不留转储(6.5)。MemorySwapMax 在用户服务里生不生效要看 cgroup 的委派(第 17 节第 9 条,没核);
+# 代码里另有 guard.py(RLIMIT_CORE=0、PR_SET_DUMPABLE=0)
+MemorySwapMax=0
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+# 下面这几条靠 seccomp,用户服务里有 NoNewPrivileges 就能用
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+# 文件系统:整个都只读,只有数据目录能写(clients.json、selftest.json、bench/)。
+# 代码、虚拟环境、模型、speech.toml 运行时都不改;PYTHONDONTWRITEBYTECODE 让 python 不写 __pycache__。
+# 工作进程的临时目录在运行目录里($XDG_RUNTIME_DIR/aac-speech,内存盘),停的时候 systemd 整个删掉。
+# 用户服务里的 PrivateTmp、ProtectSystem 要内核许普通用户开用户命名空间;不许的话 systemd 起不来这个单元(日志里会说)。
+ProtectSystem=strict
+ReadWritePaths=@PREFIX@/data
+RuntimeDirectory=aac-speech
+RuntimeDirectoryMode=0700
+PrivateTmp=yes
+
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+
+# 不往外连(12.5):只许回环。用户服务里 IPAddressDeny 要 cgroup BPF,可能不生效;代码里另有审计钩子(guard.py)
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target
