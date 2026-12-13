@@ -1,6 +1,6 @@
 """slice 1 冒烟测试:在进程内(FastAPI TestClient)跑完整 HTTP 链路。
 
-不开真端口、不开 mDNS(不进入 lifespan),也不需要真模型(stub 引擎)。
+不开真端口、不开 mDNS(不进入 lifespan),也不起语音服务:没有语音节点时转写回 503(不回占位的字)。
 跑法:
     cd companion
     .venv\\Scripts\\python -m tests.smoke_test     (或 python tests/smoke_test.py)
@@ -47,9 +47,8 @@ def make_sine_wav(seconds: float = 1.0, freq: float = 440.0, rate: int = 16_000)
 
 
 def main() -> int:
-    # 固定 PIN + stub 引擎,确保可重复
+    # 固定 PIN,确保可重复
     os.environ["AAC_COMPANION_PIN"] = "000000"
-    os.environ["AAC_COMPANION_ENGINE"] = "stub"
 
     from fastapi.testclient import TestClient
 
@@ -70,7 +69,7 @@ def main() -> int:
     # 1) health
     r = client.get("/health")
     check("GET /health 200", r.status_code == 200, str(r.json()))
-    check("health.engine == stub", r.json().get("engine") == "stub")
+    check("health.engine == none(没有语音节点)", r.json().get("engine") == "none" and r.json().get("ready") is False)
     iid = r.json().get("id")
     check("health.id 非空(实例 ID)", bool(iid), f"id={iid}")
     fp = r.json().get("cert_fp")
@@ -92,17 +91,17 @@ def main() -> int:
     check("pair.id == health.id(配对回带实例 ID)", r.json().get("id") == iid, f"pair.id={r.json().get('id')}")
     auth = {"Authorization": f"Bearer {token}"}
 
-    # 5) 带 token 转写 → stub 文本
+    # 5) 带 token 转写:没有语音节点 → 503 engine_unavailable,绝不回占位的字(9.7)
     r = client.post("/v1/transcribe?lang=auto", content=wav, headers=auth)
-    check("transcribe 带 token → 200", r.status_code == 200, str(r.json()))
     body = r.json()
-    check("text 是 stub 占位", body.get("text", "").startswith("[stub"))
-    check("duration_ms ≈ 2000", abs(body.get("duration_ms", 0) - 2000) <= 50, f"got {body.get('duration_ms')}")
+    check("transcribe 带 token、没有语音节点 → 503", r.status_code == 503, str(body))
+    check("error == engine_unavailable,reason == no_nodes", body.get("error") == "engine_unavailable" and body.get("reason") == "no_nodes")
+    check("没有 text(不回占位的字)", "text" not in body)
 
-    # 6) 一次调用转写+翻译 → translated 为 null(POC 无本地翻译)
+    # 6) 一次调用转写+翻译:同一条路,同样 503
     r = client.post("/v1/transcribe-translate?target=en", content=wav, headers=auth)
-    check("transcribe-translate → 200", r.status_code == 200)
-    check("translated 为 null(POC)", r.json().get("translated") is None)
+    check("transcribe-translate → 503 engine_unavailable", r.status_code == 503 and r.json().get("error") == "engine_unavailable")
+    check("没有 original", "original" not in r.json())
 
     # 7) 坏 WAV → 415
     r = client.post("/v1/transcribe", content=b"not a wav", headers=auth)

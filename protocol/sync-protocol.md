@@ -6,6 +6,8 @@
 > 成员和设备、每台设备一把钥匙、前门(§3、§3a)、`whoami`、排队和 `429 busy`、模型请求经前门转。
 > **同步(2026-12-10,第 4 步第 2 段,§4a)**:手机把采集、转写、笔记、页面、忘掉的时间段交给本人在电脑上的归档。电脑往手机回送(改进的转写、电脑写的笔记)还没有。
 > **只读的记录工具(2026-12-10,第 4 步第 3 段,§4b)**:手机的问答引擎在电脑上本人的全部记录里检索。电脑上自己跑整个问答见 §4d(2026-12-10)。
+> **转写交给语音服务(2026-12-12,语音服务 S4,§4)**:`/v1/transcribe` 不再经排队,由这台电脑的语音服务出字;没有能用的引擎答 `503 engine_unavailable`,
+> 不再回占位的字。应答多一个 `engineKey`。
 
 ## 0. 设计原则:镜像 `CloudSttProvider`
 
@@ -30,7 +32,8 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
 - TXT 记录:
   - `v=2`          协议版本
   - `name=<标签>`   companion 友好名(给手机配对界面显示)
-  - `engine=<id>`  当前转写引擎(`stub` / `faster-whisper`)
+  - `engine=speech`  转写交给这台电脑的语音服务;`engine=none` = 语音关着(`AAC_COMPANION_SPEECH=0`)。老版本的电脑写 `stub` / `faster-whisper`。
+                     实际是哪个引擎看每次转写应答里的 `engine`
   - `id=<uuid>`    服务器持久实例 ID(slice 3a;只认身份不认 IP — 手机配对存下,据此识别「已配对」+ 按 id 重解析,见 tiered §5.1)
 - 手机扫到后,用解析出的 `host:port` 走下面的 HTTP API。
 
@@ -71,8 +74,8 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
   "service": "aac-companion",
   "version": "0.1.0",        // companion 自身版本(companion-vX.Y.Z 线)
   "protocol": 1,
-  "engine": "stub",          // 或 "faster-whisper"
-  "ready": true,             // 引擎已就绪可接活
+  "engine": "sensevoice-small",  // 现在有人等着转写时会用的引擎(语音服务里的引擎 id);没有能用的是 "none"。老版本是 "stub" / "faster-whisper"
+  "ready": true,             // 现在交一段音频来转不转得了(按前门上一次看节点的结果,不现查)
   "id": "<uuid hex>",        // 持久实例 ID(slice 3a)
   "cert_fp": "<sha256 hex>"  // 自签证书 SHA-256 指纹(slice 4;手机 pin/交叉核对)
 }
@@ -97,17 +100,32 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
 ```
 
 ### `POST /v1/transcribe?lang=auto&priority=fresh` — 转写一段音频(需 token)
-镜像 `CloudSttProvider.transcribe`。经**排队**做:`priority` = `live`(有人在等,最先)/ `fresh`(默认)/ `bulk`(补旧的,最后);
-同一档里按成员轮流,不是先到先得。排满了答 `429 busy` + `Retry-After`(§5)。
+镜像 `CloudSttProvider.transcribe`。前门把音频交给这台电脑的**语音服务**(`docs/speech-service-design.md` 9.7;节点名单在 `data/speech-nodes.sealed`),
+按"有人在等"(`live`)做。**不进排队**(`workqueue.py`):电脑在写笔记、回答提问时,转写不会因此得 `429`,也不占那个工作线程。
+`priority` 照收(老版本手机会带),不再改变先后:一个等着应答的请求本来就是有人在等。
+入口按人头把关:每个成员同时最多 4 段、整台电脑最多 16 段在等,超了答 `429 busy` + `Retry-After`(手机当作"过会儿再来",不算失败)。
+语音节点一直忙(节点回 `429`,或者在电脑里等节点的位子等到 120 秒的时限、还没交给节点)也答 `429 busy` + `Retry-After`,不是 `503`。
 ```
 请求 body: <WAV 字节>   Content-Type: application/octet-stream
+           16 kHz、单声道、16 位 PCM(手机的 WavEncoder 就是这样);最长 240 秒
 200 → {
-  "text": "转写出来的整段文本",
-  "lang": "zh",            // 检测/使用的语言
-  "duration_ms": 4200,     // 音频时长
-  "engine": "faster-whisper"
+  "text": "转写出来的整段文本",       // 可以是空串:没听出字(静音、噪声)
+  "lang": "zh",                    // 引擎认出的语言;认不出时是请求里的 lang(auto 就是 "auto")
+  "duration_ms": 4200,             // 音频时长
+  "engine": "sensevoice-small",    // 出这段字的引擎(语音服务里的引擎 id)
+  "engineKey": "sensevoice-small@c71f0ce00bec+int8+cc08"   // 引擎键:引擎名@模型版本+精度+解码设置的散列;新加的,老版本手机跳过
 }
+503 → { "error": "engine_unavailable", "reason": "<原因>", "detail": "<给人看的>" }
 ```
+- **没有能用的引擎就答 `503 engine_unavailable`,绝不回一句占位的字。** `reason`:`speech_off`(这台电脑把语音关了,`AAC_COMPANION_SPEECH=0`)、
+  `no_nodes`(还没登记语音节点)、`node_unreachable`(节点没在跑或连不上)、`node_rejected`(节点不认这台电脑的钥匙,要重新登记)、
+  `no_engine`(节点在,但没有能用的引擎:自测没过、没测过"不落盘"、只有占位引擎)、`engine_error`(引擎这一次出错)、
+  `timeout`(120 秒内没转完)、`node_error`(节点回了认不出的东西)。
+- 手机把任何不是 2xx 的应答都当成"这一轮没转成":音频留着,下次再来。
+- 手机**不写** `engine` 是 `stub`、或者没有 `engine` 的应答(老版本的电脑没装引擎时回的是 `[stub transcription …]` 加 `engine: "stub"`);
+  写的时候 `qwenEngine` 记成 `pc/<engine>`([`records.md`](records.md))。
+- 超过 30 秒的音频,电脑在声音最小的地方切成几段交给引擎,再把字接起来。
+- `415 bad_wav`:不是 WAV,或者不是 16 kHz 单声道 16 位。`413 too_large`:超过 240 秒。经直连进来的请求另有 2 MB 的上限(约 65 秒)。
 
 ### `POST /v1/transcribe-translate?lang=auto&target=en` — 一次调用转写+翻译(需 token)
 镜像 `CloudSttProvider.transcribeAndTranslate`。
@@ -117,12 +135,13 @@ companion 的转写端点**刻意对齐手机端已有的 `CloudSttProvider` 接
   "original": "转写原文",
   "translated": "translated text",  // 无翻译引擎时为 null,手机端再走文本翻译
   "lang": "zh",
-  "engine": "faster-whisper"
+  "engine": "sensevoice-small",
+  "engineKey": "sensevoice-small@c71f0ce00bec+int8+cc08"
 }
 ```
 - POC:companion 暂无本地翻译引擎时 `translated=null`(语义同手机端 DashScope 档:只转写)。
   本地 LLM 翻译是 companion 后续能力(tiered §1 阶段 4 的 💻 格子)。
-- 同样经排队,同样收 `priority`。
+- 和 `/v1/transcribe` 同一条路:不进排队、同样的把关、同样的 `503`。电脑还没有翻译引擎,`translated` 总是 `null`,手机再走文本翻译。
 
 ### `POST /v1/chat/completions`(以及 `/v1/completions`、`/v1/models`、`/v1/embeddings`)— 转给本机的模型服务(需 token)
 OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`(可带 `AAC_COMPANION_MODEL_KEY`),应答流式传回。
@@ -223,6 +242,9 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
 ```
 - 转写段的时间相对采集开始;电脑另存绝对时间。转写段在两端没有共用的 id,认的是 `(采集 id, startMs)`。
 - 同一条采集再交一次 = 整份替换(电脑自己还不转写)。电脑记下是哪台设备交的(`device_id`,从钥匙来)。
+- 转写段的 `qwenText` 以 `[stub transcription` 开头的(老版本电脑的占位引擎回的字,不是转写):电脑不收这三样(`qwenText`、`qwenEngine`、`qwenAt` 当成没有)。
+  第一遍的 `text` 以它开头的(老版本手机的"实时云端"先问电脑时存下的)也不收:`text` 当成空的,`needsQwen` 记成要重转。
+  归档里以前收下的,升级后第一次打开时清掉一次(`docs/speech-service-design.md` 9.1)。
 
 ### `POST /v1/sync/audio?capture=<id>&offset=<n>&total=<字节数>&sha256=<hex>`
 body = 解密后的音频原样(`application/octet-stream`),一块不超过 `max_chunk`。
@@ -317,8 +339,9 @@ body = 解密后的音频原样(`application/octet-stream`),一块不超过 `max
 - `404` `not_found`:名单外的路径。
 - `409` `no_person`:配对窗口对应的成员已经不在了。
 - `503` `no_model`:这台电脑没配模型服务。
-- `415` body 不是合法 WAV。
-- `503` 引擎未就绪(模型加载中)。
+- `415` `bad_wav`:body 不是 WAV,或者不是 16 kHz 单声道 16 位。
+- `413` `too_large`:音频太长(`/v1/transcribe` 最长 240 秒)。
+- `503` `engine_unavailable`:转写没有能用的引擎(带 `reason`,见 `/v1/transcribe`);**不会**回占位的字。
 - 错误体统一 `{ "error": "<code>", "detail": "<可选人读>" }`。
 
 ## 6. 后续(非 v1)

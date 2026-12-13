@@ -3,7 +3,7 @@
     /health                     不用钥匙;不说有谁
     /v1/pair                    PIN 配对:在开窗时指定的成员名下加一台设备,发下这台设备的钥匙和 token
     /v1/whoami                  这台电脑叫什么、你是谁(手机设置页上写明"已连到 X,身份:Y")
-    /v1/transcribe(-translate)  转写,经排队(workqueue.py)
+    /v1/transcribe(-translate)  转写:交给语音服务(speech/router.py),不经排队;没有引擎回 503,不回占位的字
     /v1/chat/completions 等     转给本机的模型服务(AAC_COMPANION_MODEL_UPSTREAM);模型服务只听本机,前面站着前门
     /v1/sync/…                  手机把记录交给这个成员的归档(archive.py;协议见 protocol/sync-protocol.md §4a)
 
@@ -42,14 +42,15 @@ from .ask import VERSION as ASK_VERSION, AskEngine, Sessions as AskSessions
 from .archive import LEVELS, ArchiveError, Archives, _id as _archive_id
 from .config import Config
 from .discovery import Advertiser
-from .engine import BadWav, build_engine
+from .engine import BadWav, read_pcm16
 from .household import KIND_TICKET, Device, Person, Registry
 from . import phone_pairing as pp
 from .pairing import DEFAULT_WINDOW_S, PairOutcome, PairingStore
 from .notesworker import NotesWorker
 from .notewriter import ModelError
+from .speech.router import DETAIL as SPEECH_DETAIL, Busy as SpeechBusy, SpeechService, Unavailable
 from .webauth import WebAuth
-from .workqueue import FRESH, LIVE, BULK, Busy, WorkQueue
+from .workqueue import LIVE, Busy, WorkQueue
 
 log = logging.getLogger("aac.server")
 
@@ -61,10 +62,12 @@ MODEL_REQUEST_HEADERS = {"content-type", "accept"}
 MODEL_RESPONSE_HEADERS = {"content-type"}
 MODEL_TIMEOUT_S = 330
 MAX_MODEL_BODY = 2 * 1024 * 1024
-PRIORITY_PARAM = {"live": LIVE, "fresh": FRESH, "bulk": BULK}
 MAX_SYNC_JSON = 4 * 1024 * 1024           # 一批记录(手机一批不到 1 MB;直连那条路本身限 2 MB)
 MAX_AUDIO_CHUNK = 2 * 1024 * 1024
 PRUNE_EVERY_S = 10                         # 多久看一次名单(主人 people remove 以后关掉那个人的归档)
+MAX_TRANSCRIBE_S = 240                     # 一段转写最长几秒(节点一个作业最多 8 MiB ≈ 262 秒)
+MAX_TRANSCRIBE_BYTES = MAX_TRANSCRIBE_S * 32000 + 64 * 1024
+LANG_RE = re.compile(r"^[A-Za-z-]{1,16}$")
 SYNC_BATCH = 200                          # 一批最多几条
 
 
@@ -121,8 +124,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     registry = registry or Registry(cfg.data_dir, computer_name=cfg.name)
     link_auth = load_or_create_link_auth(cfg.data_dir)
     pairing = PairingStore(pin_override=cfg.pin)
-    engine = build_engine(cfg.engine, cfg.model, cfg.compute_type)
-    advertiser = Advertiser(cfg.name, cfg.port, engine.id, cfg.instance_id)
+    speech = SpeechService(cfg.data_dir, cfg.speech, cfg.speech_test)
+    advertiser = Advertiser(cfg.name, cfg.port, "speech" if cfg.speech else "none", cfg.instance_id)
     queue = WorkQueue()
     archives = Archives(cfg.data_dir)
     model_upstream = (os.environ.get("AAC_COMPANION_MODEL_UPSTREAM") or "").strip().rstrip("/") or None
@@ -161,8 +164,16 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     async def lifespan(_app: FastAPI):
         log.info("=" * 52)
         log.info(" AAC companion '%s'  v%s  protocol=%d", cfg.name, __version__, PROTOCOL_VERSION)
-        log.info(" 引擎:%s   成员 %d 个,有效设备 %d 台", engine.id, len(registry.people),
-                 sum(1 for d in registry.devices.values() if d.active))
+        log.info(" 成员 %d 个,有效设备 %d 台", len(registry.people), sum(1 for d in registry.devices.values() if d.active))
+        if cfg.speech:
+            log.info(" 语音:开,节点 %d 个(%s)", speech.nodes_count(),
+                     "aac speech status 看详情" if speech.nodes_count() else "还没登记:aac speech nodes add-local")
+        else:
+            log.info(" 语音:关(AAC_COMPANION_SPEECH=0),转写一律回 503")
+        for k in cfg.deprecated:
+            log.warning(" %s 已作废(转写交给语音服务,见 docs/speech-service-design.md 9.7),这一项不再起作用", k)
+        if cfg.speech_test:
+            log.warning(" AAC_COMPANION_SPEECH_TEST=1:许用语音服务的占位引擎 —— 只给测试,常驻服务不许这样开")
         log.info(" 实例 ID: %s   (手机配对界面显示前 6 位 %s 供核对)", cfg.instance_id, cfg.instance_id[:6])
         log.info(" TLS 自签证书指纹: %s…", cfg.cert_fp[:12])
         log.info(" 模型:%s", f"转给 {model_upstream}" if model_upstream else "没有配(AAC_COMPANION_MODEL_UPSTREAM),模型请求回 503")
@@ -173,6 +184,14 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         if announce:
             await advertiser.start()
         await notes_worker.start()
+        await speech.start()
+        # 老版本电脑的占位引擎回的字被手机交了回来:每份归档升级后第一次打开时清掉一次(archive.py,9.1)
+        try:
+            for pid, n in await asyncio.to_thread(_open_existing_archives):
+                if n:
+                    log.info("清占位字:成员 %s 清了 %d 句", pid[:8], n)
+        except Exception as e:  # noqa: BLE001
+            log.warning("打开归档清占位字出错:%s", type(e).__name__)
 
         async def prune_loop():
             while True:
@@ -191,6 +210,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             yield
         finally:
             pruner.cancel()
+            await speech.stop()
             await notes_worker.stop()
             if announce:
                 await advertiser.stop()
@@ -198,6 +218,15 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             archives.close()
             if "s" in http:
                 await http["s"].close()
+
+    def _open_existing_archives() -> list[tuple[str, int]]:
+        """打开名单上每个有归档的成员的归档(打开时做一次性的清理),返回这一次清了几句。"""
+        out = []
+        for pid in list(registry.people):
+            if archives.exists(pid):
+                a = archives.get(pid)
+                out.append((pid, a.stub_cleaned_now))
+        return out
 
     app = FastAPI(title="AAC PC Companion", version=__version__, lifespan=lifespan)
 
@@ -237,8 +266,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             "service": "aac-companion",
             "version": __version__,
             "protocol": PROTOCOL_VERSION,
-            "engine": engine.id,
-            "ready": engine.ready(),
+            "engine": speech.summary()["engine"],
+            "ready": speech.summary()["ready"],
             "id": cfg.instance_id,
             "cert_fp": cfg.cert_fp,
         }
@@ -279,34 +308,68 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         return {"computer": cfg.name, "id": cfg.instance_id, "person": person.name,
                 "device": device.name, "device_id": device.id, "legacy_key": device.legacy}
 
-    async def _transcribe(request: Request, who: tuple[Device, Person], lang: str, priority: str | None):
-        wav = await request.body()
-        prio = PRIORITY_PARAM.get(priority or "fresh", FRESH)
+    async def _read_wav(request: Request) -> bytes | None:
+        """读请求体,最多 MAX_TRANSCRIBE_BYTES;超了返回 None(→ 413)。"""
         try:
-            return wav, await queue.run(who[1].id, prio, lambda: engine.transcribe(wav, lang))
-        except Busy as busy:
-            return wav, busy
+            if int(request.headers.get("content-length") or 0) > MAX_TRANSCRIBE_BYTES:
+                return None
+        except ValueError:
+            pass
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf += chunk
+            if len(buf) > MAX_TRANSCRIBE_BYTES:
+                return None
+        return bytes(buf)
+
+    async def _transcribe(request: Request, who: tuple[Device, Person], lang: str, path: str):
+        """转写一段(9.7):入口按人头把关,读 WAV,交给语音服务。**不进排队**(queue.run),不占那个工作线程。
+        返回 (Transcript, 时长毫秒) 或者一个错误应答。日志只有字节数、秒数、引擎名、用时、字数、错误代码。"""
+        lang = lang if LANG_RE.fullmatch(lang or "") else "auto"
+        t0 = time.monotonic()
+        nbytes = 0
+        try:
+            with speech.admit(who[1].id):
+                wav = await _read_wav(request)
+                if wav is None:
+                    log.info("%s  太大 → 413", path)
+                    return _err(413, "too_large", f"audio longer than {MAX_TRANSCRIBE_S} s")
+                nbytes = len(wav)
+                pcm, duration_ms = read_pcm16(wav)
+                if duration_ms > MAX_TRANSCRIBE_S * 1000:
+                    log.info("%s  %d bytes %.1fs → 413", path, nbytes, duration_ms / 1000)
+                    return _err(413, "too_large", f"audio longer than {MAX_TRANSCRIBE_S} s")
+                t = await speech.transcribe(who[1].id, pcm, duration_ms, lang)
+        except SpeechBusy as b:
+            log.info("%s  %d bytes → 429 busy", path, nbytes)
+            return _err(429, "busy", "the computer is busy", headers={"Retry-After": str(b.retry_after)})
+        except Unavailable as u:
+            log.info("%s  %d bytes → 503 %s", path, nbytes, u.reason)
+            return JSONResponse(status_code=503, content={"error": "engine_unavailable", "reason": u.reason,
+                                                          "detail": SPEECH_DETAIL.get(u.reason, "")})
+        ms = int((time.monotonic() - t0) * 1000)
+        log.info("%s  %d bytes %.1fs → %s %dms len=%d", path, nbytes, duration_ms / 1000, t.engine, ms, len(t.text))
+        return t, duration_ms
 
     @app.post("/v1/transcribe")
     async def transcribe(request: Request, lang: str = "auto", priority: str | None = None,
                          who: tuple[Device, Person] = Depends(caller)):
-        wav, r = await _transcribe(request, who, lang, priority)
-        if isinstance(r, Busy):
-            return _err(429, "busy", "the computer is busy", headers={"Retry-After": str(r.retry_after)})
-        if isinstance(r, BadWav):
-            return _err(415, "bad_wav", str(r))
-        log.info("/v1/transcribe  %d bytes  lang=%s → %dms  text[%d]", len(wav), lang, r.duration_ms, len(r.text))
-        return {"text": r.text, "lang": r.lang, "duration_ms": r.duration_ms, "engine": engine.id}
+        # priority 照收(老版本手机会带),不再改变先后:一个等着应答的请求本来就是有人在等(都按 live 交给节点)
+        r = await _transcribe(request, who, lang, "/v1/transcribe")
+        if not isinstance(r, tuple):
+            return r
+        t, duration_ms = r
+        return {"text": t.text, "lang": t.lang, "duration_ms": duration_ms, "engine": t.engine, "engineKey": t.engine_key}
 
     @app.post("/v1/transcribe-translate")
     async def transcribe_translate(request: Request, lang: str = "auto", target: str | None = None,
                                    priority: str | None = None, who: tuple[Device, Person] = Depends(caller)):
-        wav, r = await _transcribe(request, who, lang, priority)
-        if isinstance(r, Busy):
-            return _err(429, "busy", "the computer is busy", headers={"Retry-After": str(r.retry_after)})
-        log.info("/v1/transcribe-translate  %d bytes  lang=%s target=%s → %dms", len(wav), lang, target, r.duration_ms)
-        # POC:companion 暂无本地翻译引擎 → translated=null,手机端再走文本翻译(同 DashScope 档语义)
-        return {"original": r.text, "translated": None, "lang": r.lang, "engine": engine.id}
+        r = await _transcribe(request, who, lang, "/v1/transcribe-translate")
+        if not isinstance(r, tuple):
+            return r
+        t, _duration_ms = r
+        # 电脑还没有翻译引擎 → translated=null,手机端再走文本翻译(同 DashScope 档语义)
+        return {"original": t.text, "translated": None, "lang": t.lang, "engine": t.engine, "engineKey": t.engine_key}
 
     @app.exception_handler(BadWav)
     async def _bad_wav(_request: Request, exc: BadWav):
@@ -811,6 +874,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
 
     app.state.registry = registry
     app.state.queue = queue
+    app.state.speech = speech
     app.state.pairing = pairing
     app.state.phone_pairs = phone_pairs
     app.state.make_code = make_code

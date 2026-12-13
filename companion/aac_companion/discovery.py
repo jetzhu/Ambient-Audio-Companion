@@ -1,6 +1,7 @@
 """mDNS 广播:让同局域网的手机发现本 companion。
 
 服务类型 _aac-sync._tcp.local.,TXT 带 v/name/engine(见 protocol/sync-protocol.md §2)。
+engine 现在是 `speech`(转写交给这台电脑的语音服务)或 `none`(语音关着);老版本写的是 stub / faster-whisper。
 
 注意:用 **AsyncZeroconf** + await 注册。同步版 Zeroconf.register_service() 从 uvicorn 的
 async lifespan(运行中的事件循环线程)里调会阻塞循环 → EventLoopBlocked。

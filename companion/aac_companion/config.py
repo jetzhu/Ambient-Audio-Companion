@@ -28,15 +28,26 @@ class Config:
     host: str            # 绑定地址(0.0.0.0 = 局域网可达)
     port: int
     name: str            # 友好名,配对界面显示
-    engine: str          # "stub" | "faster-whisper"
-    model: str           # faster-whisper 模型尺寸(tiny/base/small/...)
-    compute_type: str    # faster-whisper 计算精度(int8/float16/...)
+    speech: bool         # AAC_COMPANION_SPEECH:转写交给语音服务(默认开);关了 /v1/transcribe 回 503,不回占位的字
+    speech_test: bool    # AAC_COMPANION_SPEECH_TEST=1:许用语音服务的占位引擎(只给测试;常驻服务不写这一行)
     pin: str | None      # 配对 PIN;None = 启动时随机生成
     instance_id: str     # 持久实例 ID(UUID hex),只认身份不认 IP(见 identity.py / tiered §5.1)
     cert_file: str       # 自签 TLS 证书路径(slice 4)
     key_file: str        # 私钥路径
     cert_fp: str         # 证书 SHA-256 指纹(hex);配对时回带,手机 pin(§5.2)
     data_dir: Path = DATA_DIR   # 测试用临时目录;平时就是 companion/data
+    deprecated: tuple[str, ...] = ()   # 设了、但已经作废的设置(启动时提醒一次)
+
+
+DEPRECATED = ("AAC_COMPANION_ENGINE", "AAC_COMPANION_MODEL", "AAC_COMPANION_COMPUTE")   # 转写交给语音服务以后作废(9.7)
+
+
+def _flag(name: str, default: bool) -> bool:
+    """默认开的:只有 0/false/no/off 关掉;默认关的:只有 1/true/yes/on 打开(写错了照默认)。"""
+    v = (os.environ.get(name) or "").strip().lower()
+    if not v:
+        return default
+    return v not in ("0", "false", "no", "off") if default else v in ("1", "true", "yes", "on")
 
 
 def load(data_dir: Path | None = None) -> Config:
@@ -52,13 +63,13 @@ def load(data_dir: Path | None = None) -> Config:
         host=os.environ.get("AAC_COMPANION_HOST", "0.0.0.0"),
         port=int(os.environ.get("AAC_COMPANION_PORT", "8765")),
         name=os.environ.get("AAC_COMPANION_NAME", _default_name()),
-        engine=os.environ.get("AAC_COMPANION_ENGINE", "stub"),
-        model=os.environ.get("AAC_COMPANION_MODEL", "base"),
-        compute_type=os.environ.get("AAC_COMPANION_COMPUTE", "int8"),
+        speech=_flag("AAC_COMPANION_SPEECH", True),
+        speech_test=_flag("AAC_COMPANION_SPEECH_TEST", False),
         pin=os.environ.get("AAC_COMPANION_PIN") or None,
         instance_id=instance_id,
         cert_file=cert_file,
         key_file=key_file,
         cert_fp=cert_fp,
         data_dir=data_dir,
+        deprecated=tuple(k for k in DEPRECATED if os.environ.get(k)),
     )

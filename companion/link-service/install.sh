@@ -40,7 +40,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 sc()  { systemctl --user "$@"; }
 
-# 直连服务和前门用到的包(不装 faster-whisper 那些重的:前门默认用 stub 转写);版本跟仓库里 companion/.venv 的一致
+# 直连服务和前门用到的包;版本跟仓库里 companion/.venv 的一致。转写交给本机的语音服务(speech/,自己的虚拟环境),前门不装引擎
 DEPS="aiortc aioice aiohttp yarl cryptography pyOpenSSL segno fastapi uvicorn zeroconf"
 
 cmd_install() {
@@ -56,7 +56,8 @@ cmd_install() {
   if [ ! -f "$DEST/frontdoor.env" ]; then
     ( umask 077
       printf '%s\n' "# AAC 前门的设置(见 companion/link-service/install.sh 开头)。只有自己能读。" \
-        "AAC_COMPANION_HOST=127.0.0.1" "AAC_COMPANION_PORT=8765" "AAC_COMPANION_MODEL_UPSTREAM=http://127.0.0.1:11434" > "$DEST/frontdoor.env" )
+        "AAC_COMPANION_HOST=127.0.0.1" "AAC_COMPANION_PORT=8765" "AAC_COMPANION_MODEL_UPSTREAM=http://127.0.0.1:11434" \
+        "AAC_COMPANION_SPEECH=1" > "$DEST/frontdoor.env" )
     say "建好了 $DEST/frontdoor.env(只听本机,模型服务默认 http://127.0.0.1:11434;要改就改它再 restart)"
   fi
   chmod 600 "$DEST/frontdoor.env"
@@ -70,8 +71,14 @@ cmd_install() {
   mkdir -p "$DEST/aac_companion.new/prompts"
   cp "$COMPANION/../protocol/prompts/"*.txt "$DEST/aac_companion.new/prompts/"
   find "$DEST/aac_companion.new" -name __pycache__ -prune -exec rm -rf {} +
+  # 语音服务两头共用的小包(帧、引擎键;只用标准库):放在 aac_companion 旁边,前门 import aac_speech_proto 用它
+  rm -rf "$DEST/aac_speech_proto.new"
+  cp -r "$COMPANION/../speech/aac_speech_proto" "$DEST/aac_speech_proto.new"
+  find "$DEST/aac_speech_proto.new" -name __pycache__ -prune -exec rm -rf {} +
   rm -rf "$DEST/aac_companion"
   mv "$DEST/aac_companion.new" "$DEST/aac_companion"
+  rm -rf "$DEST/aac_speech_proto"
+  mv "$DEST/aac_speech_proto.new" "$DEST/aac_speech_proto"
   ln -sfn "$COMPANION/data" "$DEST/data"
 
   if [ ! -x "$DEST/.venv/bin/python" ]; then
@@ -89,7 +96,8 @@ cmd_install() {
     "$DEST/.venv/bin/python" -m pip install -q -r "$pins"
   fi
   # config.py 把 data/ 放在包的上一级:aac_companion 在 $DEST 下,data 就是 $DEST/data(上面那个链接)
-  ( cd "$DEST" && .venv/bin/python -c "import aac_companion.link.service, aac_companion.server, aac_companion.config as c; assert str(c.DATA_DIR) == '$DEST/data', c.DATA_DIR" ) \
+  # aac_speech_proto 必须是拷过来的那一份(不许悄悄用回仓库里的)
+  ( cd "$DEST" && .venv/bin/python -c "import aac_companion.link.service, aac_companion.server, aac_companion.config as c; assert str(c.DATA_DIR) == '$DEST/data', c.DATA_DIR; import aac_companion.speech.router, aac_speech_proto; assert aac_speech_proto.__file__.startswith('$DEST/'), aac_speech_proto.__file__" ) \
     || die "装好的代码导入失败"
 
   # ProtectHome=read-only 下服务只读,只有名单所在的 data/(仓库里那个真目录)可写
@@ -133,6 +141,7 @@ case "\${1:-help}" in
     echo "aac pair [成员] [--name 名字]   加一部手机:显示二维码,等手机扫完连上来"
     echo "aac status | restart | logs [行数] [frontdoor]"
     echo "aac devices list | revoke <名字或编号>    aac people list | add <名字>    aac usage    aac mail …"
+    echo "aac speech status | nodes list | nodes add-local | bench    (本机的语音服务:转写交给它)"
     echo "(就是 bash $HERE/install.sh admin …;详见 docs/server-runbook.md)" ;;
   *) exec bash "\$I" admin "\$@" ;;
 esac
@@ -170,6 +179,9 @@ cmd_status() {
   if [ -n "$fd" ]; then say "直连转给:    前门 $fd"
   else say "直连转给:    ${up:-http://127.0.0.1:11434}(直接给模型,前面没有前门 —— 在 link.env 里设 AAC_LINK_FRONTDOOR)"; fi
   say "模型服务:    $(grep -E '^AAC_COMPANION_MODEL_UPSTREAM=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || echo '(没配)')"
+  local sp; sp="$(grep -E '^AAC_COMPANION_SPEECH=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || true)"
+  case "${sp:-1}" in 0|false|no|off) say "转写:        关(frontdoor.env 里 AAC_COMPANION_SPEECH=$sp;转写一律回 503)" ;;
+    *) say "语音服务:    $(sc is-active aac-speech.service 2>/dev/null || true)(本机节点;aac speech status 看详情)" ;; esac
   local wp; wp="$(grep -E '^AAC_COMPANION_WEB_PORT=' "$DEST/frontdoor.env" 2>/dev/null | cut -d= -f2- || true)"
   if [ "${wp:-8770}" -le 0 ] 2>/dev/null; then say "网页访问:    关(frontdoor.env 里 AAC_COMPANION_WEB_PORT=$wp)"
   else say "网页访问:    http://localhost:${wp:-8770}(只在这台电脑上;每个人在手机上设口令、打开以后才能登录)"

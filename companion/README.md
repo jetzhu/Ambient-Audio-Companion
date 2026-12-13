@@ -12,7 +12,8 @@
 
 跑在用户**个人电脑**上的近端服务,承接手机外包来的重活:高质量 STT 重转、翻译、文本分析、
 RAG / LLM-Wiki 构建、本地 LLM 问答。完全由用户控制 → 隐私;无功耗限制 + 可跑大模型 → 准确;
-不花 token → 省钱。(以上是设计目标;**目前只实现了 STT 转写**,引擎只有 `stub` 和 `faster-whisper`。)
+不花 token → 省钱。(以上是设计目标。转写交给本机的语音服务 [`../speech/`](../speech/)(S4,见 `docs/speech-service-design.md` 9.7):
+前门不再自带引擎;没有能用的引擎时 `/v1/transcribe` 回 `503`,不回占位的字。)
 
 ## 技术选型(已定)
 - **语言**:Python(ML/STT/LLM 生态最全,起步快)。
@@ -38,7 +39,7 @@ Windows:
 cd companion
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt     # faster-whisper 较重;只想联调协议可先只装 fastapi uvicorn[standard] zeroconf cryptography
+pip install -r requirements.txt     # 转写引擎不装在这里:在语音服务(speech/)自己的虚拟环境里
 python -m aac_companion
 ```
 
@@ -66,8 +67,9 @@ python -m aac_companion
 |---|---|---|
 | `AAC_COMPANION_PORT` | `8765` | 监听端口 |
 | `AAC_COMPANION_NAME` | 主机名 | 配对界面显示的友好名 |
-| `AAC_COMPANION_ENGINE` | `stub` | `stub`(无模型占位,联调用)/ `faster-whisper`(真转写) |
-| `AAC_COMPANION_MODEL` | `base` | faster-whisper 模型尺寸(tiny/base/small/medium/large-v3) |
+| `AAC_COMPANION_SPEECH` | `1` | `1` = 转写交给本机的语音服务(节点用 `python -m aac_companion speech nodes add-local` 接上);`0` = 关掉,`/v1/transcribe` 回 `503`(不会回占位的字) |
+| `AAC_COMPANION_SPEECH_TEST` | `0` | `1` = 许用语音服务的占位引擎(只给测试;常驻服务不写这一行) |
+| ~~`AAC_COMPANION_ENGINE`~~ / ~~`AAC_COMPANION_MODEL`~~ / ~~`AAC_COMPANION_COMPUTE`~~ | | 作废(以前的 `stub` / `faster-whisper`);设了只在启动时提醒一次 |
 | `AAC_COMPANION_PIN` | 随机 | 固定配对 PIN(否则每次启动随机) |
 
 ### 端点(详见协议文档)

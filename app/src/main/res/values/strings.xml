@@ -822,6 +822,16 @@
     <string name="set_conv_voice_yes">有</string>
     <string name="set_conv_voice_no">没有(这种语言的回答只显示文字)</string>
     <string name="set_conv_voice_settings">去系统里装语音</string>
+    <string name="set_conv_voice_langs">有离线语音的语言:%1$s</string>
+    <string name="set_conv_voice_langs_none">手机上一种离线语音也没有装。</string>
+    <string name="set_conv_voice_no_engine">手机的语音引擎用不了(没装或起不来),回答只显示文字、不念出来。</string>
+    <string name="conv_voice_missing">这台手机没有「%1$s」的离线语音,「%1$s」的句子只显示文字、不念出来。</string>
+    <string name="conv_voice_no_engine">这台手机的语音引擎用不了(没装或起不来),回答只显示文字、不念出来。</string>
+    <string name="conv_voice_open_settings">打开语音设置</string>
+    <string name="conv_voice_close">关掉「%1$s」这条提示</string>
+    <string name="conv_voice_close_engine">关掉语音引擎这条提示</string>
+    <!-- 界面文字是哪种语言(写语言名、选顿号还是逗号用);每个 values-xx 里写自己的 -->
+    <string name="ui_locale_tag">zh</string>
     <string name="set_conv_records_text_only">来自记录的回答外放时只显示文字</string>
     <string name="set_conv_records_text_only_hint">开着时,查了你记录的回答不念出来,旁边的人听不到;不查记录的照念。</string>
     <string name="timeline_aac_label">AAC</string>

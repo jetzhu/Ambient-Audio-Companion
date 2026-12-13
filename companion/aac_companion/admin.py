@@ -25,6 +25,13 @@
     python -m aac_companion mail show                           看发信账户(不显示口令)
     python -m aac_companion mail test <收件地址>                 发一封测试信
     python -m aac_companion mail clear                          去掉发信账户(邮件验证码这一项跟着没了)
+    python -m aac_companion speech nodes add-local [--code-file 文件] [--name 名字] [--address http://127.0.0.1:端口]
+                                    把本机的语音节点接到前门:读节点上 aac-speech enrol --local 写的码(15 分钟内),
+                                    认领、核对是不是发码的那个节点,存进 data/speech-nodes.sealed,删掉码文件。不印钥匙
+    python -m aac_companion speech nodes list | set <节点> [--enabled yes|no] [--address …] [--seal auto|off] | remove <节点> [--yes]
+    python -m aac_companion speech status [--json]              节点在不在、引擎、前门转写了多少(只有数字)
+    python -m aac_companion speech bench [<节点>] [--engine 引擎] [--seconds N] [--sample public|synthetic]
+                                    让节点用公开样本或合成的声音量一次速度(用电池时量不了)
 
 设备码要碰头点、STUN、邀请码,和直连服务读的是同一组环境变量(AAC_LINK_MAILBOX 等,见 python -m aac_companion.link help);
 装成常驻服务的,用 bash link-service/install.sh admin devices add … 会自动读那里的 link.env。
@@ -205,11 +212,12 @@ def usage(reg: Registry) -> int:
             continue
         a = Archive(DATA_DIR, p.id)
         try:
-            st, level = a.stats(), a.settings().get("archive", "full")
+            st, level, stub = a.stats(), a.settings().get("archive", "full"), a.stub_cleaned()
         finally:
             a.close()
         print(f"  {p.name}:占盘 {archives.disk_usage(p.id) / 1e6:.1f} MB;采集 {st['captures']} 条、转写 {st['segments']} 句、"
               f"音频 {st['audio']} 段、笔记 {st['notes']} 条、忘掉 {st['forgotten']} 段"
+              f";占位字清掉 {(stub or {}).get('n', 0)} 句"
               f"{';只处理不留(不再收新的)' if level == 'processing' else ''}")
     return 0
 
@@ -500,6 +508,9 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
         return 0
+    if argv[0] == "speech":                       # aac speech …:在 speech/cli.py(不用成员名单)
+        from .speech.cli import main as speech_main
+        return speech_main(argv[1:])
     reg = Registry(DATA_DIR, computer_name=load().name)
     try:
         if argv[0] == "people":

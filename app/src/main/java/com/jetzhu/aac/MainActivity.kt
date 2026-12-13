@@ -624,8 +624,7 @@ class MainActivity : ComponentActivity() {
                     val t = android.speech.tts.TextToSpeech(app) { ready.complete(it == android.speech.tts.TextToSpeech.SUCCESS) }
                     try {
                         if (!ready.await()) { Logger.w(TAG, "tts_file: 语音引擎起不来"); return@launch }
-                        val chinese = text.count { it.code in 0x4E00..0x9FFF } * 2 > text.length
-                        val v = com.jetzhu.aac.converse.SpeechOut.offlineVoice(t, chinese)
+                        val v = com.jetzhu.aac.converse.SpeechOut.offlineVoice(t, com.jetzhu.aac.converse.SpeechLang.detect(text) ?: "en")
                         if (v == null) { Logger.w(TAG, "tts_file: 没有离线语音"); return@launch }
                         t.voice = v
                         val out = java.io.File(app.filesDir, name)

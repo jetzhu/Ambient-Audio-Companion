@@ -4,6 +4,8 @@ Date: 2026-12-12. Based on the four notes in `research_notes/ASR models for this
 
 Updated later on 2026-12-12 with a second search for the two open gaps: far-field accuracy and speed on small CPUs (section 8; notes `gap_farfield_accuracy.md`, `gap_small_cpu_speed.md`, and the fact-check `gap_verification.md`, whose corrected values are used). Sections 1, 4 and 6 were changed where the new facts changed them, and the new sources were added to section 7. Still nothing downloaded or run.
 
+Updated again on the evening of 2026-12-12 with local speed measurements (section 9). jet approved three downloads (FireRedASR2-AED, X-ASR, Qwen3-ASR-1.7B), which were timed with public sample audio only. Sections 1 and 6 each got one line pointing to the results.
+
 Metrics: **CER** = Chinese character error rate, **WER** = English word error rate, **MER** = mixed zh-en error rate (each Chinese character and each English word counts as one token). Lower is better. "Vendor" = the model's maker reports it; "independent" = a third party ran it. RTF = processing time / audio length on this PC; **est.** marks an estimate, not a measurement.
 
 This PC: i7-6600U, 2 cores / 4 threads, AVX2, no AVX-512/VNNI, 19 GB RAM, no usable GPU. Measured here: SenseVoice-Small int8 (sherpa-onnx) RTF 0.084; faster-whisper small 1.76; faster-whisper large-v3-turbo 7.3. Target: RTF ≤ 0.5, ideally ≤ 0.3.
@@ -27,6 +29,7 @@ This PC: i7-6600U, 2 cores / 4 threads, AVX2, no AVX-512/VNNI, 19 GB RAM, no usa
 - **Speed.** No one has published a Qwen3-ASR timing on any 2-core x86 CPU. The estimates for this PC rest on other machines and are about ±40 % (§8.2). Use 2 threads; 4 threads on this 2-core chip is no faster.
 - **What the published data settle now (§8.3).** They are enough to choose the models: SenseVoice stays for all audio; Qwen3-ASR-0.6B is not adopted; flagged spans get a re-pass with FireRedASR2-AED, or with Qwen3-ASR-1.7B where a vocabulary prompt matters. No public test set needs to be run here.
 - **What only a local run can settle.** (1) The re-pass model's speed on this PC, which sets how much speech can be re-passed. Public sample audio is enough for that; one 839 MB download (§8.3). (2) How accurate the archive is on our own audio (phone at a distance, TV, overlap, zh-en). No public test covers it. That needs a hand-corrected sample of our recordings, but it is no longer needed to choose the models.
+- **Measured on this PC, 2026-12-12 (§9).** At 2 threads: FireRedASR2-AED RTF 0.85–0.90, Qwen3-ASR-1.7B q8 1.23–1.39, X-ASR 0.054–0.073, SenseVoice 0.072–0.078; no throttling in 15 minutes. Within the RTF 0.5 budget FireRed can re-pass about 40 % of speech and Qwen 1.7B about 28 %. The model choice is unchanged; Qwen 1.7B dropped a whole language from one mixed 24 s segment.
 
 ---
 
@@ -142,6 +145,8 @@ What this means for the archive:
 ---
 
 ## 6. Recommendation: what to measure next
+
+**Update 2026-12-12 (§9):** steps 1 and 2 below are done for speed. FireRed re-passes about 40 % of speech within budget, and X-ASR passes the RTF ≤ 0.1 rule in greedy and beam mode. The first three downloads in the table at the end of this section were made with jet's approval. Step 3 (our own reference set) is still open.
 
 **Already decided by the published data (§8.3); nothing to measure for these:**
 - Keep SenseVoice-Small for all audio.
@@ -332,3 +337,106 @@ Estimate for this PC (i7-6600U, 2 threads, segments ≤ 30 s), from `gap_verific
 - **What to time:** RTF at 2 threads (once at 4); SenseVoice on the same segments in the same session for a same-machine ratio; peak memory; load time; and a 20-minute continuous loop to see whether the laptop throttles.
 - **What it decides:** how much speech can be re-passed. Share ≤ 0.37 / RTF (budget 0.5 minus SenseVoice 0.084 and X-ASR ≈ 0.05). For example RTF 0.6 → 60 %, 0.9 → 40 %, 1.3 → 28 %.
 - **Machine time:** about 30 minutes. AliMeeting or AISHELL-4 downloads (several GB) are not needed.
+
+---
+
+## 9. Measured on this PC (2026-12-12): speed
+
+jet approved three downloads (FireRedASR2-AED int8, X-ASR offline int8, Qwen3-ASR-1.7B weight-only q8; records in §9.7). All four engines were then timed on this PC with public sample audio. The timing was re-checked afterwards from the raw files: every RTF below was recomputed from the per-segment timings, every run saw the same 24 segments, and the summary tables were regenerated and matched byte for byte. Files: `asr-bench/scripts/` (`build_segments_2026-12-12.py`, `bench_engine_2026-12-12.py`, `run_speed_2026-12-12.sh`, `summarize_speed_2026-12-12.py`) and `asr-bench/results/2026-12-12-speed/` (raw `bench-*.json`, `summary.md`, `sampler.txt`, `downloads.txt`).
+
+### 9.1 Setup
+
+- **Runtime:** sherpa-onnx 2.0.4 (Python, `-I`), each engine in its own process, one stream per segment (the way the service calls it), 2 threads (two runs) and 4 threads (one run). Rounds were interleaved: all engines run 1, all run 2, then 4 threads.
+- **Audio:** 24 segments, 304.4 s, 5.1–24.3 s each, 16 kHz mono. Nine are single public clips: `jfk.wav` (English) and the eight test wavs in the FireRed package (zh-en mixed, three dialects, one 8 kHz source). The other 15 are seeded joins of those clips with 0.3 s gaps. The X-ASR package's test wavs are byte-identical to FireRed's, so they were used once. No recordings of ours.
+- **Engine settings:** SenseVoice-Small int8 with ITN; X-ASR greedy, and beam search with 4 paths (no hotwords); FireRedASR2-AED int8; Qwen3-ASR-1.7B q8 with the uploader's `max_total_len=768, max_new_tokens=256`.
+- **Background load:** the Android test emulator (avd `aac-test`) was running all the time. Over its life it has averaged about 1.7 logical CPUs. Its many threads also push the load average up (load1 4.7 with the emulator using 1.1 CPUs), so load1 overstates the contention. A better measure is CPU time / wall time of the timed process: 1.87–1.97 in the 2-thread runs, so they mostly got two CPUs. The exception is Qwen run 2, which got only 1.6–1.8 on six segments while load1 rose to 6.1. **All numbers are somewhat pessimistic for an idle PC.**
+- Mains power. Started at 17:30 after waiting 18 minutes for load1 to fall below 0.8.
+
+### 9.2 Speed and memory
+
+RTF = decode time / audio length (lower is faster; 1.0 = real time). Peak memory = VmHWM of the process, in MiB.
+
+| Engine | Load time (s) | RTF 2 threads, run 1 / run 2 | RTF 4 threads | Per-segment RTF (2 threads, run 1) | Peak memory, one pass | Peak memory after 15 min |
+|---|---|---|---|---|---|---|
+| SenseVoice-Small int8 | 1.7–1.8 | **0.072 / 0.078** | 0.085 | 0.064–0.079 | 520 | – |
+| X-ASR greedy | 3.1–3.4 | **0.054 / 0.060** | 0.083 | 0.048–0.095 | 557–560 | – |
+| X-ASR beam, 4 paths | 3.1 | **0.066 / 0.073** | 0.117 | 0.060–0.070 | 558–561 | – |
+| FireRedASR2-AED int8 | 5.8–6.5 | **0.900 / 0.849** | 1.001 | 0.65–1.17 | 2,104–2,151 | 2,286 |
+| Qwen3-ASR-1.7B q8 | 7.0–7.4 | **1.231 / 1.387** | 1.446 | 0.92–1.45 | 4,011–4,030 | 4,398 |
+
+- **Against the estimates in §8.2:** X-ASR greedy came out at the estimate (≈ 0.05). FireRed came out at the top of its range (est. 0.6–0.9). Qwen3-ASR-1.7B came out at the top of its range and slightly above it (est. 0.8–1.3). On this PC FireRed costs about 12× SenseVoice and Qwen 1.7B about 17×.
+- **SenseVoice** measured 0.072–0.078 on this set, against 0.084 on the earlier phone segments. Different audio, so both numbers stand.
+- **Qwen run 2 (1.387) lost CPU time** to outside load (§9.1). Run 1 (1.231) is the cleaner figure; the sustained run (1.324) is in between.
+- **4 threads was slower than 2 for every engine.** It used 3.2–3.5 CPUs for longer wall time. The 4-thread round also had the highest outside load, so the size of the loss is not reliable. The advice stands: use 2 threads.
+- **Memory still grew during the 15-minute runs:** FireRed from 2,151 to 2,286 MiB, Qwen from 4,021 to 4,398 MiB, and it was still in use at the end, not just a peak. 15 minutes cannot show whether it levels off. Qwen used 3,250 MiB in a shorter load check at the package defaults (fewer, shorter clips), so part of the difference is the larger `max_total_len`. Both fit in 19 GB, but a long-running service should watch it.
+- **Same output every time:** for every engine, all 24 texts were identical between the two 2-thread runs.
+
+### 9.3 Sustained runs: 15 minutes at 2 threads
+
+| Engine | Audio decoded | Overall RTF | RTF per full pass over the set | Clock (10 s samples) | Package temperature |
+|---|---|---|---|---|---|
+| FireRedASR2-AED | 1,034 s | **0.876** | 0.886, 0.880, 0.881 | 2.2–3.2 GHz | 57–75 °C |
+| Qwen3-ASR-1.7B | 690 s | **1.324** | 1.344, 1.310 | 2.6–3.2 GHz | 61–77 °C |
+
+- **No throttling in 15 minutes.** The per-pass RTF did not rise, and the temperature stayed far below the chip's 100 °C limit. The +30 % allowance for sustained load in §8.2 was not needed over this time. A full day was not tested.
+- RTF per minute ranged 0.71–0.94 (FireRed) and 1.11–1.49 (Qwen). That spread comes mainly from which segments fall in each minute, not from load or heat: Qwen's minutes with load1 around 8 were no slower than its minutes with load1 around 2.
+
+### 9.4 Accuracy sanity check (not a benchmark)
+
+This is only to see that each engine works. The sample is tiny, the clips are the packages' own demo files (which a model may have been tuned on), and only one clip has an independent reference. **None of these numbers can rank the models.** Use §2 and §8.1 for that.
+
+- **jfk.wav (11 s, English), WER after lower-casing and removing punctuation:** SenseVoice 9.1 % ("fellowmer" for "fellow Americans"); X-ASR greedy, X-ASR beam, FireRed and Qwen 0 %. FireRed writes English in upper case without punctuation.
+- **The eight Chinese and mixed demo clips have no reference text.** The engines differ from each other by 1.6 % (X-ASR greedy vs beam) to 9 % (SenseVoice vs Qwen), counting each Chinese character and English word as one token. That is disagreement, not error. Examples: SenseVoice wrote "OSOS" for "always always" and "平繁/平凡" for "频繁"; X-ASR and SenseVoice wrote "一般现代时" where FireRed and Qwen wrote "一般现在时"; Qwen wrote "周二" where the speaker said "礼拜二".
+- **Dropped content on joined clips.** Each engine's output on a joined segment was compared with its own output on the same clips played alone:
+  - **Qwen3-ASR-1.7B dropped a whole language** from one 24 s segment (a Chinese clip + a Henan-dialect clip + jfk.wav): it returned only the English sentence and lost about 13 s of Chinese, in every run. One case, but it is the runaway-type risk §8.1 describes, and it happened on a segment shorter than 30 s.
+  - **SenseVoice** garbled the same segment (about half the tokens lost) and dropped words from one 15 s zh-en join.
+  - **FireRed** kept all the content but ran the English words together in the same segment ("ANDSO MY FELLOWAMERICANSASKNOT…"). Word splitting would be needed before English words can be searched.
+  - **X-ASR** kept everything. All other joins were 0.94–1.03 of the single-clip length for every engine.
+
+### 9.5 How much speech each model can re-pass
+
+Measured RTFs at 2 threads (mean of the two runs): SenseVoice 0.075, X-ASR greedy 0.057, X-ASR beam 0.069, FireRed 0.875, Qwen 1.309.
+
+With the budget this report has used since §4 (8 h of speech, total RTF ≤ 0.5 so other work can run; SenseVoice and X-ASR greedy run on everything): share = (0.5 − 0.075 − 0.057) / RTF = 0.368 / RTF.
+
+| Re-pass model | Share of speech, report budget | Same, X-ASR in beam mode | Same, without X-ASR | Upper bound: whole PC for ASR, 10 h a day, no X-ASR |
+|---|---|---|---|---|
+| FireRedASR2-AED | **≈ 42 %** (3.4 h of an 8 h day) | ≈ 41 % | ≈ 49 % | 100 % |
+| Qwen3-ASR-1.7B | **≈ 28 %** (2.2 h) | ≈ 27 % | ≈ 32 % | ≈ 90 % (95 % with the cleaner run-1 RTF) |
+
+- The sustained RTFs give the same shares to within 1 point.
+- The upper-bound column uses share = min(1, (10/8 − 0.075) / RTF). It assumes the PC does nothing else for 10 hours, so it is not a plan.
+- The shares are for one re-pass model at a time. FireRed and Qwen on the same spans would need both costs.
+- **The plan in §4 fits with room to spare:** SenseVoice + X-ASR on everything + FireRed on 15 % of speech = 0.075 + 0.057 + 0.15 × 0.875 ≈ **0.26 total (measured)**, about half the budget.
+- With the emulator stopped, all RTFs would probably be somewhat lower.
+
+### 9.6 What this changes in the recommendation
+
+- **Nothing in the choice of models.** SenseVoice stays for all audio. FireRedASR2-AED stays the first re-pass model: it is 1.5× faster than Qwen3-ASR-1.7B here and did not drop content.
+- **The re-pass budget is now measured:** FireRed can re-pass about 40 % of speech within the RTF 0.5 budget, Qwen 1.7B about 28 %. The flag rule can be generous (15–30 % of speech).
+- **X-ASR passes the speed rule of step 2 (§6, RTF ≤ 0.1)** in both greedy (0.057) and beam (0.069) mode. It is cheap enough to run on everything as the second opinion. Its accuracy on our audio, and whether hotwords help, are still unmeasured.
+- **Qwen3-ASR-1.7B is now a weaker alternative.** It is slower than the estimate's centre, needs about 4.3 GiB, and lost a whole language once. If it is used for its vocabulary prompt, give it short single-speaker spans and check the output length against the first pass.
+- **Use 2 threads**, confirmed. No throttling over 15 minutes.
+- **FireRed output needs a small clean-up step** for English: upper case, no punctuation, and sometimes no spaces between words.
+
+### 9.7 Download records
+
+All three were downloaded on 2026-12-12 with jet's approval, each into its own new directory under `asr-bench/models/`. The archives were checked before extraction (no absolute paths, no `..`, no links) and unpacked with `tar --no-same-owner`. The sha256 values below were checked again after the timing. Hashes of every file, including the test wavs and tokenizer files, are in `asr-bench/results/2026-12-12-speed/downloads.txt`.
+
+| Model | URL | File | Bytes | sha256 | Licence |
+|---|---|---|---|---|---|
+| FireRedASR2-AED int8 | https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26.tar.bz2 | the archive | 838,589,068 | `43015b3f1643a5688b4821e8ed323473d38b798c4ec291471fe00df1bcfc4f1c` | Apache-2.0 (upstream FireRedASR2; the package has no licence file, its README names ModelScope `FireRedTeam/FireRedASR2-AED`) |
+| | | encoder.int8.onnx | 817,286,833 | `54048d66b6e8f3c80ea7ce95efe794587b0fd81d7271651d0decd3803852ae82` | |
+| | | decoder.int8.onnx | 417,291,928 | `b840ce7196ae4a14d05ae84bbf56082b6b61ccec5610fda907dddbcea37354ff` | |
+| | | tokens.txt | 79,172 | `1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b` | |
+| X-ASR zh-en offline int8 | https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03.tar.bz2 | the archive | 136,396,739 | `5d02c36d7b44e886b7c8f0d8e051f8713acab96c264bb6ef9e718be39a6a2224` | Apache-2.0 (upstream repo `Gilgamesh-J/X-ASR`; no licence file in the package) |
+| | | encoder-epoch-99-avg-1.int8.onnx | 161,015,713 | `7f6aa62056efd8af9da13e0faa81cd3f284d2fb2e3b63de56fd2dfd3450910dc` | |
+| | | decoder-epoch-99-avg-1.onnx | 11,309,084 | `72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed` | |
+| | | joiner-epoch-99-avg-1.int8.onnx | 2,581,422 | `aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3` | |
+| | | tokens.txt / bpe.model | 58,806 / 119,265 | `b818a608…` / `f87a3802…` | |
+| Qwen3-ASR-1.7B, weight-only q8 decoder | https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10 (revision `f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24`) | all 10 files | 2,307,653,712 | (per file below and in `downloads.txt`; all equal the repo's README table and Hugging Face LFS metadata) | Apache-2.0 (README front matter; base model Qwen/Qwen3-ASR-1.7B is Apache-2.0). One community uploader |
+| | | decoder.q8a4g4.onnx.data | 1,939,988,480 | `67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f` | |
+| | | encoder.int8.onnx | 314,222,162 | `436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469` | |
+| | | conv_frontend.onnx | 48,080,441 | `fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb` | |
+| | | decoder.int8.onnx | 894,226 | `3fe2fa1e02234e073802f1518dcdee52f7de71da5760aec1bedba0871b5ab385` | |
+| | | tokenizer/ (merges.txt, vocab.json, tokenizer_config.json) | 4,461,173 | in `downloads.txt` | |

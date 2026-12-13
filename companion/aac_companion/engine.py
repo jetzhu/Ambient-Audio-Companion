@@ -1,106 +1,102 @@
-"""转写引擎抽象 + 两种实现。
+"""WAV 的检查和切段;转写交给语音服务(speech/router.py)。占位引擎只作为语音服务的测试适配器存在(9.7)。
 
-- StubEngine:不依赖任何模型,解析 WAV 头算时长,回占位文本。用于联调协议/配对/发现。
-- FasterWhisperEngine:真转写(faster-whisper)。模型按需懒加载。
-
-两者都吃「16k mono PCM16 的 WAV 字节」,对齐手机端 WavEncoder + 协议 v1。
+- read_pcm16:手机交来的 WAV 必须是 16 kHz、单声道、16 位 PCM(手机的 WavEncoder 就是这样),不是就 BadWav(→ 415)。
+- split_items:节点一段最多收 30 秒(max_item_sec);长的在声音最小的地方切开(只用标准库)。
+- join_texts:几段的字接回去;接缝两边有一边是中日韩文字就不加空格,否则加一个。
 """
 from __future__ import annotations
 
 import io
-import logging
+import sys
 import wave
-from dataclasses import dataclass
-from typing import Protocol
+from array import array
 
-log = logging.getLogger("aac.engine")
-
-
-@dataclass
-class TranscribeResult:
-    text: str
-    lang: str
-    duration_ms: int
+RATE = 16_000
+BYTES_PER_SEC = RATE * 2
+FRAME = 320                 # 20 ms
+SEARCH_S = 2.0              # 在上限前面这么长里找最安静的地方
+MIN_PIECE = RATE // 5       # 0.2 秒(样本数)
 
 
 class BadWav(ValueError):
-    """body 不是合法 WAV(→ 415)。"""
+    """body 不是能收的 WAV(→ 415)。"""
 
 
 def wav_duration_ms(wav_bytes: bytes) -> int:
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as w:
             frames = w.getnframes()
-            rate = w.getframerate() or 16_000
+            rate = w.getframerate() or RATE
             return int(frames * 1000 / rate)
     except (wave.Error, EOFError) as e:
         raise BadWav(str(e)) from e
 
 
-class Engine(Protocol):
-    id: str
-
-    def ready(self) -> bool: ...
-
-    def transcribe(self, wav_bytes: bytes, lang: str = "auto") -> TranscribeResult: ...
-
-
-class StubEngine:
-    """无模型占位引擎:回 [stub] + 时长,验证整条链路。"""
-
-    id = "stub"
-
-    def ready(self) -> bool:
-        return True
-
-    def transcribe(self, wav_bytes: bytes, lang: str = "auto") -> TranscribeResult:
-        dur = wav_duration_ms(wav_bytes)
-        detected = "zh" if lang == "auto" else lang
-        return TranscribeResult(
-            text=f"[stub transcription {dur / 1000:.1f}s]",
-            lang=detected,
-            duration_ms=dur,
-        )
+def read_pcm16(wav_bytes: bytes) -> tuple[bytes, int]:
+    """返回 (PCM 字节, 时长毫秒)。不是 16 kHz 单声道 16 位的 WAV 抛 BadWav。"""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+            if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getframerate() != RATE:
+                raise BadWav("need 16 kHz mono 16-bit WAV")
+            pcm = w.readframes(w.getnframes())
+    except (wave.Error, EOFError) as e:
+        raise BadWav(str(e) or "not a WAV") from e
+    pcm = pcm[: len(pcm) - len(pcm) % 2]
+    return pcm, len(pcm) * 1000 // BYTES_PER_SEC
 
 
-class FasterWhisperEngine:
-    """真转写。faster-whisper 懒加载(import + 模型在首次用时,避免启动阻塞 / 无依赖时也能起 stub)。"""
-
-    id = "faster-whisper"
-
-    def __init__(self, model_size: str = "base", compute_type: str = "int8"):
-        self._model_size = model_size
-        self._compute_type = compute_type
-        self._model = None  # 懒加载
-
-    def ready(self) -> bool:
-        return self._model is not None
-
-    def _ensure_model(self):
-        if self._model is None:
-            from faster_whisper import WhisperModel  # 懒 import:未装依赖时不影响 stub
-
-            log.info("加载 faster-whisper 模型 size=%s compute=%s ...", self._model_size, self._compute_type)
-            self._model = WhisperModel(self._model_size, compute_type=self._compute_type)
-            log.info("模型就绪")
-        return self._model
-
-    def transcribe(self, wav_bytes: bytes, lang: str = "auto") -> TranscribeResult:
-        duration_ms = wav_duration_ms(wav_bytes)  # 先校验 WAV(坏 → BadWav → 415)
-        model = self._ensure_model()
-        language = None if lang == "auto" else lang
-        segments, info = model.transcribe(io.BytesIO(wav_bytes), language=language)
-        text = "".join(seg.text for seg in segments).strip()
-        return TranscribeResult(
-            text=text,
-            lang=getattr(info, "language", None) or (lang if lang != "auto" else "auto"),
-            duration_ms=duration_ms,
-        )
+def _samples(pcm: bytes) -> array:
+    a = array("h")
+    a.frombytes(pcm[: len(pcm) - len(pcm) % 2])
+    if sys.byteorder == "big":
+        a.byteswap()
+    return a
 
 
-def build_engine(engine_id: str, model: str, compute_type: str) -> Engine:
-    if engine_id == "faster-whisper":
-        return FasterWhisperEngine(model_size=model, compute_type=compute_type)
-    if engine_id == "stub":
-        return StubEngine()
-    raise ValueError(f"unknown engine: {engine_id!r} (expected 'stub' or 'faster-whisper')")
+def split_items(pcm: bytes, max_s: float) -> list[bytes]:
+    """切成每段最多 max_s 秒。每一刀切在上限前 2 秒里最安静的那 20 毫秒的中间(每帧隔 4 个样本取绝对值求和);
+    除了本来就很短的一整段,不切出短于 0.2 秒的段。"""
+    max_n = int(max_s * RATE)
+    n = len(pcm) // 2
+    if n <= max_n:
+        return [pcm[: n * 2]]
+    a = _samples(pcm)
+    cuts = []
+    start = 0
+    while n - start > max_n:
+        limit = start + max_n
+        lo = max(start + MIN_PIECE, limit - int(SEARCH_S * RATE))
+        best, best_e = limit, None
+        f = limit - FRAME
+        while f >= lo:                                    # 从后往前:一样安静时取靠后的(段长些)
+            e = sum(abs(x) for x in a[f:f + FRAME:4])
+            if best_e is None or e < best_e:
+                best, best_e = f + FRAME // 2, e
+            f -= FRAME
+        cut = best
+        if n - cut < MIN_PIECE:                           # 剩下的太短:往前挪,让最后一段有 0.2 秒
+            cut = max(start + MIN_PIECE, n - MIN_PIECE)
+        cuts.append(cut)
+        start = cut
+    out, prev = [], 0
+    for c in cuts + [n]:
+        out.append(pcm[prev * 2: c * 2])
+        prev = c
+    return out
+
+
+def _cjk(ch: str) -> bool:
+    o = ord(ch)
+    return (0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF or 0xFE30 <= o <= 0xFE4F
+            or 0xFF00 <= o <= 0xFFEF or 0x20000 <= o <= 0x2FA1F)
+
+
+def join_texts(parts: list[str]) -> str:
+    out = ""
+    for p in (x.strip() for x in parts if isinstance(x, str)):
+        if not p:
+            continue
+        if out and not (_cjk(out[-1]) or _cjk(p[0])):
+            out += " "
+        out += p
+    return out

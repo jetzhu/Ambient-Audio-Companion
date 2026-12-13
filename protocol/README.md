@@ -3,6 +3,7 @@
 > **v1 已落地**:见 [`sync-protocol.md`](./sync-protocol.md)(最小同步 POC — 配对 + 推音频 + 回写转写)。
 > **记录模型 v1**:见 [`records.md`](./records.md)(四层记录:采集 / 转写 / 笔记 / 页面,以及链接和规则;手机端已实现,PC 端未实现)。
 > 设计背景见 [`../docs/tiered-architecture.md`](../docs/tiered-architecture.md)(ADR-013)。
+> **语音服务**(2026-12-12,S4):见 [`speech-protocol.md`](./speech-protocol.md)(电脑上的前门 ↔ 本机语音节点,不封的那一半)。
 
 手机端(Kotlin)与 PC companion(Python)之间的**单一真相源**:同步 API 规格 + artifact 数据格式。
 两端照同一份实现,改契约 = 改这里 + 一次原子提交改两端,避免飘移(这是用 monorepo 的核心理由)。

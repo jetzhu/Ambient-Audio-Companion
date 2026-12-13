@@ -33,6 +33,20 @@ class SentenceChunkerTest {
     }
 
     @Test
+    fun other_languages_come_out_sentence_by_sentence_too() {
+        // 韩文、俄文、阿拉伯文……边出边念,不用等整段
+        val c = SentenceChunker()
+        assertEquals(listOf("오늘 날씨가 좋네요."), c.feed("오늘 날씨가 좋네요. 내일"))
+        val d = SentenceChunker()
+        assertEquals(listOf("Встреча начнётся в три часа."), d.feed("Встреча начнётся в три часа. Потом"))
+        val e = SentenceChunker()
+        assertEquals(listOf("मैं कल सुबह दफ़्तर जाऊँगा।"), e.feed("मैं कल सुबह दफ़्तर जाऊँगा। फिर"))
+        // 太短的照样并进下一句
+        val f = SentenceChunker()
+        assertEquals(emptyList<String>(), f.feed("Да. Потом"))
+    }
+
+    @Test
     fun a_replaced_answer_is_read_from_where_it_differs() {
         val c = SentenceChunker()
         assertEquals(listOf("这是第一句很长的话。"), c.feed("这是第一句很长的话。"))

@@ -80,7 +80,8 @@ data class TranscriptSegmentEntity(
      */
     val engine: String? = null,
     /**
-     * [qwenText] 是哪条路重转的(REC-10):"qwen-local"(端侧)/ "cloud-chain"(云端)/ "pc-only"(近端电脑);
+     * [qwenText] 是哪条路重转的(REC-10):"qwen-local"(端侧)/ "cloud-chain"(云端)/ "pc/<引擎名>"(自己的电脑,
+     * 比如 "pc/sensevoice-small";老数据里是 "pc-only");
      * 时间在 [qwenAt]。列名里的 qwen 是历史叫法,指"高质量重转的那一版"。null = 没重转过,或加这一列之前的数据。
      */
     val qwenEngine: String? = null,

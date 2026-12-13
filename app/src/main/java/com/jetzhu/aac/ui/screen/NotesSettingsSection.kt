@@ -167,23 +167,47 @@ private fun ConversationSettings(context: android.content.Context) {
             )
         }
     }
-    val voices by androidx.compose.runtime.produceState<Pair<Boolean, Boolean>?>(null) { value = com.jetzhu.aac.converse.SpeechOut.offlineVoices(context) }
-    voices?.let { (zh, en) ->
-        Text(
-            stringResource(R.string.set_conv_voices,
-                stringResource(if (zh) R.string.set_conv_voice_yes else R.string.set_conv_voice_no),
-                stringResource(if (en) R.string.set_conv_voice_yes else R.string.set_conv_voice_no)),
-            style = MaterialTheme.typography.bodySmall,
-            color = if (zh && en) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
-            modifier = Modifier.testTag("conv_voices"),
-        )
-        if (!zh || !en) {
-            androidx.compose.material3.TextButton(onClick = {
-                try {
-                    context.startActivity(android.content.Intent("com.android.settings.TTS_SETTINGS").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (_: Exception) {}
-            }) { Text(stringResource(R.string.set_conv_voice_settings)) }
+    // 从「去系统里装语音」回来时重新看一遍装了哪些语音
+    var resumed by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumed++
         }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    val voices by androidx.compose.runtime.produceState<com.jetzhu.aac.converse.SpeechOut.OfflineVoices?>(null, resumed) { value = com.jetzhu.aac.converse.SpeechOut.offlineVoices(context) }
+    voices?.let { v ->
+        val zh = v.has("zh")
+        val en = v.has("en")
+        if (!v.engineOk) {
+            Text(stringResource(R.string.set_conv_voice_no_engine), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("conv_voices"))
+        } else {
+            Text(
+                stringResource(R.string.set_conv_voices,
+                    stringResource(if (zh) R.string.set_conv_voice_yes else R.string.set_conv_voice_no),
+                    stringResource(if (en) R.string.set_conv_voice_yes else R.string.set_conv_voice_no)),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (zh && en) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("conv_voices"),
+            )
+            // 装着的离线语音都有哪些语言(用界面文字的语言写语言名)
+            val shown = java.util.Locale.forLanguageTag(stringResource(R.string.ui_locale_tag))
+            Text(
+                if (v.langs.isEmpty()) stringResource(R.string.set_conv_voice_langs_none)
+                else stringResource(R.string.set_conv_voice_langs,
+                    v.langs.joinToString(if (shown.language == "zh") "、" else ", ") { java.util.Locale.forLanguageTag(it).getDisplayLanguage(shown).ifBlank { it } }),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("conv_voice_langs"),
+            )
+        }
+        // 随时可以去装别的语言
+        androidx.compose.material3.TextButton(onClick = {
+            com.jetzhu.aac.converse.SpeechOut.openVoiceSettings(context, engineMissing = !v.engineOk)
+        }, modifier = Modifier.testTag("conv_voice_settings")) { Text(stringResource(R.string.set_conv_voice_settings)) }
     }
     Spacer(Modifier.height(10.dp))
     var recordsTextOnly by remember { mutableStateOf(ApiKeyStore.isConvRecordsTextOnly(context)) }

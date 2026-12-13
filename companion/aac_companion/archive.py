@@ -17,6 +17,8 @@
 
 **规则(records.md §5、§5a)**:
 - 采集和转写段:手机是它们的来源。电脑自己还不转写(第 4 步第 3 段才有),所以同一条采集再交一次就整份替换。
+  占位字(`[stub transcription …]`,老版本电脑的占位引擎回的,不是转写)不收;升级后第一次打开时把以前收下的清掉一次
+  (docs/speech-service-design.md 9.1、第 18 节第 20 条),清了哪几条采集记在 `seg_changes`(S9 的拉取拿它告诉手机跟着清)。
 - 笔记和页面:按 updatedAt 新的为准;墓碑也是一个版本。收到一条笔记时,和它严格重叠的、不是用户改过的、不是墓碑的旧笔记删掉
   (规则 6:手机上的生成器换了切法时就是这样删的,不留墓碑)。
 - 忘掉的时间段:收到就照同一张判定表删自己这一份;之后落在里面的转写段、笔记、音频都不收。
@@ -106,7 +108,29 @@ CREATE INDEX IF NOT EXISTS assistant_turns_start ON assistant_turns(start_ms);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER);
 CREATE TABLE IF NOT EXISTS dirty_days (day TEXT PRIMARY KEY, since INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS seg_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, capture_id TEXT NOT NULL, at INTEGER);
 """
+STUB_PREFIX = "[stub transcription"         # 老版本电脑的占位引擎回的字(不是转写)
+QWEN_FIELDS = ("qwenText", "qwenEngine", "qwenAt")   # 重转的三样
+
+
+def _is_stub(q) -> bool:
+    return isinstance(q, str) and q.lstrip().startswith(STUB_PREFIX)
+
+
+def _drop_stub(seg: dict) -> bool:
+    """把一段转写里的占位字去掉(9.1、9.2):qwenText 是占位字 → 重转的三样当成没有;
+    第一遍的 text 是占位字(老版本手机的"实时云端"先问电脑,存下了占位引擎回的字)→ text 清空、needsQwen 记成要重转。
+    返回改没改。"""
+    changed = False
+    if _is_stub(seg.get("qwenText")):
+        seg.update({k: None for k in QWEN_FIELDS})
+        changed = True
+    if _is_stub(seg.get("text")):
+        seg["text"] = ""
+        seg["needsQwen"] = True
+        changed = True
+    return changed
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -229,6 +253,74 @@ class Archive:
                     self._mark_days_of_capture(cid)
                 self.db.execute("INSERT INTO meta(k, v) VALUES('days_backfilled', '1')")
                 self.db.execute("COMMIT")
+        # 老版本电脑的占位引擎回的 [stub transcription …] 被手机当成重转结果交了回来:升级后第一次打开时清掉一次(9.1、第 18 节第 20 条)
+        self.stub_cleaned_now = 0              # 这一次打开时清了几句(给前门的日志;以前清过的是 0)
+        if self.db.execute("SELECT 1 FROM meta WHERE k='stub_cleaned'").fetchone() is None:
+            with self.lock:
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    n = self._clean_stub_text()
+                    self.db.execute("INSERT INTO meta(k, v) VALUES('stub_cleaned', ?)", (json.dumps({"n": n, "at": _now()}),))
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    self.db.execute("ROLLBACK")
+                    raise
+                self.stub_cleaned_now = n
+
+    def _clean_stub_text(self) -> int:
+        """在事务里调用。把以占位字开头的 qwenText 连同 qwenEngine、qwenAt 清掉(needsQwen 不动:手机会再重转),
+        以占位字开头的第一遍 text 清空、needsQwen 记成要重转(_drop_stub);
+        每条受影响的采集记一条 seg_changes、标脏那几天;检索索引作废重建。返回清了几句(一句两样都清也算一句)。"""
+        n = 0
+        touched: set[str] = set()
+        for cid, a, body in self.db.execute("SELECT capture_id, start_ms, body FROM segments").fetchall():
+            aad = f"seg/{cid}/{a}"
+            seg = self._dec(body, aad)
+            if not _drop_stub(seg):
+                continue
+            self.db.execute("UPDATE segments SET body=? WHERE capture_id=? AND start_ms=?", (self._enc(seg, aad), cid, a))
+            touched.add(cid)
+            n += 1
+        for cid in sorted(touched):
+            self.db.execute("INSERT INTO seg_changes(capture_id, at) VALUES(?, ?)", (cid, _now()))
+            self._mark_days_of_capture(cid)
+        if n:
+            self._drop_index()
+        return n
+
+    @staticmethod
+    def peek_stub_cleaned(data_dir: Path, person_id: str) -> dict | None | str:
+        """不打开归档(不做 __init__ 里那几样一次性的升级、不写)只读一次性清占位字的结果:给 aac speech status 这种
+        另一个进程里的命令用。只读方式打开 SQLite,只看 meta 里的那一行(明文,只有数字)。
+        返回 {"n", "at"};还没清过是 None;读不了(文件不在、被锁、坏了)是 "unreadable"。"""
+        if not person_id or "/" in person_id or person_id.startswith("."):
+            return "unreadable"
+        db = data_dir / "people" / person_id / "records.sqlite"
+        if not db.is_file():
+            return "unreadable"
+        try:
+            con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+            try:
+                row = con.execute("SELECT v FROM meta WHERE k='stub_cleaned'").fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return "unreadable"
+        if row is None:
+            return None
+        try:
+            v = json.loads(row[0])
+            return v if isinstance(v, dict) else "unreadable"
+        except (TypeError, ValueError):
+            return "unreadable"
+
+    def stub_cleaned(self) -> dict | None:
+        """一次性清占位字的结果 {"n": 句数, "at": 毫秒};还没清过是 None。"""
+        v = self.meta("stub_cleaned")
+        try:
+            return json.loads(v) if v else None
+        except ValueError:
+            return None
 
     def _data_key(self, data_dir: Path) -> bytes:
         master = _master_key(data_dir)
@@ -315,6 +407,7 @@ class Archive:
             if any(_segment_hits(a0, a1, f0, f1) for f0, f1 in forgotten):
                 continue
             body = {k: s.get(k) for k in ("text", "qwenText", "language", "engine", "qwenEngine", "qwenAt", "confidence", "needsQwen")}
+            _drop_stub(body)                               # 占位字不是转写:不收(9.2 合并表)
             self.db.execute("INSERT OR REPLACE INTO segments VALUES(?,?,?,?,?,?)",
                             (cid, s0, s1, a0, a1, self._enc(body, f"seg/{cid}/{s0}")))
         touches_forgotten = any(_overlaps(start, max(end, start + 1), f0, f1) for f0, f1 in forgotten)

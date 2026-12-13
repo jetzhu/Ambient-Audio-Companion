@@ -14,15 +14,28 @@ import com.jetzhu.aac.query.ApiKeyStore
 object CloudSttRouter {
     private const val TAG = "CloudSttRouter"
 
+    /** 一段转写的字,和出字的是不是自己的电脑:[pcEngine] = 电脑语音服务里的引擎名,云端答的是 null。 */
+    data class SttText(val text: String, val pcEngine: String?)
+
     suspend fun transcribe(
         context: Context,
         wav: ByteArray,
         languageHint: String = "auto",
-    ): AacResult<String> {
+    ): AacResult<String> = when (val r = transcribeTagged(context, wav, languageHint)) {
+        is AacResult.Success -> AacResult.Success(r.value.text)
+        is AacResult.Failure -> r
+    }
+
+    /** 同 [transcribe],另外说明是谁答的(重转写 qwenEngine 用:`pc/<引擎名>` 或 `cloud-chain`)。 */
+    suspend fun transcribeTagged(
+        context: Context,
+        wav: ByteArray,
+        languageHint: String = "auto",
+    ): AacResult<SttText> {
         var lastFailure: AacResult.Failure? = null
         // 近端 PC 优先(免费/本地/不耗手机电),无速率限制;含 id 校验 + 按 id 重解析重试(3b)
-        when (val r = companionFirst(context) { it.transcribe(wav, languageHint) }) {
-            is AacResult.Success -> return r
+        when (val r = companionFirst(context) { it.transcribeDetailed(wav, languageHint) }) {
+            is AacResult.Success -> return AacResult.Success(SttText(r.value.text, r.value.engine))
             is AacResult.Failure -> { lastFailure = r; Logger.w(TAG, "companion 不可用,落云端") }
             null -> {} // 未配对/未启用 companion
         }
@@ -42,7 +55,7 @@ object CloudSttRouter {
                 is AacResult.Success -> {
                     com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
                     if (idx > 0) Logger.i(TAG, "兜底命中 ${id.name}")
-                    return r
+                    return AacResult.Success(SttText(r.value, pcEngine = null))
                 }
                 is AacResult.Failure -> {
                     com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = false, is429 = r.error.message?.contains("429") == true)
@@ -95,16 +108,17 @@ object CloudSttRouter {
     /**
      * 仅近端 PC 转写(`OfflineSttModel.PC_ONLY`):只走已配对 companion(含 id 校验/重解析),
      * **绝不回退付费云端**(省钱/隐私必须)。companion 未配对/不可达 → Failure(调用方跳过该段)。
+     * 成功时带着出字的引擎([PcTranscript.qwenEngine] = `pc/<引擎名>`);占位引擎的应答已在 provider 里当失败。
      */
     suspend fun transcribeCompanionOnly(
         context: Context,
         wav: ByteArray,
         languageHint: String = "auto",
-    ): AacResult<String> {
+    ): AacResult<PcTranscript> {
         if (!ApiKeyStore.isCompanionUsable(context)) {
             return AacResult.Failure(AacError.Unknown("近端 PC 未配对/未启用"))
         }
-        return companionFirst(context) { it.transcribe(wav, languageHint) }
+        return companionFirst(context) { it.transcribeDetailed(wav, languageHint) }
             ?: AacResult.Failure(AacError.Unknown("近端 PC 不可用(重解析失败)"))
     }
 
@@ -120,6 +134,8 @@ object CloudSttRouter {
 
     /**
      * companion 优先调用:失败 → 作废验证缓存 → 按 id 重解析 → 重试一次(3b)。
+     * 电脑答了但不是 2xx([CompanionHttpStatus],比如 503 没有引擎、429 忙),或者答了 200 却不是真的转写
+     * ([PcNotRealTranscript],老版本电脑的占位引擎),不重解析:答的就是对的那台电脑,再问一遍也一样。
      * 返回 null = 未配对/未启用 companion(调用方落云端链);否则返回结果(成功或重试后仍失败)。
      */
     private suspend fun <T> companionFirst(
@@ -130,6 +146,10 @@ object CloudSttRouter {
         when (val r = call(pc)) {
             is AacResult.Success -> { Logger.i(TAG, "companion 命中"); return r }
             is AacResult.Failure -> {
+                if (pcAnswered(r)) {
+                    Logger.w(TAG, "companion 答了 ${r.error.message},不重解析")
+                    return r
+                }
                 Logger.w(TAG, "companion 失败,作废缓存按 id 重解析重试: ${r.error.message}")
                 com.jetzhu.aac.companion.CompanionConnector.invalidate()
                 val pc2 = companion(context) ?: return r   // 重解析失败 → 返回首次失败
@@ -140,6 +160,10 @@ object CloudSttRouter {
             }
         }
     }
+
+    /** 这次失败是电脑自己答的(不是 2xx,或者 200 但不是真的转写),不是连不上 */
+    internal fun pcAnswered(f: AacResult.Failure): Boolean =
+        f.error.cause is CompanionHttpStatus || f.error.cause is PcNotRealTranscript
 
     private fun rlKey(id: ApiKeyStore.CloudSttProviderId): String = when (id) {
         ApiKeyStore.CloudSttProviderId.GEMINI -> "gemini"

@@ -1097,7 +1097,9 @@ CREATE TABLE IF NOT EXISTS seg_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, c
 - `first_seen_at` 用这条采集的 `text_received_at`,**不是"现在"**。不然 9.4 的规矩会把每一个旧的日子都当成"刚到、在等",那些天的笔记重写被白白卡 24 小时。
 - 都算 `bulk`,一天一批(7.6)。
 
-**清掉占位字**,同样只做一次(标记 `stub_cleaned`):扫一遍转写段,`qwenText` 以 `[stub transcription` 开头的(第 2 节),把重转的三样清空,记一条 `seg_changes`。
+**清掉占位字**,同样只做一次(标记 `stub_cleaned`):扫一遍转写段,`qwenText` 以 `[stub transcription` 开头的(第 2 节),把重转的三样清空;
+第一遍的 `text` 以它开头的(老版本手机的"实时云端"先问电脑,存下了占位引擎回的字,`engine` 是 `cloud-live`),`text` 清空、`needsQwen` 记成要重转;
+每条受影响的采集记一条 `seg_changes`。
 
 ### 9.2 改好的文字放哪儿
 
@@ -1122,6 +1124,7 @@ CREATE TABLE IF NOT EXISTS seg_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, c
 | 重转的三样(`qwenText`、`qwenEngine`、`qwenAt`) | **谁好用谁的**:比两边 `qwenEngine` 在这条采集所在的层上的质量键(7.4),小的留下;一样时 `qwenAt` 新的留下。手机没有重转结果时,电脑的原样留着 |
 | 手机交来的 `qwenEngine` 是老的 `pc-only` | 排在最后(7.4):电脑有任何一版量过的,就留电脑的 |
 | 手机交来的 `qwenText` 以 `[stub transcription` 开头 | 不收:这三样当成没有 |
+| 手机交来的第一遍 `text` 以 `[stub transcription` 开头 | 不收:`text` 当成空的,`needsQwen` 记成要重转 |
 | 电脑加的段(`origin: "pc"`) | 手机这一版里没有也留着。手机收下它以后会把它当自己的段再交回来,那时按上面处理。`origin` 只由电脑定:合并时不看手机带没带这个字段 |
 | 电脑上有、手机这一版里没有的手机段 | 删掉(和现在一样:手机是这些段的来源) |
 | 用户改过的转写 | 现在没有这种操作(REC-5 写着"还没设计")。字段留位置:以后有了 `userEdited` 的段,谁也不许覆盖 |
@@ -1329,6 +1332,15 @@ PC-2 定的是"只用自己的电脑"绝不把音频送出用户自己的设备,
 - `engine.py` 里的 `StubEngine` 和 `FasterWhisperEngine` 都搬走。占位引擎只作为语音服务的一个测试适配器存在(`test: true`),
   路由器只在明说的测试设置下才用它(`AAC_COMPANION_SPEECH_TEST=1`,常驻服务的安装脚本不写这一行),它出的字任何时候都不写进归档。
   `AAC_COMPANION_ENGINE` 这个设置作废:留着不报错,启动时提醒一次。
+- **S4 做出来的样子(2026-12-12,第 22 节)**:
+  - **交给节点的一律是 `live`**,不照请求里的 `priority`(上面那一条改了):手机不带时是 `fresh`,而节点用电池时停 `fresh`、`bulk`,
+    live 做完后它们还要让路 20 秒,一个等着应答的请求会卡在停着的那一档里。代价:手机"只用自己的电脑"那一档每轮 20 句的批量重转,
+    在 S5 让电脑自己补转归档之前,用电池时也照做。
+  - 入口的把关:每个成员同时 4 段、整台电脑 16 段;前门另按节点的 `maxLive`(4)占自己的位子,多出来的在前门里等,不让节点回 429。
+  - 音频必须是 16 kHz、单声道、16 位,最长 240 秒(节点一个作业 8 MiB 约 262 秒),超了 `413`;超过 30 秒的在声音最小的地方切成几段、一个作业交,字再接起来。
+  - 7.5 的"估计 3 秒内"改成 `max(3 秒, 0.25 × 音频秒数)`,都不够快时用最快的那个:慢从来不是 `503` 的理由。
+  - `503` 的 `reason`:`speech_off`、`no_nodes`、`node_unreachable`、`node_rejected`、`no_engine`、`engine_error`、`timeout`(120 秒)、`node_error`。
+  - 读完结果马上 `cancel` 这个作业:节点立刻丢掉存着的字,不等 `resultTtlS`。前门每次启动后第一次看到节点时发一次 `cancel all`。
 
 ## 10. 准不准:参照集和评测
 
@@ -1560,7 +1572,9 @@ AAC_COMPANION_SPEECH_WAIT_REMOTE_H=12        # 最准的节点不在时等多久
 AAC_COMPANION_SPEECH_UPGRADE_DAYS=60         # 自动补转多久以内的(7.6)
 AAC_COMPANION_SPEECH_BULK_DAYS=5             # 一天最多开几批大批量的活(7.6)
 AAC_COMPANION_SPEECH_LOCAL_HOURS=10          # 本机节点一天最多干几小时归档的活(7.7)
-data/speech-nodes.sealed                     节点名单(钥匙)
+AAC_COMPANION_SPEECH_TEST=0                  # 1 = 许用占位引擎(只给测试;只认 1/true/yes/on)。常驻服务的安装脚本从不写这一行(S4)
+data/speech-nodes.sealed                     节点名单(钥匙;用归档主钥匙封,0600,和 mail.sealed 一样)
+data/speech/state.json                       前门看到的节点状态和计数(只有数字,0600;给 aac speech status 看,S4)
 data/speech/policy.json                      先验表、钉住的顺序、几个阈值
 data/speech/scores.json                      量出来的质量、速度、加密占多少(只有数字)
 ```
@@ -1783,7 +1797,7 @@ data/speech/scores.json                      量出来的质量、速度、加�
 | **S1 共用的小包** | `aac_speech_proto`:握手(X25519 加 ML-KEM-768,两头确认)、钥匙帧、帧(含不封的那种、长度上限)、节点码;固定样本 | 第 14 节"协议和加密"里不用起服务的那些 | 第 15 条 |
 | **S2 服务的骨架** | 管事的进程:探活、会话、能力和状态、作业(内存队列、三档、插队、上限、时限、墓碑)、封着的管理指令;**工作进程和管道**(先只有 `stub` 适配器);`guard.py`;`install.sh`(换目录的升级和回退)和单元文件;`enrol --local`;`selftest --canary` | 这台电脑上装得起来;金丝雀(含 `kill -9`);只有 token 什么都改不了;工作进程崩了节点还在、探活照答 | S1 |
 | **S3 本机的真引擎** | (2026-12-12 起只做 `sherpa_onnx` 和 SenseVoice;`faster_whisper` 挪到 S7,见复 2)`sherpa_onnx`(onnx 工作进程)和 `faster_whisper`(ct2 工作进程),各自的虚拟环境,只收内存数组;启动自测;量速度;`models fetch`;引擎键;给 `live` 留的工作进程 | 用公开样本转得出字;每个引擎键在这台电脑上的速度;两个引擎都过金丝雀 | S2 |
-| **S4 电脑这一头,先接近实时的那条路** | 节点名单、客户端、路由器(先只用先验表;四种状态);`/v1/transcribe`、`/v1/transcribe-translate` 不进工作线程、走路由器,没有引擎回 `503`;**清占位字**;手机:`qwenEngine` 写 `pc/<引擎名>`、不写 `stub` 的应答;`aac speech nodes / status / bench` | 手机"只用自己的电脑"的重转第一次拿到真的字;节点停掉时得到的是 `503` 而不是假字,起来后恢复;有积压时提问不得 `429` | S3;第 20 条 |
+| **S4 电脑这一头,先接近实时的那条路**(2026-12-12 做了电脑这一头,没提交、没装成常驻,见第 22 节) | 节点名单、客户端、路由器(先只用先验表;四种状态);`/v1/transcribe`、`/v1/transcribe-translate` 不进工作线程、走路由器,没有引擎回 `503`;**清占位字**;手机:`qwenEngine` 写 `pc/<引擎名>`、不写 `stub` 的应答;`aac speech nodes / status / bench` | 手机"只用自己的电脑"的重转第一次拿到真的字;节点停掉时得到的是 `503` 而不是假字,起来后恢复;有积压时提问不得 `429` | S3;第 20 条 |
 | **S5 归档重转(按句)** | **补登**;`prep`(一块一块解码、切人声、切话段、分作业、字节上限);`asr_state`;`SpeechWorker`(解码一次排一个;写之前看人在不在;`drop_person`);合理性检查;归档的合并规则和 `write_pc_segments`;笔记跟着重写(刚录的、一天一批的);忘掉时取消;本机的预算和分档(7.7) | 归档里**已有的**句子有了 `qwenText`;那几天的笔记各重写一次;手机重交不冲掉;忘掉一段后节点和归档里都没有;命令行里去掉成员不出事。量解码和切人声要多少 CPU 和内存 | S4;第 17、19 条 |
 | **S6 10% 规则** | 两头给加解密计时;小测;`auto` 的决定(带回差);状态里显示 | 量出本机加解密占多少,开关照着走,而且不跟着噪声跳 | S5 |
 | **S7 第一个远程节点(办公室的 Linux 显卡机)** | 装(专门的账号)、登记(节点码)、TLS;**手机上 9.5 的那个开关、hello 的那几项和几部手机之间的同步**;显卡上的引擎(各自的工作进程;装之前看显存;先装 large-v3 的显卡版,再装 ADR-019 的两个候选);忙就等、不在才退;回来后一天一批地补转;节点健康的判断 | 对打开了开关的人:办公室的机器在时用它,拔掉网线退回本机,插回去补转;没打开的人始终只用本机;故障注入那一组 | S5;第 2、10、18 条;同意书加上那个开关 |
@@ -2126,3 +2140,104 @@ SenseVoice 的金丝雀(加了两次中途搜)照样 0 处,6 项检查都过,一
 复审之后是 116 条,全过(见上面"复审之后改的")。
 
 **下一步**:照复 3 是 S8 的第一批参照集(复 1),再 S4(前门接路由器)、S5。S1 在第一台远程节点(S7)之前做。
+
+## 22. 进度:S4(电脑这一头,只有不封的本机节点)(2026-12-12)
+
+照 jet "go ahead with S4" 做的。代码在 `companion/aac_companion/speech/` 和前门里;**没有提交**,也**没有装成常驻服务**:
+`install.sh install`、常驻节点上的 `aac-speech enrol --local`、`aac speech nodes add-local` 都要动 `companion/data` 和常驻服务,等 jet 点头。
+端到端只在临时目录里用一次性的 SenseVoice 节点和一次性的前门试过(空闲的回环端口,自己的数据目录),试完按记下的进程号停掉,钥匙文件删掉。
+**手机那一头也在这一步里**(下面"手机"那一行),只用单元测试验过,**还没装到手机上**:要电脑和手机都装上新版,手机"只用自己的电脑"的重转才写 `pc/<引擎名>`。
+量到的数只是电脑这一头的。
+
+**做了的**
+
+| 哪里 | 是什么 |
+|---|---|
+| `speech/__init__.py` | 找 `aac_speech_proto`:装好的前门里拷在旁边;仓库里从 `../speech` 找 |
+| `speech/nodes.py` | 节点名单 `data/speech-nodes.sealed`(用归档主钥匙封,0600);只收 `http://`、字面回环地址、写了端口的;本机节点码的解析(错误消息里不带码) |
+| `speech/client.py` | 只发不封的请求,每次发之前再核"本机登记、全是回环";交作业、长轮询、读完就 `cancel`;结果核对(引擎键、`test`/`stub` 标记、段号、字数上限、`lang`) |
+| `speech/router.py` | 先验表(`data/speech/policy.json` 可以盖);节点状态 available / paused / absent(连着 3 次看不到;30 秒起翻倍到 5 分钟再看;有人来转写时过了 1 秒就当场再看)/ rejected;候选:自测过、`diskClean: verified`、不是测试引擎;一律 `live`;入口把关和节点位子;`data/speech/state.json` |
+| `speech/cli.py` | `aac speech nodes add-local | list | set | remove`、`aac speech status [--json]`、`aac speech bench` |
+| `server.py` | `/v1/transcribe`、`/v1/transcribe-translate` 不进 `workqueue`;16 kHz 单声道 16 位、最长 240 秒;`503 engine_unavailable` 带 `reason`;应答多 `engineKey`;`/health` 的 `engine`/`ready` 从路由器来;日志只有字节数、秒数、引擎名、用时、字数 |
+| `engine.py` | 占位引擎和 faster-whisper 去掉;读 WAV、在声音最小的地方切成 30 秒以内的几段、接字(中日韩字之间不加空格) |
+| `config.py` | `AAC_COMPANION_SPEECH`(默认开)、`AAC_COMPANION_SPEECH_TEST`(默认关);`AAC_COMPANION_ENGINE`/`MODEL`/`COMPUTE` 设了只提醒一次 |
+| `archive.py` | 打开归档时清一次占位字(`stub_cleaned` 记下句数和时间;清 `qwenText`/`qwenEngine`/`qwenAt`、标那天要重算、去掉搜索索引里的);建 `seg_changes` 表并记下清过的采集(S9 用);交来的占位字不收 |
+| `link-service/install.sh` | 把 `aac_speech_proto` 拷到装好的代码旁边、导入检查要求用的是拷过去的那份;新的 `frontdoor.env` 写 `AAC_COMPANION_SPEECH=1`(从不写 `..._TEST`);`status` 和 `aac help` 里有语音服务 |
+| 协议 | `protocol/sync-protocol.md`(§2、§4、§4a、§5)、`protocol/records.md`、新的 `protocol/speech-protocol.md`(前门 ↔ 本机节点,不封的那一半) |
+| 手机 `stt/PcCompanionSttProvider.kt`、`stt/CloudSttRouter.kt`、`stt/QwenReprocessor.kt` | 读应答里的 `engine`、`engineKey`(`PcTranscript`);引擎是 `stub`、没说、名字不像样的应答当失败(`PcNotRealTranscript`),三条路(只要字、带引擎、转写加翻译)都一样;`qwenEngine` 写 `pc/<引擎名>`(云端链里电脑答的也是),云端答的写 `cloud-chain`;不是 2xx 的应答带着状态码和 `reason`(`CompanionHttpStatus`),日志里不记应答体;重转的日志不再记转写的字 |
+
+**测试**(都过):新的 `tests/speech_test.py` 147 条(复审之后 169 条)(一个讲真格式的假节点:名单、客户端、路由器、端点、把关、"工作队列满了也不挡转写")、
+`tests/speech_node_test.py` 17 条(复审之后 19 条;真的节点管事的进程加占位引擎,走真的登记和认领、`kill -9`、同一个端口再起);
+`archive_test` 加了清占位字和不收占位字(55 → 65 条,复审之后 68 条);`smoke_test`、`household_test` 原来要占位字的地方改成要 `503 no_nodes`。
+手机:新的 `PcCompanionSttProviderTest` 14 条(自签 HTTPS + pin,真的应答、占位引擎、没说引擎、503/429 的状态码和原因、读不懂的应答)、
+`QwenReprocessorRulesTest` 5 条(停这一轮、不重新找电脑、`pc/<引擎名>` 和 `cloud-chain`),`bash scripts/dev.sh test` 全过(515 条)。
+别的照旧全过:直连 120、共用电脑 61、记录工具 44、写笔记 41、成员离开 44、时间说法 64、回答 32、网页 158。
+`scripts/dev.sh` 的 `companion-test` 还没把两个新测试列进去(那个文件这次不能改):要 jet 在 `cmd_companion_test` 里接上
+`&& .venv/bin/python -m tests.speech_test && .venv/bin/python -m tests.speech_node_test`,不然 `dev.sh check` 不跑它们。
+
+**量到的数**(这台电脑,一次性节点:SenseVoice-Small int8,2 线程;一次性前门;经 HTTPS → 前门 → 帧 → 节点 → 工作进程)
+
+| 量的是什么 | 结果 |
+|---|---|
+| 金丝雀自测(节点起来之前) | 18 秒;`selfTest ok`、`diskClean verified`,0 处,6 项检查都过 |
+| `add-local` | 认领、核对实例 id、写名单、删码文件;输出和名单文件里都没有钥匙、token |
+| jfk.wav(11 秒)`/v1/transcribe`,3 遍 | 784、846、1194 毫秒;`engine` `sensevoice-small`、`lang` `en`,预期的那句在;`engineKey` 和 `aac speech status --json` 的一样 |
+| `/v1/transcribe-translate` | 851 毫秒,`translated` 是 null |
+| 71 秒(jfk + 49 秒合成的声音 + jfk,切成 3 段) | 5.8 秒,那句出现两次 |
+| 8 kHz 的 WAV / 241 秒 | `415` / `413` |
+| `aac speech bench --seconds 20` | 实时率 0.0726(13.8 倍),装载 2.27 秒,内存峰值 411 MB |
+| 停掉节点 | `503 node_unreachable`,10–30 毫秒;`/v1/whoami`、`/v1/sync/hello` 照常 200;`/health` `engine none`、`ready false`;3 次看不到后记成 absent |
+| 同一个端口再起节点 | 节点 4 秒起来;之后第一个请求 0.9 秒内就是 200(有人来转写时当场再看) |
+| `AAC_COMPANION_SPEECH=0` / 没登记节点 | `503 speech_off` / `503 no_nodes`,别的照常 |
+| 老版本留下的一句占位字 | 前门启动时清掉,日志一行"清了 1 句";`aac speech status` 里也有 |
+| 搜前门和节点的日志、`data/speech/`、归档、状态文件、命令输出里的钥匙、两种 token、jfk 的字(UTF-8、UTF-16、base64) | 0 处(节点自己的 `clients.json` 里有钥匙,那是它该在的地方) |
+
+**和设计、和计划不一样的地方**
+
+1. **一律 `live`**(9.7 改了,见上)。
+2. **"3 秒内"改成按音频长短**(9.7)。
+3. **超过 30 秒的切开**;入口最长 240 秒。
+4. **前门自己占节点的 `live` 位子**(`maxLive`,4),多出来的在前门里等。
+5. **节点码里的 `n` 是节点给这台电脑起的名字**,不是节点的名字;节点的名字读 `/v1/capabilities` 的 `service.name`(`speech-protocol.md` 第 2 节)。
+6. **认领是第一次认得出的请求**(`add-local` 发的那个 `GET /v1/capabilities`),另核实例 id。
+7. **`--seal on` 不收**,S1 之前本机节点只有不封的路;远程的 `nodes add` 等 S7。
+8. **名单文件叫 `speech-nodes.sealed`**,封法和 `mail.sealed` 一样,0600。
+9. **`diskClean` 只在节点启动时读**:手跑 `selftest --canary` 以后要重启节点,前门才用那个引擎(运行手册 6a 写了)。
+10. **没有节点那头的"作废某台电脑"**:`aac speech nodes remove` 只删电脑这边的记录。
+11. **测试引擎**:路由器和客户端都只在 `AAC_COMPANION_SPEECH_TEST=1` 时接受 `test`/`stub`;这个开关只认 1/true/yes/on。
+12. **节点的 `available` 只说主工作进程**:路由器不拿它排除引擎;`paused` 的节点照样当候选(live 不停)。
+13. **`seg_changes` 现在就建**,只有清占位字往里写,S9 才读。
+14. **清掉占位字的那几天的笔记不重写**(戳变小了,写笔记的"改好了"规则不认);真归档里这样的句子是 0(复 6),只标了那天要重算。
+15. **读完结果马上 `cancel`**(等它回来,最多 2 秒),不是计划里说的"发了不管"。
+16. **节点回了帧不对、或者不该回 200 的地方回了 200**:记成 `node_error`,不是 `node_unreachable`。
+17. **一段里有 `error` 的整个当 `engine_error`**,不留半截的字。
+18. **`/health` 的 `ready`** 不算上一次没连上的节点。
+19. **语言按主标签对**(`zh-CN` 对 `zh`)。
+20. **`aac speech status` 直接读 `people.json`**,不经 `Registry`(那个会建文件)。
+21. **有人来转写时,节点不在的话过了 1 秒就当场再看**(计划里是 5 秒):试的时候节点重起后第一个请求还要等 4 秒,改了以后 0.9 秒。
+22. **`speech_node_test` 用事先挑好的空闲端口**,不是 `--address`。
+23. **手机:电脑答了就不重新找电脑。** 计划里只说 `503` 不用新做。现在电脑答了不是 2xx(`503` 没有引擎、`429` 忙),或者答了 200 却不是真的转写(老版本电脑的占位引擎),
+    手机不作废缓存、不按 id 重新找、不把同一段再传一遍:答的就是 pin 过的那台电脑,再问也一样。连不上才重新找。
+24. **手机:只用电脑时,这一轮停下。** 电脑答 `503`、`429`,或者是占位引擎的应答(手机先升级、电脑还是老版本),重转的这一轮就停,下一轮再来;
+    不然一轮里 20 段每段都要传一遍。连不上、别的错只跳过那一段。
+
+**复审之后改的**(同一天)
+
+- 节点对一个引擎回一次 `503`(比如工作进程在重启):原来这个引擎要等到节点的能力变了才解开,而重启后的能力和原来一模一样,于是一直 `503 no_engine`,要重启前门。
+  现在只挡最多 30 秒,5 秒后再看一次节点(有人来转写时当场看),看到节点好好的就解开。
+- 重新登记、换了地址时有作业在算:原来换成新的状态对象,在算的作业放位子时放到旧的上,新的那个留下放不掉的位子(四次就一直 `503 timeout`)。现在同一个节点一直是同一个对象,只把看到的状态从头算。
+- 一段最长取引擎说的和节点 `limits.maxItemSec` 里小的那个(原来先用引擎的 30 秒,节点设成 20 秒时每段都 `413`,手机得到 `503 node_error`)。
+- 在前门等节点的位子等到时限(还没交给节点):回 `429` 带 `Retry-After`,不再是 `503 timeout`(7.5:忙是等,不是坏)。
+- 入口排满回的 `429` 也算进 `aac speech status` 的"429 N 次"。
+- 停前门时,定时看节点的任务正在发"取消全部":`SpeechClient.cancel` 原来把取消也吞了,前门停不下来;现在照样往外抛。
+- 第一遍的 `text` 是占位字的也清、也不收(见 9.1、9.2)。
+- `aac speech status` 不再打开归档(打开要做一次性的升级、要写),只用只读方式看 `meta` 里那一行。
+- 测试:假节点像真的节点一样拒绝不带 `X-AAC-Seal: none` 的请求和不对的管理指令帧,也按 `limits.maxItemSec` 回 `413`;
+  `speech_node_test` 去真的节点上问读完的那个作业,节点说 `cancelled`,日志里有 `cancel … n=1`。
+- 手机:电脑回占位引擎的应答也算"电脑答了"(第 23、24 条)。
+
+**留给 jet 的**
+
+- 一律 `live` 的代价(见 9.7):用电池时手机的批量重转也照做,到 S5 为止。
+- 手机设成云端链时,电脑有了真引擎以后会先用电脑的 SenseVoice,不再到 Gemini / DashScope(电脑在时)。要不要这样,是 S8 排名时的事。
+- 部署:`bash companion/link-service/install.sh install`(重起前门)→ 常驻节点上 `~/srv/aac-speech/bin/aac-speech enrol --local` → 15 分钟内 `aac speech nodes add-local` → `aac speech status`。

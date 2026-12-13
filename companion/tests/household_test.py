@@ -282,7 +282,8 @@ def test_frontdoor(model: FakeModel) -> None:
 
     wav = _wav()
     r = c.post("/v1/transcribe", headers=auth, content=wav)
-    check("转写经排队做完", r.status_code == 200 and r.json()["text"].startswith("[stub"))
+    check("没有语音节点:503 engine_unavailable,不回占位的字",
+          r.status_code == 503 and r.json()["error"] == "engine_unavailable" and "text" not in r.json())
 
     reg.revoke_device(phone.id)
     check("作废以后马上 401(HTTPS 上)", c.get("/v1/whoami", headers=auth).status_code == 401)

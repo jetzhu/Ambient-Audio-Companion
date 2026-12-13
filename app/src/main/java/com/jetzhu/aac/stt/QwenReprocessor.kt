@@ -21,10 +21,13 @@ import java.io.File
  * UI 标 ✨ 已升级。重转后端由设置 [ApiKeyStore.getOfflineSttModel] 决定:
  * - NONE:不重转
  * - QWEN_06B:**端侧** Qwen3-ASR(隐私,但耗电+慢)
- * - CLOUD:**云端**兜底链 [CloudSttRouter](Gemini / DashScope-Qwen3-ASR)—— 高质量用例首选
+ * - CLOUD:**云端**兜底链 [CloudSttRouter](先试自己的电脑,再 Gemini / DashScope-Qwen3-ASR)—— 高质量用例首选
+ * - PC_ONLY:只用自己的电脑(语音服务),绝不回退付费云端
  *
- * 流程(三后端共用):取 `qwenText IS NULL` 待重转段 → 找父录音 → 解密 → 解码 PCM →
- * 按段时间窗(±500ms buffer)切片 → 转写 → 写回 `qwenText` + `qwenAt`。
+ * 流程(各后端共用):取 `qwenText IS NULL` 待重转段 → 找父录音 → 解密 → 解码 PCM →
+ * 按段时间窗(±500ms buffer)切片 → 转写 → 写回 `qwenText` + `qwenAt` + `qwenEngine`。
+ * `qwenEngine`(protocol/records.md):`qwen-local`(端侧)/ `cloud-chain`(云端答的)/ `pc/<引擎名>`(自己的电脑答的,
+ * 比如 `pc/sensevoice-small`)。电脑回的是占位引擎(`stub`)或没说引擎的应答不写([PcTranscript.usableEngine])。
  *
  * 中断:调用方 cancel 协程,本类 mutex 持有时段处理完后退出。
  * (类名沿用历史 QwenReprocessor;现已是后端无关的通用重转器。)
@@ -177,27 +180,31 @@ class QwenReprocessor(
                         val slice = pcm.copyOfRange(i0, i1)
                         when (val r = transcriber.transcribe(slice, sr)) {
                             is AacResult.Success -> {
-                                val text = r.value.trim()
+                                val text = r.value.text.trim()
+                                val engine = r.value.engine
                                 if (text.isNotBlank()) {
                                     db.transcriptDao().updateQwenText(
-                                        seg.id, text, System.currentTimeMillis(), transcriber.name
+                                        seg.id, text, System.currentTimeMillis(), engine
                                     )
                                     processed++
-                                    Logger.i(
-                                        TAG,
-                                        "✨ 段 ${seg.id} 重转完成: " +
-                                            "[原] ${seg.text.take(60)} | [新] ${text.take(60)}"
-                                    )
+                                    // 日志不记转写的字,只记谁转的、多少字
+                                    Logger.i(TAG, "✨ 段 ${seg.id} 重转完成($engine,${text.length} 字)")
                                 } else {
                                     // 转成功了但没听出内容(静音、噪声):记成"转过了,结果为空"。
                                     // 不记的话这段永远算待重转 —— 每轮都白转一次,它所在录音的音频也永远清不掉。
                                     // 空串在显示 / 检索 / 问答里都当作"没有重转结果",仍用实时转写的文字。
-                                    db.transcriptDao().updateQwenText(seg.id, "", System.currentTimeMillis(), transcriber.name)
+                                    db.transcriptDao().updateQwenText(seg.id, "", System.currentTimeMillis(), engine)
                                     Logger.i(TAG, "段 ${seg.id} 重转输出为空,记为已处理")
                                 }
                             }
                             is AacResult.Failure -> {
                                 Logger.e(TAG, "段 ${seg.id} 重转失败: ${r.error.message}")
+                                // 只用电脑时,电脑说没有引擎(503)、忙(429)或者回的不是真的转写(老版本电脑):
+                                // 这一轮别再一段段去问了,等下一轮
+                                if (mode == ApiKeyStore.OfflineSttModel.PC_ONLY && stopRoundOn(r)) {
+                                    Logger.w(TAG, "电脑答 ${r.error.cause?.message},本轮停在第 $processed 段")
+                                    return@withContext RunResult.Done(processed)
+                                }
                             }
                         }
                     }
@@ -210,37 +217,46 @@ class QwenReprocessor(
         }
     }
 
-    /** 重转后端策略:把一段 PCM 转成文本。 */
+    /** 一段重转的结果:字,和写进 qwenEngine 的"谁转的"。 */
+    private data class Transcribed(val text: String, val engine: String)
+
+    /** 重转后端策略:把一段 PCM 转成文本。[name] 只用于本轮日志;写库用结果里的 engine。 */
     private interface SegmentTranscriber {
         val name: String
-        suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String>
+        suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<Transcribed>
         suspend fun close()
     }
 
     /** 端侧 Qwen3-ASR。 */
     private class LocalQwenTranscriber(private val provider: QwenAsrProvider) : SegmentTranscriber {
         override val name = "qwen-local"
-        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
+        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<Transcribed> =
             when (val r = provider.transcribePcm(pcmSlice, "auto")) {
-                is AacResult.Success -> AacResult.Success(r.value.joinToString(" ") { it.text.trim() })
+                is AacResult.Success -> AacResult.Success(Transcribed(r.value.joinToString(" ") { it.text.trim() }, name))
                 is AacResult.Failure -> r
             }
         override suspend fun close() = provider.release()
     }
 
-    /** 云端兜底链(Gemini / DashScope)。PCM → WAV → 路由器。 */
+    /** 云端兜底链(先试自己的电脑,再 Gemini / DashScope)。PCM → WAV → 路由器。电脑答的记 pc/<引擎名>。 */
     private class CloudTranscriber(private val ctx: Context) : SegmentTranscriber {
         override val name = "cloud-chain"
-        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
-            CloudSttRouter.transcribe(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")
+        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<Transcribed> =
+            when (val r = CloudSttRouter.transcribeTagged(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")) {
+                is AacResult.Success -> AacResult.Success(Transcribed(r.value.text, engineFor(r.value)))
+                is AacResult.Failure -> r
+            }
         override suspend fun close() {}
     }
 
-    /** 仅近端 PC(PC_ONLY)。只走 companion,绝不回退付费云端。 */
+    /** 仅近端 PC(PC_ONLY)。只走 companion,绝不回退付费云端。写 pc/<引擎名>。 */
     private class PcOnlyTranscriber(private val ctx: Context) : SegmentTranscriber {
         override val name = "pc-only"
-        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<String> =
-            CloudSttRouter.transcribeCompanionOnly(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")
+        override suspend fun transcribe(pcmSlice: FloatArray, sampleRate: Int): AacResult<Transcribed> =
+            when (val r = CloudSttRouter.transcribeCompanionOnly(ctx, WavEncoder.pcm16Wav(pcmSlice, sampleRate), "auto")) {
+                is AacResult.Success -> AacResult.Success(Transcribed(r.value.text, r.value.qwenEngine))
+                is AacResult.Failure -> r
+            }
         override suspend fun close() {}
     }
 
@@ -254,5 +270,20 @@ class QwenReprocessor(
 
     companion object {
         private const val TAG = "QwenReprocessor"
+
+        /**
+         * 只用电脑时,这次失败要不要停掉这一轮:电脑答了 503(没有能用的引擎)、429(忙),
+         * 或者答了 200 却不是真的转写(老版本电脑的占位引擎,[PcNotRealTranscript])→ 停,
+         * 不然一轮里每段(最多 20 段)都要再问一遍。连不上、别的错误 → 不停(那一段跳过)。
+         */
+        internal fun stopRoundOn(f: AacResult.Failure): Boolean = when (val c = f.error.cause) {
+            is CompanionHttpStatus -> c.code == 503 || c.code == 429
+            is PcNotRealTranscript -> true
+            else -> false
+        }
+
+        /** 云端链的结果记成谁转的:电脑答的 `pc/<引擎名>`,云端答的 `cloud-chain`。 */
+        internal fun engineFor(t: CloudSttRouter.SttText): String =
+            t.pcEngine?.let { "pc/$it" } ?: "cloud-chain"
     }
 }

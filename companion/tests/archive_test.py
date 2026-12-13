@@ -264,7 +264,57 @@ def test_assistant_turns() -> None:
     a.close()
 
 
+def test_stub_cleanup() -> None:
+    print("占位字(老版本电脑的 [stub transcription …]):升级后清一次,以后不收(9.1、9.2)")
+    d = tmpdir()
+    a = Archive(d, "p1")
+    check("新归档打开时也记上清过了(0 句)", a.stub_cleaned()["n"] == 0 and a.stub_cleaned_now == 0)
+    a.put_captures("dev1", [capture("c1", T0, texts=("一", "二", "三", "四"))])
+    # 以前收下的:绕过收的那一关,直接写密文(老版本前门就是这样收下的)
+    rows = {r[0]: r for r in a.db.execute("SELECT start_ms, body FROM segments WHERE capture_id='c1'")}
+    raw = {0: ("[stub transcription 4.2s]", "pc-only"), 20_000: ("  [stub transcription 1.0s]", "cloud-chain"),
+           40_000: ("[stubborn] 真的字", "pc/sensevoice-small")}
+    for s0, (q, eng) in raw.items():
+        seg = a._dec(rows[s0][1], f"seg/c1/{s0}")
+        seg.update(qwenText=q, qwenEngine=eng, qwenAt=T0 + 1, needsQwen=True)
+        a.db.execute("UPDATE segments SET body=? WHERE capture_id='c1' AND start_ms=?", (a._enc(seg, f"seg/c1/{s0}"), s0))
+    # 第一遍的 text 是占位字(老版本手机的"实时云端"先问电脑,存下了占位引擎回的字;qwenText 是空的)
+    seg = a._dec(rows[60_000][1], "seg/c1/60000")
+    seg.update(text="[stub transcription 2.0s]", engine="cloud-live", qwenText=None, needsQwen=False)
+    a.db.execute("UPDATE segments SET body=? WHERE capture_id='c1' AND start_ms=60000", (a._enc(seg, "seg/c1/60000"), ))
+    a.db.execute("DELETE FROM meta WHERE k='stub_cleaned'")
+    a.db.execute("DELETE FROM dirty_days")
+    a.close()
+    b = Archive(d, "p1")
+    segs = b.segments("c1")
+    check("占位字的两句:重转的三样都清掉了,needsQwen 留着", all(segs[i][k] is None for i in (0, 1) for k in ("qwenText", "qwenEngine", "qwenAt"))
+          and segs[0]["needsQwen"] is True and segs[0]["text"] == "一")
+    check("真的字(只是碰巧以 [stub 开头)没动", segs[2]["qwenText"] == "[stubborn] 真的字" and segs[2]["qwenEngine"] == "pc/sensevoice-small")
+    check("第一遍的 text 是占位字:清成空的,needsQwen 记成要重转,别的不动",
+          segs[3]["text"] == "" and segs[3]["needsQwen"] is True and segs[3]["engine"] == "cloud-live" and segs[3]["qwenText"] is None)
+    check("记下清了 3 句", b.stub_cleaned()["n"] == 3 and b.stub_cleaned_now == 3)
+    check("seg_changes 记了这条采集(一条)", b.db.execute("SELECT capture_id FROM seg_changes").fetchall() == [("c1",)])
+    check("那一天标脏了(笔记那边会再看)", [x[0] for x in b.dirty_days()] == [day_key(T0, "Asia/Shanghai")])
+    check("检索里搜不到占位字", b.search("transcription", "ANY", ["segment"], 0, 2**62, 10) == [])
+    b.close()
+    c = Archive(d, "p1")
+    check("再打开:不再清,数不变", c.stub_cleaned()["n"] == 3 and c.stub_cleaned_now == 0
+          and c.db.execute("SELECT COUNT(*) FROM seg_changes").fetchone()[0] == 1)
+    cap = capture("c2", T0 + 3_600_000, texts=("甲", "乙", "[stub transcription 1.5s]"))
+    cap["segments"][0].update(qwenText="[stub transcription 2.0s]", qwenEngine="pc-only", qwenAt=5)
+    cap["segments"][1].update(qwenText="真的重转", qwenEngine="pc/sensevoice-small", qwenAt=6)
+    c.put_captures("dev1", [cap])
+    s2 = c.segments("c2")
+    check("手机再交来的占位字:不收(三样都当没有)", (s2[0]["qwenText"], s2[0]["qwenEngine"], s2[0]["qwenAt"]) == (None, None, None))
+    check("真的重转照收", (s2[1]["qwenText"], s2[1]["qwenEngine"], s2[1]["qwenAt"]) == ("真的重转", "pc/sensevoice-small", 6))
+    check("手机再交来第一遍 text 是占位字:不收(清空,记成要重转)", s2[2]["text"] == "" and s2[2]["needsQwen"] is True
+          and s2[0]["text"] == "甲")
+    check("检索里还是搜不到占位字", c.search("transcription", "ANY", ["segment"], 0, 2**62, 10) == [])
+    c.close()
+
+
 if __name__ == "__main__":
+    test_stub_cleanup()
     test_day_key()
     test_assistant_turns()
     test_archive()

@@ -7,7 +7,8 @@ All commands are run from the repository root (`Ambient-Audio-Companion/`) on th
 None of them needs `sudo`.
 
 > **Keys stay keys.** Device codes (`aaclink2.…`), their QR codes, invitation codes (`aacinv1.…`), `link_secret.txt`,
-> `link_invite.txt`, `archive.key`, `mail.sealed` and the files under `companion/data/web/` are credentials.
+> `link_invite.txt`, `archive.key`, `mail.sealed`, `speech-nodes.sealed`, the speech node's `local-enrol.code` and `clients.json`,
+> and the files under `companion/data/web/` are credentials.
 > Don't paste them into chats, screenshots, issues, commits or logs. Delete code files once the phone has them.
 
 ---
@@ -19,6 +20,7 @@ None of them needs `sudo`.
 | Meeting point | `aac-meeting-point.service` (on the machine with the public host name) | `127.0.0.1:8787`, published by the reverse proxy as `https://<your-host>/aac-mailbox` | Lets a phone and this PC find each other; relays traffic when a direct path can't be punched. Only invited PCs may use it. |
 | Link service | `aac-link.service` | UDP (`AAC_LINK_PORT`) | Waits at the meeting point for your devices, sets up the direct encrypted link, recognises each device by its own key, and hands requests to the front door. |
 | Front door | `aac-frontdoor.service` | `127.0.0.1:8765` (phones, via the link) and `http://localhost:8770` (web page) | Knows the people and devices, keeps each person's archive, syncs with phones, writes notes, answers questions, serves the web page. Forwards model calls to your model server. |
+| Speech service | `aac-speech.service` (installed by `speech/install.sh`, §6a) | `127.0.0.1:8790` only | Transcribes for the front door (SenseVoice). Phones never talk to it directly. Without it, transcription requests get `503`; everything else works. |
 | Model server | yours (e.g. the vLLM box) | `AAC_COMPANION_MODEL_UPSTREAM` | Notes, digests and answers. |
 
 Where things live:
@@ -27,8 +29,9 @@ Where things live:
 |---|---|
 | `~/srv/aac-link/` | The installed copy the services run (`aac_companion/`, `.venv/`), plus the two settings files below. |
 | `~/srv/aac-link/link.env` | Link service settings: `AAC_LINK_MAILBOX=https://<your-host>/aac-mailbox`, `AAC_LINK_FRONTDOOR=https://127.0.0.1:8765`, optional `AAC_LINK_PORT`, `AAC_LINK_STUN_OWN`, `AAC_LINK_PUBLIC_NAME`. |
-| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes. |
-| `companion/data/` (also reachable as `~/srv/aac-link/data`) | Everything the PC keeps: `people.json`, `devices.json`, `archive.key`, `people/<person>/` (archives), `web/` (web sign-in details), `mail.sealed`, `link_secret.txt`, `link_invite.txt`. Not in git. |
+| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes, `AAC_COMPANION_SPEECH=0` to turn transcription off (§6a). |
+| `companion/data/` (also reachable as `~/srv/aac-link/data`) | Everything the PC keeps: `people.json`, `devices.json`, `archive.key`, `people/<person>/` (archives), `web/` (web sign-in details), `mail.sealed`, `speech-nodes.sealed` (the speech node's address and key), `speech/state.json` (counts only, for `aac speech status`), `link_secret.txt`, `link_invite.txt`. Not in git. |
+| `~/srv/aac-speech/` | The speech service: its own code, virtual environments, models, `speech.toml`, and `data/` (`clients.json` holds the key it shares with this PC). See `speech/README.md`. |
 
 The two `.env` files hold your own host name. They're private to you and must not be committed.
 
@@ -282,6 +285,9 @@ bash companion/link-service/install.sh status            # shows the https addre
   A backup is only as private as where you put it: it holds the key and the archives together.
 - **Forgetting and erasing** start on the phone (隐私和数据). A forgotten span is deleted on the PC at the next sync.
   "Erase on the PC" deletes that person's whole archive, including what their other phones sent.
+- **Speech node key:** `companion/data/speech-nodes.sealed` (sealed with the master key, 0600) and, on the node side,
+  `~/srv/aac-speech/data/clients.json` hold the same key. Neither is ever printed. Back up the first with `companion/data/`;
+  if it's lost, enrol the node again (§6a).
 
 ---
 
@@ -294,6 +300,54 @@ bash companion/link-service/install.sh status            # shows the https addre
   The PC then writes notes and answers only for people who allow a remote model on their phone.
 - Phones' own-model setting can point at this PC: on the phone, 模型和服务 → 自己的模型 → "用「我的电脑」的码".
   Model calls then go phone → link → front door → model server, and the phone logs each call under 隐私和数据 → 发给模型的记录.
+
+---
+
+## 6a. Speech service (local node)
+
+The front door no longer transcribes by itself. It hands each phone's audio to the speech service on this PC and returns the text.
+The front door **never** sends placeholder text: with no usable engine, a phone gets `503` and keeps the audio for later.
+
+Install the node once (see `speech/README.md`; no `sudo`):
+
+```bash
+bash speech/install.sh install --user --local --model-src <folder with model.int8.onnx and tokens.txt>
+systemctl --user daemon-reload && systemctl --user enable --now aac-speech
+```
+
+Connect it to the front door:
+
+```bash
+~/srv/aac-speech/bin/aac-speech enrol --local      # prints only the path of data/local-enrol.code (valid 15 minutes)
+aac speech nodes add-local                         # within those 15 minutes; reads that file, checks the node, then deletes it
+aac speech status                                  # the front door's view: node, engines, counts
+```
+
+- `add-local` needs no front-door restart: the front door picks the node up within a few seconds.
+- `add-local` prints each engine with "不落盘:测过" or "没测过". The front door only uses engines whose disk-clean check passed.
+  That check is `~/srv/aac-speech/bin/aac-speech selftest --canary` (install runs it), and the node reads its result **only when it starts**:
+  after running it by hand, `systemctl --user restart aac-speech`.
+- After changing the front door code, `install.sh install` also copies the small shared package `aac_speech_proto` next to it.
+- `aac speech bench` measures the engine's speed on the public sample (not while the node is paused on battery).
+- `aac speech nodes list`, `aac speech nodes set <name> --enabled off`, `aac speech nodes remove <name>`. Removing only forgets the node on this PC.
+- **Turn transcription off:** add `AAC_COMPANION_SPEECH=0` to `~/srv/aac-link/frontdoor.env` and restart. Every transcription request then
+  gets `503 speech_off`. Never put `AAC_COMPANION_SPEECH_TEST=1` there: it lets the node's test engine answer (with empty text).
+- The old settings `AAC_COMPANION_ENGINE` / `AAC_COMPANION_MODEL` no longer do anything; the front door warns once at start.
+- On first start after upgrading, the front door removes old placeholder text (`[stub transcription …]`) from the archives once;
+  `aac usage` and `aac speech status` show how many sentences were cleared.
+
+What the `reason` in a `503` (front door log: `/v1/transcribe … → 503 <reason>`) means:
+
+| `reason` | Meaning | Fix |
+|---|---|---|
+| `speech_off` | `AAC_COMPANION_SPEECH=0` | Remove it and restart, if you want transcription. |
+| `no_nodes` | No node connected yet | `enrol --local`, then `aac speech nodes add-local`. |
+| `node_unreachable` | The node isn't running or doesn't answer | `systemctl --user status aac-speech`; start it. The front door uses it again within a second of it coming back. |
+| `node_rejected` | The node doesn't know this PC's key (it was enrolled again, or the code expired before `add-local`) | `enrol --local` and `add-local` again. |
+| `no_engine` | The node runs, but no engine passed the self-test and the disk-clean check; or the node just said the engine is unavailable (for example its worker was restarting) | `selftest --canary`, then restart the node. After a worker restart nothing is needed: the front door tries that engine again within 5–30 s. |
+| `engine_error` / `timeout` / `node_error` | The engine failed this time, the node took the audio but did not finish within 120 s, or the node answered something unexpected | `journalctl --user -u aac-speech -n 50`; phones try again later on their own. |
+
+A busy node is not a 503: when the node keeps answering busy, or a request waits 120 s in the front door for a free node slot, the phone gets `429 busy` with `Retry-After` and tries again later. `aac speech status` counts these under "429".
 
 ---
 
@@ -314,6 +368,7 @@ bash companion/link-service/install.sh status            # shows the https addre
 | Email not arriving | `admin mail test <address>` prints the reason: connect, auth, refused or tls | Check host and port; use an app password; check the spam folder. |
 | "用通行密钥登录" is missing | Are you at `127.0.0.1`? | Open `http://localhost:8770`. |
 | Passkey not accepted | On the phone, is it still listed under 通行密钥, and was it added on this same address? | Add a new one (§4.3). |
+| Phones' PC transcription does nothing; front door log shows `/v1/transcribe … → 503` | `aac speech status` | See the `reason` table in §6a. |
 | Services don't come back after a reboot | `status`: is "不登录也启动" yes? | `loginctl enable-linger "$USER"`. |
 
 ---

@@ -2,12 +2,16 @@ package com.jetzhu.aac.ui.screen
 
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.Icons
 import com.jetzhu.aac.converse.ConversationController
 import androidx.compose.foundation.clickable
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.ask.AskModels
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
@@ -137,6 +141,9 @@ fun QueryScreen(onStartConversation: () -> Unit = {}) {
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("⚠ $it", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium) }
         }
+
+        // 念不出来(缺这种语言的离线语音、语音引擎用不了):写明,给「打开语音设置」
+        VoiceNotices()
 
         ConversationBar(onStartConversation)
 
@@ -480,6 +487,57 @@ private fun SourceDialog(e: Excerpt, onDismiss: () -> Unit) {
 /** 出处框里的一行原话(手机上的或电脑上的) */
 private class SourceLineText(val atMs: Long, val text: String)
 
+
+/**
+ * 「念不出来」的提示(CONV-13):回答的那种语言手机上没有离线语音,或者语音引擎整个用不了。
+ * 每种缺的语言一张卡;× 关掉后这种语言不再提示,直到下一次对话或点「念」。文字不会送去网上合成(这一条不变)。
+ */
+@Composable
+private fun VoiceNotices() {
+    val context = LocalContext.current
+    val issues by com.jetzhu.aac.converse.SpeechOut.voiceIssues.collectAsState()
+    // 从语音设置回来(或者别的时候回到前台):再查一遍,装好了的提示就收起来
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) com.jetzhu.aac.converse.SpeechOut.recheckVoiceIssues(context)
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    // 语言名用界面文字的语言写(跟随系统、系统是法语时界面是中文,语言名也要中文)
+    val shown = java.util.Locale.forLanguageTag(stringResource(R.string.ui_locale_tag))
+    for (issue in issues) {
+        val noEngine = issue is com.jetzhu.aac.converse.SpeechOut.VoiceIssue.NoEngine
+        val langName = (issue as? com.jetzhu.aac.converse.SpeechOut.VoiceIssue.MissingVoice)?.let {
+            java.util.Locale.forLanguageTag(it.lang).getDisplayLanguage(shown).ifBlank { it.lang }
+        }
+        val text = if (langName != null) stringResource(R.string.conv_voice_missing, langName) else stringResource(R.string.conv_voice_no_engine)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+            modifier = Modifier.fillMaxWidth().testTag("conv_voice_notice"),
+        ) {
+            Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f).padding(top = 8.dp)) {
+                    // 对话时多半没看屏幕:读屏软件出来时念一下
+                    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    TextButton(
+                        onClick = { com.jetzhu.aac.converse.SpeechOut.openVoiceSettings(context, engineMissing = noEngine) },
+                        modifier = Modifier.testTag("conv_voice_open_settings"),
+                    ) { Text(stringResource(R.string.conv_voice_open_settings)) }
+                }
+                androidx.compose.material3.IconButton(
+                    onClick = { com.jetzhu.aac.converse.SpeechOut.dismissVoiceIssue(issue) },
+                    modifier = Modifier.testTag("conv_voice_close"),
+                ) {
+                    Icon(Icons.Default.Close, contentDescription =
+                        if (langName != null) stringResource(R.string.conv_voice_close, langName) else stringResource(R.string.conv_voice_close_engine))
+                }
+            }
+        }
+    }
+}
 
 /** 说话对话的开关和状态(CONV-16、CONV-17):没在对话时是「开始对话」,在对话时写明在听 / 在想 / 在说,带「结束」 */
 @Composable
