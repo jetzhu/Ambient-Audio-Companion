@@ -7,6 +7,9 @@ import com.jetzhu.aac.audio.ConversationFeed
 import com.jetzhu.aac.audio.ConversationSink
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.ApiKeyStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 唤醒词(CONV-18,第 7.1 节):开着时,看时间线实时转写出来的字(在途的和定稿的),听到就开始对话。
@@ -33,7 +36,7 @@ object HotWordWatch : ConversationSink {
         HotWord(HotWord.parse(ApiKeyStore.getConvHotWords(context)), soundAlike = ApiKeyStore.isConvHotWordSoundAlike(context)).takeUnless { it.isEmpty }
 
     /** 汉字读音用系统自带的 ICU 转成拼音(Android 10 起都有) */
-    private fun ensureHanToLatin() {
+    fun ensureHanToLatin() {
         if (SoundKey.hanToLatin != null) return
         try {
             val t = android.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII")
@@ -94,11 +97,26 @@ object HotWordWatch : ConversationSink {
         check(text, final = true)
     }
 
+    /**
+     * 这次对话是按读音相近的唤醒词开始的:对上的那几个字(「对话」页上显示「听到:……(读音相近)」,让人知道为什么开始了)。
+     * 只在内存里、只给界面看:不写日志、不存;写法一模一样或者不是唤醒词开始的对话是 null。
+     */
+    private val _heard = MutableStateFlow<String?>(null)
+    val heard: StateFlow<String?> = _heard.asStateFlow()
+    fun clearHeard() { _heard.value = null }
+
     private fun check(text: String, final: Boolean) {
         val h = hot ?: return
         if (ConversationController.isOn) { h.onText("", final, System.currentTimeMillis()); return }
         if (!h.onText(text, final, System.currentTimeMillis())) return
-        Logger.i(TAG, "听到唤醒词,开始对话" + if (h.lastMatch?.bySound == true) "(读音相近)" else "")
-        main.post { if (!ConversationController.isOn) ConversationController.start(app, byHotWord = true) }
+        val m = h.lastMatch
+        val bySound = m?.bySound == true
+        Logger.i(TAG, "听到唤醒词,开始对话" + if (bySound) "(读音相近)" else "")
+        val heardText = if (bySound) m!!.heard(text).trim() else null
+        main.post {
+            if (ConversationController.isOn) return@post
+            _heard.value = heardText
+            ConversationController.start(app, byHotWord = true)
+        }
     }
 }

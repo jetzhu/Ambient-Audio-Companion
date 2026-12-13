@@ -109,6 +109,8 @@ object ConversationController {
      */
     fun start(context: Context, byHotWord: Boolean = false): Boolean {
         if (isOn) return false
+        // 不是唤醒词开始的:「听到:……(读音相近)」那一行是上一次的,不再显示
+        if (!byHotWord) HotWordWatch.clearHeard()
         val app = context.applicationContext
         if (!com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(app)) { _state.value = State.Unavailable(Why.NO_RECOGNISER); return false }
         if (!com.jetzhu.aac.query.LlmRouter.hasAnyProvider(app)) { _state.value = State.Unavailable(Why.NO_MODEL); return false }
@@ -391,6 +393,9 @@ object ConversationController {
         currentWriter?.onStopped()
         currentWriter = null
         SpeechOut.stop()
+        SpeechOut.conversationEnded()
+        // 「听到:……」那几个字只活到这次对话结束(包括忘掉这一段时)
+        HotWordWatch.clearHeard()
         events?.close()
         events = null
         Logger.i(TAG, "对话结束:$reason")

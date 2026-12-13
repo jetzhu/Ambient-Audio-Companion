@@ -612,6 +612,19 @@ class MainActivity : ComponentActivity() {
                 Logger.i(TAG, "tts_say: 排上 ${text.length} 个字")
                 return true
             }
+            "tts_voices" -> {
+                // 真手机也能用(语音诊断):每个语音引擎有多少语音、哪些离线、默认语音;语音少于 60 个的引擎把每个语音都列出来
+                //   (名字、引擎报的原样语言和地区、标记);再列每种常用语言(zh en yue ja ko es fr de)会选哪个引擎的哪个语音。没有文字。
+                val app = applicationContext
+                //   --ez test true:再用中文、英文各试念一句 App 自带的话(合成到临时文件,不播),报 setVoice 认不认、格式、有没有块、多久出第一块。
+                val test = intent.getBooleanExtra("test", false)
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                    for (line in com.jetzhu.aac.converse.SpeechOut.diagnose(app, voicesUnder = 60)) Logger.i(TAG, "tts_voices: $line")
+                    if (test) for (l in listOf("zh", "en")) Logger.i(TAG, "tts_voices: ${com.jetzhu.aac.converse.SpeechOut.testRead(app, l)}")
+                    Logger.i(TAG, "tts_voices: 完")
+                }
+                return true
+            }
             "tts_file" -> {
                 // 真手机也能用:用这台手机的离线语音把一句话合成成 files/<name>(WAV),给另一台没有离线语音的手机拿去放(两台手机对测)。
                 //   --es text <话,空格写成 _>  --es name <文件名,默认 tts_test.wav>。日志里只有字数和大小。
@@ -620,25 +633,10 @@ class MainActivity : ComponentActivity() {
                 if (text.isEmpty()) { Logger.w(TAG, "tts_file: 没给 text"); return true }
                 val app = applicationContext
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-                    val ready = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                    val t = android.speech.tts.TextToSpeech(app) { ready.complete(it == android.speech.tts.TextToSpeech.SUCCESS) }
-                    try {
-                        if (!ready.await()) { Logger.w(TAG, "tts_file: 语音引擎起不来"); return@launch }
-                        val v = com.jetzhu.aac.converse.SpeechOut.offlineVoice(t, com.jetzhu.aac.converse.SpeechLang.detect(text) ?: "en")
-                        if (v == null) { Logger.w(TAG, "tts_file: 没有离线语音"); return@launch }
-                        t.voice = v
-                        val out = java.io.File(app.filesDir, name)
-                        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                        t.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                            override fun onStart(id: String?) {}
-                            override fun onDone(id: String?) { done.complete(true) }
-                            @Deprecated("deprecated") override fun onError(id: String?) { done.complete(false) }
-                            override fun onError(id: String?, code: Int) { done.complete(false) }
-                        })
-                        t.synthesizeToFile(text, android.os.Bundle(), out, "tts_file")
-                        val ok = kotlinx.coroutines.withTimeoutOrNull(20_000) { done.await() } ?: false
-                        Logger.i(TAG, "tts_file: ${if (ok) "好了" else "没合成出来"},${text.length} 个字,${out.length()} 字节")
-                    } finally { t.shutdown() }
+                    // 和念回答同一条路(同一个选法、同一个引擎实例、同样的设语音和检查)
+                    val out = java.io.File(app.filesDir, name)
+                    val ok = com.jetzhu.aac.converse.SpeechOut.synthToFile(app, text, out)
+                    Logger.i(TAG, "tts_file: ${if (ok) "好了" else "没合成出来"},${text.length} 个字,${out.length()} 字节")
                 }
                 return true
             }
@@ -691,7 +689,9 @@ class MainActivity : ComponentActivity() {
                     val vocab = intent.getStringExtra("vocab")?.let { java.io.File(app.filesDir, java.io.File(it).name) }?.takeIf { it.exists() }?.absolutePath ?: ""
                     // --ez quiet true:不写认出的字,只写有没有出现热词、字数(拿真实录音测误触发时用)
                     val quiet = intent.getBooleanExtra("quiet", false)
-                    val provider = com.jetzhu.aac.stt.SherpaOnnxProvider(dir.absolutePath,
+                    // 标点模型:和实时转写一样(RecordingService 有就用),在途的字才和实时一样长、定稿才和实时一样等下一句;--ez punct false 不用
+                    val punctPath = if (intent.getBooleanExtra("punct", true)) com.jetzhu.aac.stt.ModelDownloader.punctModelFile(app) else null
+                    val provider = com.jetzhu.aac.stt.SherpaOnnxProvider(dir.absolutePath, punctModelPath = punctPath,
                         decodingMethod = if (beam || hw.isNotEmpty()) "modified_beam_search" else "greedy_search", hotwordsFile = hwFile, hotwordsScore = hwScore,
                         bpeVocab = vocab)
                     if (provider.initialize() !is com.jetzhu.aac.core.AacResult.Success) { Logger.w(TAG, "stt_file: 识别器起不来"); return@launch }
@@ -701,20 +701,39 @@ class MainActivity : ComponentActivity() {
                         var last = ""
                         var off = 0
                         val texts = ArrayList<String>()
+                        // 唤醒词:--es hwlist "<写法,空格写成 _,之间用 |>" 用这张表(不给 = HotWord.DEFAULT);旧 = 2026-12-12 之前的按读音比,新 = 按音节 + 80% 规则。
+                        // 和实时一模一样地交给 HotWord.onText:每喂一块,先交定稿的句子(不空的),再交在途的字(空的也交:实时就是这样清掉"这句已触发");
+                        // 时间用音频里的毫秒,冷却照算。数 onText 返回 true 的次数,读音相近的看触发那一刻的 lastMatch
+                        com.jetzhu.aac.converse.HotWordWatch.ensureHanToLatin()
+                        val hwList = intent.getStringExtra("hwlist")?.replace('_', ' ')?.split('|')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                            ?.takeIf { it.isNotEmpty() } ?: com.jetzhu.aac.converse.HotWord.DEFAULT
+                        val oldHot = com.jetzhu.aac.converse.HotWord(hwList, legacy = true)
+                        val newHot = com.jetzhu.aac.converse.HotWord(hwList)
+                        var hitsOld = 0; var hitsNew = 0; var hitsNewSound = 0
+                        fun look(t: String, final: Boolean, atMs: Long) {
+                            if (oldHot.onText(t, final, atMs)) hitsOld++
+                            if (newHot.onText(t, final, atMs)) { hitsNew++; if (newHot.lastMatch?.bySound == true) hitsNewSound++ }
+                        }
                         val t0 = android.os.SystemClock.elapsedRealtime()
                         while (off < all.size) {
                             val n = minOf(1600, all.size - off)
-                            s.feed(all.copyOfRange(off, off + n)).forEach { texts.add(it.text); if (!quiet) Logger.i(TAG, "stt_file 测试:定稿 [${it.startMs - lead}→${it.endMs - lead} ms]「${it.text}」") }
+                            val atMs = (off + n) / 16L
+                            s.feed(all.copyOfRange(off, off + n)).forEach {
+                                texts.add(it.text); if (it.text.isNotBlank()) look(it.text, true, atMs)
+                                if (!quiet) Logger.i(TAG, "stt_file 测试:定稿 [${it.startMs - lead}→${it.endMs - lead} ms]「${it.text}」")
+                            }
                             val cur = s.currentText()
                             if (!quiet && cur != last && cur.isNotBlank()) Logger.i(TAG, "stt_file 测试:在途 @${off / 16 - lead} ms「$cur」 片段 ${s.debugTokens().joinToString(" ")}")
+                            look(cur, false, atMs)
                             last = cur
                             off += n
                         }
-                        s.finish().forEach { texts.add(it.text); if (!quiet) Logger.i(TAG, "stt_file 测试:收尾「${it.text}」") }
+                        val endMs = all.size / 16L
+                        s.finish().forEach { texts.add(it.text); if (it.text.isNotBlank()) look(it.text, true, endMs); if (!quiet) Logger.i(TAG, "stt_file 测试:收尾「${it.text}」") }
+                        look("", false, endMs)
                         val took = android.os.SystemClock.elapsedRealtime() - t0
-                        val hot = com.jetzhu.aac.converse.HotWord(com.jetzhu.aac.converse.HotWord.DEFAULT)
-                        val hits = texts.count { hot.find(it) != null }
-                        Logger.i(TAG, "stt_file 测试:结果 段 ${texts.size} 个,字 ${texts.sumOf { it.length }} 个,含唤醒词的段 $hits 个;用时 $took ms(音频 ${all.size / 16} ms)")
+                        Logger.i(TAG, "stt_file 测试:结果 段 ${texts.size} 个,字 ${texts.sumOf { it.length }} 个;标点模型 ${if (punctPath != null) "用了" else "没用"};唤醒词表 ${hwList.size} 种," +
+                            "含唤醒词 旧 $hitsOld 新 $hitsNew(新里读音相近 $hitsNewSound;和实时一样交给 onText:每句最多一次、冷却 3 秒);用时 $took ms(音频 ${all.size / 16} ms)")
                     } finally { provider.release() }
                     Logger.i(TAG, "stt_file 测试:完")
                 }

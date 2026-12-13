@@ -68,7 +68,7 @@ object DcHttp {
         private var headers: Map<String, String> = emptyMap()
         private val body = ByteArrayOutputStream()
 
-        /** @return 收齐了返回应答,否则 null;对面报错或者应答太大抛 [IOException] */
+        /** @return 收齐了返回应答,否则 null;对面报错抛 [LinkRemoteError],应答太大抛 [IOException] */
         fun accept(f: Frame): Response? {
             when (f.type) {
                 RES_HEAD -> JSON.decodeFromString<ResponseHead>(String(f.payload)).let { status = it.status; headers = it.headers }
@@ -77,7 +77,7 @@ object DcHttp {
                     body.write(f.payload)
                 }
                 RES_END -> return Response(status, headers, body.toByteArray())
-                RES_ERROR -> throw IOException("电脑端报错:${String(f.payload).take(200)}")
+                RES_ERROR -> throw LinkRemoteError("电脑端报错:${String(f.payload).take(200)}")
             }
             return null
         }
@@ -92,3 +92,10 @@ object DcHttp {
     private val EMPTY = ByteArray(0)
     private val JSON = Json { ignoreUnknownKeys = true }
 }
+
+/**
+ * 通道是通的,电脑端的直连服务也收到了请求,但它自己没办成,回了一条 RES_ERROR
+ * (比如旧的直连码直通模型服务时,模型服务没开:`upstream: ClientConnectorError`)。
+ * 和"没连上"([LinkUnavailable])、"等不到应答"(普通的 [IOException])区分开,好跟用户说清楚是哪一头的问题。
+ */
+class LinkRemoteError(message: String) : IOException(message)

@@ -65,11 +65,19 @@ class LinkPool(
     suspend fun post(
         code: LinkCode, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
         onBody: ((ByteArray) -> Unit)? = null,
+    ): LinkReply = request("POST", code, path, headers, body, timeoutMs, onBody)
+
+    /**
+     * 发一个请求(GET 或 POST,电脑端只收这两种),等应答收齐。其余同 [post]。
+     */
+    suspend fun request(
+        method: String, code: LinkCode, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
+        onBody: ((ByteArray) -> Unit)? = null,
     ): LinkReply {
         val key = key(code)
         val (first, reused) = acquire(code, key)
         try {
-            return call(first, path, headers, body, timeoutMs, onBody)
+            return call(method, first, path, headers, body, timeoutMs, onBody)
         } catch (e: LinkDropped) {
             discard(key, first)
             // 新建的通道刚建好就断:不重试。留着的那条断了(比如手机换了网络)是常事,换一条新的再发一次
@@ -80,7 +88,7 @@ class LinkPool(
         }
         val (second, _) = acquire(code, key)
         try {
-            return call(second, path, headers, body, timeoutMs, onBody)
+            return call(method, second, path, headers, body, timeoutMs, onBody)
         } catch (e: LinkDropped) {
             discard(key, second)
             throw e
@@ -114,11 +122,11 @@ class LinkPool(
     }
 
     private suspend fun call(
-        entry: Entry, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
+        method: String, entry: Entry, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
         onBody: ((ByteArray) -> Unit)?,
     ): LinkReply =
         // 等应答是阻塞的;调用方不等了(取消)就打断它
-        LinkReply(runInterruptible(Dispatchers.IO) { entry.link.request("POST", path, headers, body, timeoutMs, onBody) }, entry.link.via)
+        LinkReply(runInterruptible(Dispatchers.IO) { entry.link.request(method, path, headers, body, timeoutMs, onBody) }, entry.link.via)
 
     /** @return 一条能用的通道,以及它是不是原来就留着的 */
     private suspend fun acquire(code: LinkCode, key: String): Pair<Entry, Boolean> = mutex.withLock {
@@ -276,6 +284,13 @@ object DirectLinks {
         context: Context, code: LinkCode, path: String, headers: Map<String, String>, body: ByteArray, timeoutMs: Long,
         onBody: ((ByteArray) -> Unit)? = null,
     ): LinkReply = pool(context).post(code, path, headers, body, timeoutMs, onBody)
+
+    /**
+     * 经直连发一个 GET(如 `/v1/models`),等应答收齐。没连上、出错同 [post]。
+     */
+    suspend fun get(
+        context: Context, code: LinkCode, path: String, headers: Map<String, String>, timeoutMs: Long,
+    ): LinkReply = pool(context).request("GET", code, path, headers, ByteArray(0), timeoutMs)
 
     /** 这个直连码现在是不是有一条现成能用的通道。 */
     suspend fun isOpen(code: LinkCode): Boolean = pool?.isOpen(code) == true

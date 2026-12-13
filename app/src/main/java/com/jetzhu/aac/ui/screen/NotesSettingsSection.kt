@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -172,11 +173,16 @@ private fun ConversationSettings(context: android.content.Context) {
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.DisposableEffect(lifecycle) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumed++
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                // 从语音设置回来:引擎全部重连;别的时候回到这一页也重新列连着的引擎的语音(别处装的语音包收不到广播)
+                com.jetzhu.aac.converse.SpeechOut.backFromVoiceSettings()
+                resumed++
+            }
         }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
+    var showDiag by remember { mutableStateOf(false) }
     val voices by androidx.compose.runtime.produceState<com.jetzhu.aac.converse.SpeechOut.OfflineVoices?>(null, resumed) { value = com.jetzhu.aac.converse.SpeechOut.offlineVoices(context) }
     voices?.let { v ->
         val zh = v.has("zh")
@@ -195,20 +201,36 @@ private fun ConversationSettings(context: android.content.Context) {
             )
             // 装着的离线语音都有哪些语言(用界面文字的语言写语言名)
             val shown = java.util.Locale.forLanguageTag(stringResource(R.string.ui_locale_tag))
+            val engineOf = stringResource(R.string.set_conv_voice_engine_of)
             Text(
                 if (v.langs.isEmpty()) stringResource(R.string.set_conv_voice_langs_none)
                 else stringResource(R.string.set_conv_voice_langs,
-                    v.langs.joinToString(if (shown.language == "zh") "、" else ", ") { java.util.Locale.forLanguageTag(it).getDisplayLanguage(shown).ifBlank { it } }),
+                    v.langs.joinToString(if (shown.language == "zh") "、" else ", ") { l ->
+                        val name = java.util.Locale.forLanguageTag(l).getDisplayLanguage(shown).ifBlank { l }
+                        // 手机上有几个语音引擎时写明这种语言用的是哪个引擎(中文界面用全角括号)
+                        val engine = v.engineOf[l]
+                        if (v.engines > 1 && engine != null) engineOf.format(name, engine) else name
+                    }),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("conv_voice_langs"),
             )
         }
         // 随时可以去装别的语言
-        androidx.compose.material3.TextButton(onClick = {
-            com.jetzhu.aac.converse.SpeechOut.openVoiceSettings(context, engineMissing = !v.engineOk)
-        }, modifier = Modifier.testTag("conv_voice_settings")) { Text(stringResource(R.string.set_conv_voice_settings)) }
+        // 缺中文就指向能装中文的引擎,再是英文
+        val missing = if (!zh) "zh" else if (!en) "en" else null
+        Row {
+            androidx.compose.material3.TextButton(onClick = {
+                com.jetzhu.aac.converse.SpeechOut.openVoiceSettings(context, engineMissing = !v.engineOk, lang = missing)
+            }, modifier = Modifier.testTag("conv_voice_settings")) { Text(stringResource(R.string.set_conv_voice_settings)) }
+            androidx.compose.material3.TextButton(onClick = { showDiag = !showDiag }, modifier = Modifier.testTag("conv_voice_diag")) {
+                Text(stringResource(R.string.set_conv_voice_diag))
+            }
+        }
     }
+    // 语音诊断:每个引擎有什么语音、每种语言会选哪个(查新的手机型号用;只有手机型号、引擎、语音的名字,没有文字)。
+    // 连不上 adb 的手机靠这个:能选中、能复制、能分享给 jet;「试念」用念回答的同一条路合成一句自带的话,不出声
+    if (showDiag) VoiceDiagnosis(context, resumed)
     Spacer(Modifier.height(10.dp))
     var recordsTextOnly by remember { mutableStateOf(ApiKeyStore.isConvRecordsTextOnly(context)) }
     ConvSwitch(R.string.set_conv_records_text_only, R.string.set_conv_records_text_only_hint, recordsTextOnly, "conv_records_text_only") {
@@ -229,6 +251,53 @@ private fun ConversationSettings(context: android.content.Context) {
     var echo by remember { mutableStateOf(ApiKeyStore.isConvEchoCancel(context)) }
     ConvSwitch(R.string.set_conv_echo, R.string.set_conv_echo_hint, echo, "conv_echo_cancel") {
         ApiKeyStore.setConvEchoCancel(context, it); echo = it
+    }
+}
+
+/** 语音诊断的文字和按钮(复制、分享、试念) */
+@Composable
+private fun VoiceDiagnosis(context: android.content.Context, resumed: Int) {
+    val lines by androidx.compose.runtime.produceState<List<String>?>(null, resumed) {
+        value = com.jetzhu.aac.converse.SpeechOut.diagnose(context, voicesUnder = 60)
+    }
+    var tests by remember { mutableStateOf<List<String>>(emptyList()) }
+    var testing by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val all = (lines.orEmpty() + tests).joinToString("\n")
+    val copied = stringResource(R.string.set_conv_voice_diag_copied)
+    androidx.compose.foundation.text.selection.SelectionContainer {
+        Text(
+            if (lines == null) stringResource(R.string.set_conv_voice_diag_wait) else all,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("conv_voice_diag_text"),
+        )
+    }
+    if (lines == null) return
+    Row {
+        androidx.compose.material3.TextButton(enabled = !testing, onClick = {
+            testing = true
+            scope.launch {
+                val out = ArrayList<String>()
+                for (l in listOf("zh", "en")) out += com.jetzhu.aac.converse.SpeechOut.testRead(context, l)
+                tests = out
+                testing = false
+            }
+        }, modifier = Modifier.testTag("conv_voice_diag_test")) {
+            Text(stringResource(if (testing) R.string.set_conv_voice_diag_testing else R.string.set_conv_voice_diag_test))
+        }
+        androidx.compose.material3.TextButton(onClick = {
+            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("AAC voice check", all))
+            android.widget.Toast.makeText(context, copied, android.widget.Toast.LENGTH_SHORT).show()
+        }, modifier = Modifier.testTag("conv_voice_diag_copy")) { Text(stringResource(R.string.set_conv_voice_diag_copy)) }
+        androidx.compose.material3.TextButton(onClick = {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_SUBJECT, "AAC voice check")
+                .putExtra(android.content.Intent.EXTRA_TEXT, all)
+            try { context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            catch (_: Exception) {}
+        }, modifier = Modifier.testTag("conv_voice_diag_share")) { Text(stringResource(R.string.set_conv_voice_diag_share)) }
     }
 }
 

@@ -523,7 +523,8 @@ private fun VoiceNotices() {
                     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     TextButton(
-                        onClick = { com.jetzhu.aac.converse.SpeechOut.openVoiceSettings(context, engineMissing = noEngine) },
+                        onClick = { com.jetzhu.aac.converse.SpeechOut.openVoiceSettings(context, engineMissing = noEngine,
+                            lang = (issue as? com.jetzhu.aac.converse.SpeechOut.VoiceIssue.MissingVoice)?.lang) },
                         modifier = Modifier.testTag("conv_voice_open_settings"),
                     ) { Text(stringResource(R.string.conv_voice_open_settings)) }
                 }
@@ -601,6 +602,12 @@ private fun ConversationBar(onStart: () -> Unit) {
                                 Text(stringResource(R.string.conv_drop))
                             }
                         }
+                    }
+                    // 按读音相近的唤醒词开始的:写明听到了什么(只在屏幕上,不写日志、不存)
+                    val heard by com.jetzhu.aac.converse.HotWordWatch.heard.collectAsState()
+                    heard?.takeIf { it.isNotBlank() }?.let {
+                        Text(stringResource(R.string.conv_heard_by_sound, it), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("conv_heard"))
                     }
                     Text(stringResource(R.string.conv_timeline_note), style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)

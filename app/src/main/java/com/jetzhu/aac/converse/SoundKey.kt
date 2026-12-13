@@ -11,13 +11,16 @@ package com.jetzhu.aac.converse
  * - 一个词里连着相同的音只留一个。
  *
  * 例:EA VISION、E VISION、A VISION、HE A VISION 都是 "afxn";ANY VISION 是 "anfxn";VISION VISION 是 "fxnfxn"。
+ *
+ * 只给英文的唤醒词用(2026-12-12 起):中文 / 拼音的唤醒词按音节比([PinyinMatch]),
+ * 因为这套键把 x、j 都并成差不多的音、元音全去掉,「一些细节」和 "xiaojia xiaojia" 只差一步。
  */
 object SoundKey {
     /** 汉字 → 拉丁字母(拼音,不带声调,字之间有空格);null = 汉字原样当成一个音 */
     @Volatile var hanToLatin: ((String) -> String)? = null
 
-    /** 原文里的一个词:读音键,和它在原文里的结束位置(不含) */
-    data class Word(val key: String, val end: Int)
+    /** 原文里的一个词:读音键,和它在原文里的结束位置(不含)、开始位置 */
+    data class Word(val key: String, val end: Int, val start: Int = end)
 
     /** 把原文切成词(连着的字母/数字是一个词,每个汉字是一个词),各算读音键;键是空的词(比如 "he" → "")也留着,位置有用 */
     fun words(text: String): List<Word> {
@@ -28,13 +31,13 @@ object SoundKey {
             when {
                 isHan(c) -> {
                     val latin = hanToLatin?.invoke(c.toString())?.lowercase()?.filter { it in 'a'..'z' }
-                    out.add(Word(if (latin.isNullOrEmpty()) c.toString() else key(latin), i + 1))
+                    out.add(Word(if (latin.isNullOrEmpty()) c.toString() else key(latin), i + 1, i))
                     i++
                 }
                 c.isLetterOrDigit() -> {
                     val start = i
                     while (i < text.length && text[i].isLetterOrDigit() && !isHan(text[i])) i++
-                    out.add(Word(key(text.substring(start, i)), i))
+                    out.add(Word(key(text.substring(start, i)), i, start))
                 }
                 else -> i++
             }

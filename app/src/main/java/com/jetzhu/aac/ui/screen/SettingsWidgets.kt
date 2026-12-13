@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -35,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +59,7 @@ import com.jetzhu.aac.query.LLMProvider
 import com.jetzhu.aac.query.LocalLlmConfig
 import com.jetzhu.aac.query.LocalLlmEndpoint
 import com.jetzhu.aac.query.LocalLlmProvider
+import com.jetzhu.aac.query.PcModels
 import com.jetzhu.aac.stt.CloudSttProvider
 import com.jetzhu.aac.stt.WavEncoder
 import com.journeyapps.barcodescanner.ScanContract
@@ -212,6 +215,46 @@ internal fun OwnModelFields(
 ) {
     var showKey by remember { mutableStateOf(false) }
     var showLink by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    // 从电脑取模型名(jet 2026-12-12 同意):经直连码问电脑的 /v1/models,一个就填上,几个让人挑,出错不动输入框
+    val scope = rememberCoroutineScope()
+    val nowModel by rememberUpdatedState(model)
+    val nowKey by rememberUpdatedState(key)
+    val setModel by rememberUpdatedState(onModel)
+    var fetching by remember { mutableStateOf(false) }
+    var fetchNote by remember { mutableStateOf<Pair<Boolean, String>?>(null) }     // (成没成, 说什么)
+    var askReplace by remember { mutableStateOf<PcModels.Fill.AskReplace?>(null) }
+    var choose by remember { mutableStateOf<PcModels.Fill.Choose?>(null) }
+    val fetchModels: (String) -> Unit = fetch@{ codeText ->
+        val code = LinkCode.parse(codeText) ?: return@fetch
+        if (fetching) return@fetch
+        fetching = true
+        fetchNote = null
+        scope.launch {
+            val outcome = PcModels.fetch(ctx, code, nowKey.ifBlank { null })
+            fetching = false
+            when (outcome) {
+                is PcModels.Outcome.Failed -> fetchNote = false to ctx.getString(when (outcome.problem) {
+                    PcModels.Problem.UNREACHABLE -> R.string.set_local_llm_models_unreachable
+                    PcModels.Problem.NO_MODEL_SERVICE -> R.string.set_local_llm_models_no_service
+                    PcModels.Problem.NO_ANSWER -> R.string.set_local_llm_models_no_answer
+                    PcModels.Problem.REFUSED -> R.string.set_local_llm_models_refused
+                    PcModels.Problem.UNSUPPORTED -> R.string.set_local_llm_models_unsupported
+                    PcModels.Problem.BAD_REPLY -> R.string.set_local_llm_models_bad
+                    PcModels.Problem.EMPTY -> R.string.set_local_llm_models_empty
+                })
+                is PcModels.Outcome.Ok -> when (val fill = PcModels.decide(nowModel, outcome.ids)) {
+                    is PcModels.Fill.Set -> {
+                        setModel(fill.id)       // 这一页改了就存(AutoSave),不用另外存
+                        fetchNote = true to ctx.getString(R.string.set_local_llm_models_filled, fill.id)
+                    }
+                    is PcModels.Fill.Already -> fetchNote = true to ctx.getString(R.string.set_local_llm_models_already, fill.id)
+                    is PcModels.Fill.AskReplace -> askReplace = fill
+                    is PcModels.Fill.Choose -> choose = fill
+                }
+            }
+        }
+    }
     // 扫码填直连码:扫到的不是直连码时,在下面说一句(扫到的内容本身不显示、不记)
     var scanProblem by remember { mutableStateOf(false) }
     val scanPrompt = stringResource(R.string.set_local_llm_link_scan_prompt)
@@ -219,7 +262,10 @@ internal fun OwnModelFields(
         val scanned = result.contents ?: return@rememberLauncherForActivityResult      // 没扫就退出来了
         val code = LinkCodeScan.accept(scanned)
         scanProblem = code == null
-        if (code != null) onLink(code)
+        if (code != null) {
+            onLink(code)
+            if (nowModel.isBlank()) fetchModels(code)      // 有了码、还没模型名:顺手问电脑
+        }
     }
     val extraSlots = LocalLlmConfig.MAX_ADDRESSES - 1
     val more = List(extraSlots) { moreUrls.getOrElse(it) { "" } }
@@ -246,6 +292,58 @@ internal fun OwnModelFields(
         placeholder = { Text("qwen2.5:14b") },
         singleLine = true,
     )
+    // 有认得出来的直连码时:可以从电脑取模型名
+    if (remember(link) { LinkCode.parse(link) } != null) {
+        TextButton(enabled = !fetching, onClick = { fetchModels(link) }) {
+            Text(stringResource(if (fetching) R.string.set_local_llm_fetching_models else R.string.set_local_llm_fetch_models))
+        }
+    }
+    fetchNote?.let { (ok, text) ->
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+        )
+    }
+    askReplace?.let { fill ->
+        AlertDialog(
+            onDismissRequest = { askReplace = null },
+            title = { Text(stringResource(R.string.set_local_llm_models_replace_title)) },
+            text = { Text(stringResource(R.string.set_local_llm_models_replace_body, fill.current, fill.id)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    askReplace = null
+                    onModel(fill.id)
+                    fetchNote = true to ctx.getString(R.string.set_local_llm_models_filled, fill.id)
+                }) { Text(stringResource(R.string.set_local_llm_models_replace)) }
+            },
+            dismissButton = { TextButton(onClick = { askReplace = null }) { Text(stringResource(R.string.set_local_llm_models_keep)) } },
+        )
+    }
+    choose?.let { fill ->
+        AlertDialog(
+            onDismissRequest = { choose = null },
+            title = { Text(stringResource(R.string.set_local_llm_models_choose_title)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    fill.ids.forEach { id ->
+                        SettingsRadioRow(id, null, selected = id == fill.current, onClick = {
+                            choose = null
+                            onModel(id)     // 挑了就算同意换
+                            fetchNote = true to ctx.getString(R.string.set_local_llm_models_filled, id)
+                        })
+                    }
+                }
+            },
+            confirmButton = {},
+            // 原来空着时没什么可"不换"的,就是取消
+            dismissButton = {
+                TextButton(onClick = { choose = null }) {
+                    Text(stringResource(if (fill.current.isEmpty()) R.string.cancel else R.string.set_local_llm_models_keep))
+                }
+            },
+        )
+    }
     OutlinedTextField(
         value = key,
         onValueChange = onKey,
@@ -284,11 +382,12 @@ internal fun OwnModelFields(
         TextButton(onClick = { scanProblem = false; scanner.launch(LinkCodeScan.options(scanPrompt)) }) {
             Text(stringResource(R.string.set_local_llm_link_scan))
         }
-        // 已经认下了「我的电脑」:同一个设备码也能经电脑的前门用它的模型,不用再扫一次
-        val ctx = LocalContext.current
+        // 已经认下了「我的电脑」:同一个设备码也能经电脑的前门用它的模型,不用再扫一次;顺手问电脑要模型名
         val computerCode = remember { ApiKeyStore.getComputerLink(ctx) }
         if (computerCode != null && computerCode != link) {
-            TextButton(onClick = { onLink(computerCode) }) { Text(stringResource(R.string.set_local_llm_use_computer)) }
+            TextButton(onClick = { onLink(computerCode); fetchModels(computerCode) }) {
+                Text(stringResource(R.string.set_local_llm_use_computer))
+            }
         }
     }
     if (scanProblem) {
