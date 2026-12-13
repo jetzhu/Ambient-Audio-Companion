@@ -104,6 +104,8 @@ def test_bench_cli(tmp_path):
     d = json.loads(r.stdout)
     s = d["sensevoice-small"]
     assert s["sample"]["expectedPhraseFound"] is True
-    assert 0 < s["sample"]["engineRtf"] < 1 and 0 < s["synthetic"]["rtf"] < 2
+    # 长段默认用公开样本拼(复审:合成的声音量 FireRed、Qwen 偏快);没配样本时节点退到合成的,记的也是 synthetic
+    assert 0 < s["sample"]["engineRtf"] < 1 and 0 < s["long"]["rtf"] < 2
+    assert s["long"]["sample"] == ("public" if raw["service"].get("bench_sample") else "synthetic")
     assert "country" not in r.stdout.lower()
     print(f"\nbench: {json.dumps(s)}")

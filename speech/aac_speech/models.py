@@ -9,6 +9,10 @@
 SHA-256 合起来算的散列,只换了 tokens.txt 这种副文件也是新目录)。每一版代码按自己的
 `models.lock` 找自己的那个子目录,所以升级时拷进来的新模型不会盖掉现用那一版的,自测没过、退回都不受影响。
 没有这一层子目录时(开发时直接指到一个放着模型文件的目录)就用那个目录本身。
+
+文件名里可以有 `/`(Qwen 的 `tokenizer/vocab.json`):就是模型目录下面的子目录。
+`fetch` 表(从哪儿下、整包的散列)只是记录,下一轮的 `models fetch` 用;这里只读进来,别的都不看。
+还没有散列的项(`provenance = "unverified"`、`files = []`)读得进来,但 `verified` 是 False:用它的引擎不装。
 """
 from __future__ import annotations
 
@@ -34,6 +38,12 @@ class LockedModel:
     provenance: str
     files: list[LockedFile]
     main: str
+    fetch: dict | None = None
+
+    @property
+    def verified(self) -> bool:
+        """每个文件都有大小和散列(没下载过、还没算的那几项不算)。"""
+        return bool(self.files) and all(len(f.sha256) == 64 for f in self.files)
 
     @property
     def dir_id(self) -> str:
@@ -48,7 +58,7 @@ class LockedModel:
         for f in self.files:
             if f.name == self.main:
                 return f.sha256
-        return self.files[0].sha256
+        return self.files[0].sha256 if self.files else ""
 
 
 def load_lock(path: Path) -> dict[str, LockedModel]:
@@ -57,8 +67,14 @@ def load_lock(path: Path) -> dict[str, LockedModel]:
     out = {}
     for mid, m in (d.get("models") or {}).items():
         files = [LockedFile(name=x["name"], size=int(x["size"]), sha256=str(x["sha256"]).lower()) for x in m.get("files", [])]
+        for f in files:
+            parts = f.name.split("/")
+            if f.name.startswith("/") or "\\" in f.name or any(x in ("", ".", "..") for x in parts):
+                raise ValueError("models.lock: bad file name")
+        fetch = m.get("fetch")
         out[mid] = LockedModel(id=mid, source=m.get("source", ""), provenance=m.get("provenance", "unverified"),
-                               files=files, main=m.get("main", files[0].name if files else ""))
+                               files=files, main=m.get("main", files[0].name if files else ""),
+                               fetch=dict(fetch) if isinstance(fetch, dict) else None)
     return out
 
 

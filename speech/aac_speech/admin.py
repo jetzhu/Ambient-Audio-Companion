@@ -4,8 +4,9 @@
     aac-speech status                                 问正在跑的本机节点:排着多少、引擎、工作进程(只有数字)
     aac-speech enrol --local [--name 名字]            本机登记:钥匙进 data/clients.json,节点码写进 data/local-enrol.code。
                                                       只印那个文件的路径,不印钥匙也不印 token;15 分钟作废
-    aac-speech selftest [--canary]                    在临时目录里起一个一次性的节点自测;--canary 是 6.3 的金丝雀(含 kill -9)
-    aac-speech bench [--engine 名字] [--sample x.wav] [--reps N] [--seconds N] [--temp]
+    aac-speech selftest [--canary] [--require-gpu]    在临时目录里起一个一次性的节点自测;--canary 是 6.3 的金丝雀(含 kill -9)。
+                                                      要显卡的引擎没卡、显存不够时记成 notChecked(--require-gpu 才算没过)
+    aac-speech bench [--engine 名字] [--sample x.wav] [--reps N] [--seconds N] [--long-sample public|synthetic] [--temp]
                                                       量速度:公开样本一句一句地交,合成的声音拼一段长的
     aac-speech models verify                          把 models.lock 里每个文件的 SHA-256 算一遍
 
@@ -106,7 +107,8 @@ def cmd_enrol(args) -> int:
 def cmd_selftest(args) -> int:
     from . import selftest
     cfg = _cfg(args)
-    rep = selftest.run(_raw(cfg), cfg.base_dir, cfg.data_dir, canary=args.canary, keep_dir=args.keep)
+    rep = selftest.run(_raw(cfg), cfg.base_dir, cfg.data_dir, canary=args.canary, keep_dir=args.keep,
+                       require_gpu=args.require_gpu)
     print(json.dumps(rep, ensure_ascii=False, indent=1))
     return 0 if rep["ok"] else 1
 
@@ -123,7 +125,7 @@ def cmd_bench(args) -> int:
         node.start()
         url, key = node.url, node.key
     try:
-        res = asyncio.run(bench.run(url, key, args.engine, sample, args.expect, args.reps, args.seconds))
+        res = asyncio.run(bench.run(url, key, args.engine, sample, args.expect, args.reps, args.seconds, args.long_sample))
     finally:
         if node:
             node.cleanup()
@@ -194,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("selftest")
     p.add_argument("--canary", action="store_true")
     p.add_argument("--keep", action="store_true", help="留下临时目录(调试用)")
+    p.add_argument("--require-gpu", action="store_true",
+                   help="要显卡的引擎因为没卡、显存不够装不上也算没过(默认记成 notChecked,不挡安装、升级)")
     p.set_defaults(fn=cmd_selftest)
     p = sub.add_parser("bench")
     p.add_argument("--engine")
@@ -201,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--expect", help="样本里应该出现的一截字(只报有没有,不印字)")
     p.add_argument("--reps", type=int, default=5)
     p.add_argument("--seconds", type=int, default=60, help="合成的声音拼多长;0 = 不量")
+    p.add_argument("--long-sample", choices=("synthetic", "public"), default="public",
+                   help="拼长的那一段用公开样本(默认;没配样本时节点退到合成的)还是合成的声音。"
+                        "FireRed、Qwen、Whisper 在合成的声音上几乎不出字,量出来偏快,节点不拿它排序")
     p.add_argument("--temp", action="store_true", help="不连正在跑的节点,起一个一次性的")
     p.set_defaults(fn=cmd_bench)
     p = sub.add_parser("models")

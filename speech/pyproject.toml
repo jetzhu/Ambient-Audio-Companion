@@ -7,12 +7,16 @@ dependencies = ["aiohttp>=3.9"]
 
 [project.optional-dependencies]
 onnx = ["sherpa-onnx==2.0.4", "numpy>=2", "onnxruntime==1.32.0"]
+ct2 = ["faster-whisper==1.2.1", "ctranslate2==4.9.3", "numpy>=2"]
 
 [project.scripts]
 aac-speech = "aac_speech.admin:main"
 
 [tool.setuptools]
 packages = ["aac_speech", "aac_speech_proto", "aac_speech_worker", "aac_speech_worker.engines"]
+
+[tool.setuptools.package-data]
+aac_speech_proto = ["catalog.json"]      # 引擎目录;install.sh 也单独拷它
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

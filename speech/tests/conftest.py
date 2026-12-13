@@ -80,3 +80,49 @@ async def wait_for(pred, timeout: float = 20, step: float = 0.05):
 @pytest.fixture
 def raw_stub(tmp_path):
     return stub_raw(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def _restore_environ():
+    """每个测试完了把环境变量原样放回去(复审:check_cuda 直接写 os.environ 的 CUDA_VISIBLE_DEVICES,
+    monkeypatch.delenv 在变量本来没有时什么都不记,漏到后面的测试,后面起的工作进程都只看得到 1 号卡)。
+    os.environ 本身不换(子进程要从它拿环境),只在测试后改回原来的那些键和值。"""
+    before = dict(os.environ)
+    yield
+    for k in set(os.environ) - set(before):
+        del os.environ[k]
+    for k, v in before.items():
+        if os.environ.get(k) != v:
+            os.environ[k] = v
+
+
+# ---- 真模型的测试(重的):默认不跑,AAC_SPEECH_REAL_MODELS=1 才跑;模型目录不在也跳过 ----
+import os  # noqa: E402
+
+MODELS = Path("/home/eavision/Projects/AAC/asr-bench/models")
+FIRERED_DIR = Path(os.environ.get("AAC_TEST_FIRERED_DIR") or
+                   MODELS / "fire-red-asr2-int8" / "sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26")
+XASR_DIR = MODELS / "x-asr-zh-en-int8" / "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
+QWEN17_DIR = MODELS / "qwen3-asr-1.7b-q8"
+FW_SMALL_DIR = MODELS / "fw-small"
+REAL = os.environ.get("AAC_SPEECH_REAL_MODELS") == "1"
+
+
+def real_model(path: Path, *modules: str):
+    """真模型测试的标记:要 AAC_SPEECH_REAL_MODELS=1、模型目录在、这些包装着。"""
+    import importlib.util
+    missing = [m for m in modules if importlib.util.find_spec(m) is None]
+    return pytest.mark.skipif(not REAL or not Path(path).is_dir() or bool(missing),
+                              reason="真模型的测试:要 AAC_SPEECH_REAL_MODELS=1、模型目录和 " + ",".join(modules))
+
+
+def letters(text: str) -> str:
+    """只留字母和汉字、小写:比对公开样本里的那一句时不管标点、空格、大小写。"""
+    return "".join(ch for ch in (text or "").lower() if ch.isalnum())
+
+
+def jfk_pcm() -> bytes:
+    import wave
+    with wave.open(str(JFK), "rb") as wf:
+        assert (wf.getframerate(), wf.getnchannels(), wf.getsampwidth()) == (16000, 1, 2)
+        return wf.readframes(wf.getnframes())

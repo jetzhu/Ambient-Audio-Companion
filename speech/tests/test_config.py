@@ -67,7 +67,8 @@ def test_unsealed_needs_loopback_message(tmp_path):
     {"limits": {"result_ttl_s": 0}},
     {"limits": {"queued_ttl_s": -5}},
     {"limits": {"timeout_factor": -1.0}},
-    {"engines": {"asr": {"x": {"adapter": "faster_whisper", "worker": "ct2", "model": "m"}}}},
+    {"engines": {"asr": {"x": {"adapter": "whisper_cpp", "worker": "ct2", "model": "m"}}}},
+    {"engines": {"asr": {"x": {"adapter": "torch_native", "worker": "torch", "model": "m"}}}},   # 下一轮的适配器
     {"engines": {"asr": {"x": {"adapter": "sherpa_onnx", "worker": "onnx"}}}},
     {"engines": {"tts": {"k": {"adapter": "sherpa_onnx"}}}},
 ])
@@ -112,3 +113,85 @@ def test_limits_ints_accepted_for_floats(tmp_path):
     raw = stub_raw(tmp_path, timeout_base_s=5, timeout_factor=0)
     cfg = from_dict(raw, tmp_path)
     assert cfg.limits.timeout_base_s == 5 and cfg.limits.timeout_factor == 0
+
+
+# ---- 一个模型一个服务(计划 A.1、C.5、C14) ----
+def _sv(**extra) -> dict:
+    e = {"adapter": "sherpa_onnx", "worker": "onnx", "model": "m", "lock": "sensevoice-small-int8",
+         "decode": {"use_itn": True, "language": "auto", "decoding_method": "greedy_search"}}
+    e.update(extra)
+    return e
+
+
+def test_worker_runtime_live_recycle(tmp_path):
+    from aac_speech.config import from_dict
+    raw = stub_raw(tmp_path)
+    raw["workers"] = {"onnx-fire": {"runtime": "onnx", "live": False, "recycle_rss_mb": 3500}}
+    raw["engines"]["asr"]["f"] = _sv(worker="onnx-fire")
+    raw["engines"]["asr"]["w"] = {"adapter": "faster_whisper", "worker": "ct2-small", "model": "m", "lock": "x"}
+    cfg = from_dict(raw, tmp_path)
+    w = cfg.workers["onnx-fire"]
+    assert (w.runtime, w.live, w.recycle_rss_mb) == ("onnx", False, 3500)
+    assert cfg.venv_of("onnx-fire") == "onnx" and cfg.runtime_of("ct2-small") == "ct2-small"
+    assert cfg.workers["stub"].live is True and cfg.workers["stub"].recycle_rss_mb == 0
+
+
+@pytest.mark.parametrize("workers,engine", [
+    ({"Bad Name": {}}, None),
+    ({"onnx": {"live": "no"}}, None),
+    ({"onnx": {"recycle_rss_mb": -1}}, None),
+    ({"onnx": {"runtime": "../x"}}, None),
+    (None, {"files": {"model": "/etc/passwd"}}),
+    (None, {"files": {"model": "../m.onnx"}}),
+    (None, {"files": {"model": 3}}),
+    (None, {"device": "gpu"}),
+    (None, {"device": "cuda:x"}),
+    (None, {"vram_estimate_mb": -5}),
+    (None, {"decode": {"postprocess": "nope"}}),
+    (None, {"adapter": "openai_audio"}),
+])
+def test_engine_and_worker_rejected(tmp_path, workers, engine):
+    from aac_speech.config import ConfigError, from_dict
+    raw = stub_raw(tmp_path)
+    if workers:
+        raw["workers"] = workers
+    raw["engines"]["asr"]["e"] = _sv(**(engine or {}))
+    with pytest.raises(ConfigError):
+        from_dict(raw, tmp_path)
+
+
+def test_one_device_per_family_and_cuda_needs_requirements(tmp_path):
+    from aac_speech.config import ConfigError, from_dict
+    raw = stub_raw(tmp_path)
+    raw["engines"]["asr"]["a"] = _sv()
+    raw["engines"]["asr"]["b"] = _sv(device="cuda:0")
+    with pytest.raises(ConfigError, match="一种设备"):
+        from_dict(raw, tmp_path)
+    raw["engines"]["asr"]["b"]["worker"] = "onnx-gpu"
+    with pytest.raises(ConfigError, match="onnx-gpu-cuda"):   # 不写 runtime = 类名;没有 onnx-gpu-cuda.txt
+        from_dict(raw, tmp_path)
+    raw["workers"] = {"onnx-gpu": {"runtime": "onnx"}}
+    cfg = from_dict(raw, tmp_path)                       # onnx-cuda.txt 在:读得进
+    assert cfg.venv_of("onnx-gpu") == "onnx-cuda" and cfg.device_kind_of("onnx-gpu") == "cuda"
+    assert cfg.venv_of("onnx") == "onnx"
+    raw["engines"]["asr"]["w"] = {"adapter": "faster_whisper", "worker": "ct2-gpu", "model": "m", "device": "cuda:0"}
+    raw["workers"]["ct2-gpu"] = {"runtime": "ct2"}
+    with pytest.raises(ConfigError, match="ct2-cuda"):    # 显卡的 ct2 是下一轮的
+        from_dict(raw, tmp_path)
+
+
+def test_files_go_into_the_key_only_when_written(tmp_path):
+    """C14:写了 files 的引擎,文件名进引擎键;没写的(SenseVoice)引擎键跟原来一样。"""
+    from aac_speech.config import from_dict
+    from aac_speech_proto.messages import engine_key
+    raw = stub_raw(tmp_path)
+    raw["engines"]["asr"]["sensevoice-small"] = _sv()
+    raw["engines"]["asr"]["q"] = _sv(files={"decoder": "decoder.q8a4g4.onnx"}, decode={"model_type": "qwen3_asr"})
+    cfg = from_dict(raw, tmp_path)
+    sv = cfg.engines["sensevoice-small"]
+    assert sv.key_settings == sv.decode
+    k = engine_key("sensevoice-small", "c71f0ce00bec" + "0" * 52, "int8", sv.key_settings)
+    assert k.endswith("+int8+cc08")                        # 这台电脑常驻节点上的那个键
+    q = cfg.engines["q"]
+    assert q.key_settings["files"] == {"decoder": "decoder.q8a4g4.onnx"}
+    assert engine_key("q", "a" * 64, "int8", q.key_settings) != engine_key("q", "a" * 64, "int8", q.decode)

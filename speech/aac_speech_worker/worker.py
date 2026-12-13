@@ -12,6 +12,8 @@
 3. 等 `init`:装载这一类运行库的引擎,每个转一段合成的声音自测,报回哪些能用、装载花了多久。
 
 之后一条一条地算:管事的进程同时只交一条。PCM 在一块 bytearray 里,算完填零。
+每次回 `asr` 时带上这个进程现在的常驻内存(`rssMb`,Linux 读 /proc/self/statm;别的系统没有):
+管事的进程看它涨过 `recycle_rss_mb` 就在空闲时让这个进程 `exit`、再起一个(FireRed 越跑越大)。
 标准输入读到头(管事的进程没了,包括被 kill -9)就退出。
 """
 from __future__ import annotations
@@ -51,6 +53,16 @@ def _win_std_handles(keep_stderr: bool) -> None:
             k32.SetStdHandle(STD_ERROR_HANDLE, msvcrt.get_osfhandle(2))  # type: ignore[attr-defined]
     except Exception:
         pass
+
+
+def rss_mb() -> float | None:
+    """这个进程现在的常驻内存(MiB);看不到就是空。"""
+    try:
+        with open("/proc/self/statm", "rb") as f:
+            pages = int(f.read().split()[1])
+        return round(pages * os.sysconf("SC_PAGE_SIZE") / (1 << 20), 1)
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
 
 
 def lower_priority() -> bool:
@@ -139,7 +151,8 @@ def main(argv: list[str]) -> int:
                     infer_ms = int((time.monotonic() - t) * 1000)
                     for it, r in zip(head.get("items", []), res):
                         r["n"] = it["n"]
-                    reply({"op": "asr", "rid": rid, "items": res, "inferMs": infer_ms, "loadMs": load_ms})
+                    rss = getattr(eng, "fake_rss_mb", None) or rss_mb()
+                    reply({"op": "asr", "rid": rid, "items": res, "inferMs": infer_ms, "loadMs": load_ms, "rssMb": rss})
                 except EngineError as e:
                     reply({"op": "asr", "rid": rid, "error": "engine_error", "reason": e.code})
                 except Exception as e:

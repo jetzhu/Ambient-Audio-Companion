@@ -1,22 +1,28 @@
 #!/usr/bin/env bash
 # aac-speech 的安装、升级、退回(docs/speech-service-design.md 12.2、12.5)。这一版只有本机节点(用户服务,不要管理员权限)。
 #
-#   bash speech/install.sh install --user --local [--prefix DIR] [--model-src DIR] [--listen 127.0.0.1:8790]
+#   bash speech/install.sh install --user --local [--prefix DIR] [--model-src [名字=]DIR …] [--listen 127.0.0.1:8790]
 #                                  [--name this-pc] [--sample x.wav] [--no-systemd] [--start] [--python PY]
-#   bash speech/install.sh upgrade   [--prefix DIR] [--model-src DIR] [--no-systemd] [--python PY]
-#   bash speech/install.sh rollback  [--prefix DIR] [--no-systemd]
+#   bash speech/install.sh upgrade   [--prefix DIR] [--model-src [名字=]DIR …] [--no-systemd] [--python PY]
+#   bash speech/install.sh rollback  [--prefix DIR] [--no-systemd] [--restore-config]
 #   bash speech/install.sh status    [--prefix DIR] [--no-systemd]
 #   bash speech/install.sh uninstall [--prefix DIR] [--purge] [--no-systemd]
 #
 # 目录(--prefix,默认 ~/srv/aac-speech;整个 0700):
-#   releases/<版本>/code/          这一版的代码(aac_speech、aac_speech_proto、aac_speech_worker、models.lock、requirements/)
-#   releases/<版本>/venvs/         这一版自己的虚拟环境:supervisor(管事的进程),加上 speech.toml 里真配了的每类工作进程一个(onnx)
+#   releases/<版本>/code/          这一版的代码(aac_speech、aac_speech_proto(含引擎目录 catalog.json)、aac_speech_worker、
+#                                  models.lock、requirements/)
+#   releases/<版本>/venvs/         这一版自己的虚拟环境:supervisor(管事的进程),加上 speech.toml 里真配了的每套依赖一个
+#                                  (runtime:onnx、ct2…;要显卡的是 <runtime>-cuda)。几类工作进程用同一套依赖就共用一个
 #   releases/<版本>/bin/aac-speech 用这一版的代码和虚拟环境跑命令
 #   releases/<版本>/RELEASE        装完、自测过了才写;没有它的目录是没装完的,下次装时删掉
+#   releases/<版本>/speech.toml.used  自测过了的那一刻 speech.toml 的样子(0600)。speech.toml 所有版本共用,新版本的设置
+#                                  旧版本可能读不懂:rollback 先用上一版自己的代码读一遍,读不懂就不退,--restore-config 换回这一份
 #   current  -> releases/<版本>    现用的那一版;previous -> 上一版(rollback 用)
 #   bin/aac-speech                 命令的入口(转到 current)
 #   data/                          clients.json(是钥匙)、instance.json、selftest.json、bench/。0700。uninstall 不删
 #   models/<清单里的名字>/<散列>/   模型文件,从 --model-src 拷进来、按 models.lock 核过。**不下载**(12.5)。uninstall 不删
+#                                  --model-src 可以给好几次:名字=DIR(名字是 models.lock 里的那一项或引擎名)给那一项,
+#                                  光写 DIR 的给别的所有项。只拷 speech.toml 里配了的引擎用的;文件名带 / 的拷进子目录
 #                                  按清单里这一项(每个文件的名字和散列)的散列前 12 位分开放:每一版按自己的清单找自己的那份,升级拷新模型不碰现用的;
 #                                  哪一版都不用了的,删旧版本时一起删(models-prune)
 #   samples/jfk.wav                量速度、自测用的公开样本(肯尼迪 1961 年就职演说,公有领域)
@@ -24,7 +30,10 @@
 #
 # 版本 = __version__ + 代码的散列;同一份代码再装是同一个目录。升级不在原地覆盖:新版本装进新目录,在那里跑金丝雀自测
 # (selftest --canary,6.3),过了才把 current 指过去;没过就不动 current。模型也一样(见上面的 models/)。
-# rollback 之前先按上一版自己的清单核一遍模型(models verify),对不上就不退。
+# rollback 之前先用上一版自己的代码读一遍 speech.toml(读不懂就不退,说清楚是哪几块;--restore-config 换回上一版自测过的那份,
+# 现在的那份留成 speech.toml.before-rollback),再按上一版自己的清单核一遍模型(models verify),对不上就不退
+# (上一版的清单里没有的引擎只提一句:退回以后它不装,别的照常)。
+# upgrade 自测没过时也用现用那一版的代码读一遍 speech.toml:读不懂就大声说(服务下次重起就起不来)和怎么换回去。
 #
 # --no-systemd:不写、不碰任何 systemd 单元(测试装法用)。不带它时 install 写 ~/.config/systemd/user/aac-speech.service,
 # 要 --start 才 daemon-reload 并 enable --now;upgrade、rollback 只在单元是这个目录的、而且在跑时才 restart。
@@ -35,13 +44,14 @@ shopt -s inherit_errexit
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CMD="${1:-}"; shift || true
 PREFIX="$HOME/srv/aac-speech"
-MODEL_SRC=""
+MODEL_SRC=()
 LISTEN=""
 NAME=""
 SAMPLE="$HERE/../app/src/main/assets/test/jfk.wav"
 SYSTEMD=1
 START=0
 PURGE=0
+RESTORE_CFG=0
 USER_MODE=0
 LOCAL_MODE=0
 KEEP_RELEASES=3
@@ -55,13 +65,14 @@ usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) PREFIX="$2"; shift 2 ;;
-    --model-src) MODEL_SRC="$2"; shift 2 ;;
+    --model-src) MODEL_SRC+=("$2"); shift 2 ;;
     --listen) LISTEN="$2"; shift 2 ;;
     --name) NAME="$2"; shift 2 ;;
     --sample) SAMPLE="$2"; shift 2 ;;
     --no-systemd) SYSTEMD=0; shift ;;
     --start) START=1; shift ;;
     --purge) PURGE=1; shift ;;
+    --restore-config) RESTORE_CFG=1; shift ;;
     --user) USER_MODE=1; shift ;;
     --local) LOCAL_MODE=1; shift ;;
     --python) PY="$2"; shift 2 ;;
@@ -73,6 +84,21 @@ done
 umask 077
 
 abspath() { (cd "$1" && pwd -P); }
+
+abs_model_srcs() {   # --model-src 里的目录都换成绝对路径(名字=目录 的只换目录那一半)
+  local i v name dir
+  for i in "${!MODEL_SRC[@]}"; do
+    v="${MODEL_SRC[$i]}"
+    if [[ "$v" =~ ^([A-Za-z0-9][A-Za-z0-9_.-]*)=(.+)$ ]] && [ ! -d "$v" ]; then
+      name="${BASH_REMATCH[1]}"; dir="${BASH_REMATCH[2]}"
+      [ -d "$dir" ] || die "--model-src $name=$dir:没有这个目录"
+      MODEL_SRC[$i]="$name=$(abspath "$dir")"
+    else
+      [ -d "$v" ] || die "--model-src $v:没有这个目录"
+      MODEL_SRC[$i]="$(abspath "$v")"
+    fi
+  done
+}
 
 need_python() {
   [ -n "$PY" ] && [ -x "$(command -v "$PY")" ] || die "没有找到 python3.12(用 --python 指一个)"
@@ -104,13 +130,17 @@ point() {   # 原子地把 $PREFIX/$1 指到 $2
 }
 
 make_venv() {   # make_venv <目录> <requirements 文件>;只装轮子,不在这台机器上编译
-  local dir="$1" req="$2"
+  local dir="$1" req="$2" extra=() flags
+  # 依赖文件开头的 "# aac: require-hashes"(onnx-cuda.txt:不在 PyPI 上的轮子按地址 + 散列装)、"# aac: find-links https://…"
+  # 交给 uv/pip。先收进变量:帮手出错(比如不是 https)就停,不带着半截参数往下装(复审:mapfile < <(…) 不看退出码)
+  flags="$(helper req-flags --req "$req")" || die "$req 开头的 aac: 行不对(上面说了)"
+  [ -z "$flags" ] || mapfile -t extra <<< "$flags"
   if command -v uv >/dev/null 2>&1; then
     UV_PYTHON_DOWNLOADS=never uv venv --quiet --python "$PY" "$dir"
-    UV_PYTHON_DOWNLOADS=never uv pip install --quiet --only-binary :all: --python "$dir/bin/python" -r "$req"
+    UV_PYTHON_DOWNLOADS=never uv pip install --quiet --only-binary :all: --python "$dir/bin/python" "${extra[@]}" -r "$req"
   else
     "$PY" -m venv "$dir"
-    "$dir/bin/pip" install --quiet --disable-pip-version-check --only-binary=:all: -r "$req"
+    "$dir/bin/pip" install --quiet --disable-pip-version-check --only-binary=:all: "${extra[@]}" -r "$req"
   fi
 }
 
@@ -143,8 +173,8 @@ EOF
 
 check_models() {   # 按 $1(这一版的清单)核 models/;不对而给了 --model-src 就从那里拷
   local lock="$1"
-  local args=(models --config "$PREFIX/speech.toml" --lock "$lock")
-  [ -n "$MODEL_SRC" ] && args+=(--src "$MODEL_SRC")
+  local args=(models --config "$PREFIX/speech.toml" --lock "$lock") v
+  for v in "${MODEL_SRC[@]}"; do args+=(--src "$v"); done
   echo "核模型(models.lock,每个文件算 SHA-256)…"
   helper "${args[@]}"
 }
@@ -164,16 +194,19 @@ build_release() {   # 装一版到 releases/<版本>/,印出目录;已经装好�
     (cd "$HERE" && find "$d" -name '*.py' -not -path '*/__pycache__/*' -print0 \
       | xargs -0 -I{} install -D -m 0644 {} "$rel/code/{}")
   done
+  install -m 0644 "$HERE/aac_speech_proto/catalog.json" "$rel/code/aac_speech_proto/catalog.json"   # 引擎目录
   install -m 0644 "$HERE/models.lock" "$rel/code/models.lock"
   mkdir -p "$rel/code/requirements"
   install -m 0644 "$HERE"/requirements/*.txt "$rel/code/requirements/"
   echo "建虚拟环境 supervisor …" >&2
   make_venv "$rel/venvs/supervisor" "$HERE/requirements/supervisor.txt" >&2
-  while IFS=$'\t' read -r fam req; do
+  local venvs
+  venvs="$(helper families --config "$PREFIX/speech.toml" --src "$HERE")" || die "speech.toml 里的工作进程配不出虚拟环境(上面说了哪个)"
+  while IFS=$'\t' read -r fam req; do      # 一套依赖(runtime)加一种设备一个虚拟环境
     [ -n "$fam" ] || continue
     echo "建虚拟环境 $fam($(basename "$req"))…" >&2
     make_venv "$rel/venvs/$fam" "$req" >&2
-  done < <(helper families --config "$PREFIX/speech.toml" --src "$HERE")
+  done <<< "$venvs"
   write_release_bin "$rel"
   echo "$rel"
 }
@@ -187,12 +220,15 @@ import json, sys
 r = json.load(open(sys.argv[1]))
 for n in r.get("missingEngines") or []:
     print(f"  {n}: 没装上")
+for n, e in (r.get("notChecked") or {}).items():
+    print(f"  {n}: 没查({e.get('reason')}:没有那块卡或者显存不够;服务停着时跑 aac-speech selftest --canary 补上)")
 for k, e in r["engines"].items():
     print(f"  {k}: selfTest {e['selfTest']}  diskClean {e.get('diskClean')}")
 c = r["checks"]
 ok = sum(1 for k, v in c.items() if (v == 0 if k == "orphanWorkers" else v is True))
 print(f"  金丝雀命中 {r.get('canaryHits')}  检查 {ok}/{len(c)} 过(孤儿工作进程 {c.get('orphanWorkers')})")
 EOF
+    install -m 0600 "$PREFIX/speech.toml" "$rel/speech.toml.used"   # 这一版自测过的设置:rollback --restore-config 换回它
     printf 'version=%s\nselftest=ok\nat=%s\n' "$(basename "$rel")" "$(date -Is)" > "$rel/RELEASE"
     chmod 600 "$rel/RELEASE"
     return 0
@@ -202,6 +238,45 @@ EOF
   "$PY" -c 'import json,sys; r=json.load(open(sys.argv[1])); print("  没装上的引擎:", r.get("missingEngines"), " 检查:", r.get("checks"))' \
     "$rel/selftest.json" >&2 2>/dev/null || true
   return 1
+}
+
+warn_config_for_current() {   # upgrade 没过、current 没动:现用的那一版还读得懂现在的 speech.toml 吗
+  local cur rc=0
+  cur="$(readlink -f "$PREFIX/current" 2>/dev/null || true)"
+  [ -n "$cur" ] && [ -d "$cur" ] || return 0
+  helper config-check --release "$cur" --config "$PREFIX/speech.toml" || rc=$?
+  [ "$rc" = 1 ] || return 0
+  echo "注意:现用的那一版($(basename "$cur"))读不懂现在的 speech.toml(上面列了是哪几块)。" >&2
+  echo "  在跑的服务还用着它起来时读的设置,可下次重起(或者开机)就起不来。要么修好新版再 upgrade,要么把设置换回去:" >&2
+  if [ -f "$cur/speech.toml.used" ]; then
+    echo "    cp -p $PREFIX/speech.toml $PREFIX/speech.toml.new && cp -p $cur/speech.toml.used $PREFIX/speech.toml" >&2
+  else
+    echo "    手动去掉上面那几块(这一版装的时候还没有留设置的底 speech.toml.used)" >&2
+  fi
+}
+
+config_for_prev() {   # rollback 之前:上一版($1)读得懂 speech.toml 吗。CFG_PREV = 退回以后用的那份设置
+  local prev="$1" rc=0
+  CFG_PREV="$PREFIX/speech.toml"
+  helper config-check --release "$prev" --config "$PREFIX/speech.toml" || rc=$?
+  [ "$rc" = 0 ] && return 0
+  [ "$rc" = 1 ] || die "查不了上一版读不读得懂 speech.toml(上面说了为什么);没有退回"
+  if [ ! -f "$prev/speech.toml.used" ]; then
+    die "上一版读不懂现在的 speech.toml(上面列了是哪几块);没有退回。它装的时候还没有留设置的底,手动去掉那几块再 rollback"
+  fi
+  [ "$RESTORE_CFG" = 1 ] || die "上一版读不懂现在的 speech.toml(上面列了是哪几块);没有退回。
+加 --restore-config 换回上一版自测过的那份($prev/speech.toml.used;现在这份留成 speech.toml.before-rollback),或者手动去掉那几块"
+  # 放在 speech.toml 旁边(里面的相对路径 data/、models/ 按设置文件所在的目录解开);模型核过了才真的换(swap_config_for_prev)
+  CFG_PREV="$PREFIX/.speech.toml.rollback"
+  install -m 0600 "$prev/speech.toml.used" "$CFG_PREV"
+  helper config-check --release "$prev" --config "$CFG_PREV" || { rm -f "$CFG_PREV"; die "上一版自测过的那份它也读不懂了;没有退回"; }
+}
+
+swap_config_for_prev() {
+  [ "$CFG_PREV" != "$PREFIX/speech.toml" ] || return 0
+  install -m 0600 "$PREFIX/speech.toml" "$PREFIX/speech.toml.before-rollback"
+  mv -f "$CFG_PREV" "$PREFIX/speech.toml"
+  echo "speech.toml 换回了上一版自测过的那份;现在这份留在 $PREFIX/speech.toml.before-rollback"
 }
 
 switch_to() {   # current -> $1,原来的 current 记成 previous
@@ -278,7 +353,7 @@ case "$CMD" in
     [ "$USER_MODE" = 1 ] && [ "$LOCAL_MODE" = 1 ] || \
       die "这一版只做本机节点的用户服务:install --user --local(远程节点、系统用户、/opt 是 S1 以后的)"
     need_python
-    [ -z "$MODEL_SRC" ] || MODEL_SRC="$(abspath "$MODEL_SRC")"
+    abs_model_srcs
     mkdir -p "$PREFIX"; PREFIX="$(abspath "$PREFIX")"; chmod 700 "$PREFIX"
     take_lock
     [ ! -e "$PREFIX/current" ] || die "已经装过了($PREFIX/current);换代码用 upgrade"
@@ -300,7 +375,7 @@ case "$CMD" in
     ;;
   upgrade)
     need_python
-    [ -z "$MODEL_SRC" ] || MODEL_SRC="$(abspath "$MODEL_SRC")"
+    abs_model_srcs
     [ -d "$PREFIX" ] || die "没有装过:$PREFIX"
     PREFIX="$(abspath "$PREFIX")"
     take_lock
@@ -309,7 +384,7 @@ case "$CMD" in
     check_models "$HERE/models.lock"              # 新版的清单;模型变了要给 --model-src(拷进新的散列子目录,现用的不动)
     REL="$(build_release)"
     if [ "$(readlink -f "$PREFIX/current")" = "$REL" ]; then echo "已经是这一版了:$(basename "$REL")"; exit 0; fi
-    selftest_release "$REL" || exit 1
+    selftest_release "$REL" || { warn_config_for_current; exit 1; }
     write_prefix_bin
     switch_to "$REL"
     if [ "$SYSTEMD" = 1 ] && unit_is_ours; then sed -e "s#@PREFIX@#$PREFIX#g" "$HERE/aac-speech.service" > "$UNIT"; \
@@ -325,9 +400,13 @@ case "$CMD" in
     PREV="$(readlink "$PREFIX/previous" 2>/dev/null || true)"
     [ -n "$PREV" ] && [ -f "$PREV/RELEASE" ] || die "没有可以退回的上一版"
     need_python
+    echo "用上一版自己的代码读 speech.toml…"
+    config_for_prev "$PREV"
     echo "按上一版自己的清单核模型…"
-    helper models --config "$PREFIX/speech.toml" --lock "$PREV/code/models.lock" || \
-      die "上一版要的模型对不上(上面印了哪个文件);没有退回。用 upgrade --model-src 补上再试"
+    helper models --config "$CFG_PREV" --lock "$PREV/code/models.lock" --lock-missing-ok || \
+      { [ "$CFG_PREV" = "$PREFIX/speech.toml" ] || rm -f "$CFG_PREV"
+        die "上一版要的模型对不上(上面印了哪个文件);没有退回。用 upgrade --model-src 补上再试"; }
+    swap_config_for_prev
     switch_to "$PREV"                               # 现在这版成了 previous,再 rollback 一次就回来
     restart_if_running
     ;;
@@ -381,7 +460,8 @@ case "$CMD" in
     rm -rf "$PREFIX/releases" "$PREFIX/bin" "$PREFIX/samples"
     rm -f "$PREFIX/current" "$PREFIX/previous" "$PREFIX/.current.new" "$PREFIX/.previous.new"
     if [ "$PURGE" = 1 ]; then
-      rm -rf "$PREFIX/data" "$PREFIX/models" "$PREFIX/speech.toml"
+      rm -rf "$PREFIX/data" "$PREFIX/models" "$PREFIX/speech.toml" "$PREFIX/speech.toml.before-rollback" \
+        "$PREFIX/speech.toml.new" "$PREFIX/.speech.toml.rollback"
       rm -f "$PREFIX/.install.lock"
       rmdir "$PREFIX" 2>/dev/null || true
       echo "全删了(--purge):$PREFIX"

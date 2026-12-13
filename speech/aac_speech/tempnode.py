@@ -59,8 +59,8 @@ def to_toml(d: dict) -> str:
 
 
 def _is_table(k: str, v: dict, prefix: str) -> bool:
-    # decode = {...} 是行内表(一个值),别的字典是子表
-    return k != "decode"
+    # decode = {...}、files = {...} 是行内表(一个值),别的字典是子表
+    return k not in ("decode", "files")
 
 
 class TempNode:

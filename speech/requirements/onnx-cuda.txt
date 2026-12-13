@@ -1,0 +1,25 @@
+# aac: require-hashes
+# 工作进程 onnx 的显卡版:sherpa-onnx 的 CUDA 12 / cuDNN 9 轮子(不在 PyPI 上,在 k2-fsa 放在 Hugging Face 的轮子库里;
+# 目录页 https://k2-fsa.github.io/sherpa/onnx/cuda.html)。版本跟 CPU 版(onnx-cpu.txt)同一个 2.0.4。
+# 要显卡的引擎(device = "cuda:N")放在单独的一类工作进程里,runtime = "onnx",install.sh 建 venvs/onnx-cuda。
+#
+# 复审以后:**按直接地址 + SHA-256 装**,不再把 k2-fsa 的页交给 --find-links(那样整个安装里的每个包都可能从那个页来,
+# 版本也不钉)。第一行的 "aac: require-hashes" 让 install.sh 加 --require-hashes:这里的每个包(连它的依赖)都要钉死版本、
+# 带散列,漏了的装不上(而不是悄悄装 PyPI 上最新的)。
+# - 轮子的真名是 2.0.4+cuda12.cudnn9.onnxruntime1.28.2(一个整包,自带 onnxruntime 的 CUDA provider;没有单独的
+#   sherpa-onnx-core 显卡版)。散列、大小(461733303 字节,cp312)取自 Hugging Face 上这几个文件的 LFS 记录(2026-12-12)。
+# - 只有 Linux x86_64、Python 3.12–3.14 的;别的平台(Windows、aarch64)下一轮再加。
+# - **没在这台电脑上装过**(没有显卡):第一次在有显卡的机器上装时,如果 uv/pip 说轮子还要别的依赖(比如 sherpa-onnx-core),
+#   照 onnx-cpu.txt 钉上版本和散列再装。机器上要有 NVIDIA 驱动(CUDA 12、cuDNN 9 由轮子自带)。
+# - 装错了(比如装上的是 CPU 版):引擎装载时报 runtime_no_cuda;没有卡:no_gpu。都不悄悄退回 CPU。
+sherpa-onnx @ https://huggingface.co/csukuangfj2/sherpa-onnx-wheels/resolve/main/cuda/2.0.4/sherpa_onnx-2.0.4+cuda12.cudnn9.onnxruntime1.28.2-cp312-cp312-linux_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.12" \
+    --hash=sha256:5ba1282c50dab64f30bd815727c3da222d72ea66c2932862ef90bc2a3801ff21
+sherpa-onnx @ https://huggingface.co/csukuangfj2/sherpa-onnx-wheels/resolve/main/cuda/2.0.4/sherpa_onnx-2.0.4+cuda12.cudnn9.onnxruntime1.28.2-cp313-cp313-linux_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.13" \
+    --hash=sha256:6af2cf189cab51adab6539860f7800b56c0f1eb18492bdafb2809d9dafc430c6
+sherpa-onnx @ https://huggingface.co/csukuangfj2/sherpa-onnx-wheels/resolve/main/cuda/2.0.4/sherpa_onnx-2.0.4+cuda12.cudnn9.onnxruntime1.28.2-cp314-cp314-linux_x86_64.whl ; sys_platform == "linux" and platform_machine == "x86_64" and python_version == "3.14" \
+    --hash=sha256:ee215a0d07fed6e68d13f21942764704770259880a9fd507aaf2b4331841b38e
+# numpy 跟 onnx-cpu.txt 同一个版本(适配器用它);散列取自 PyPI(manylinux x86_64,cp312、cp313、cp314)
+numpy==2.5.5 \
+    --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507 \
+    --hash=sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4 \
+    --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe

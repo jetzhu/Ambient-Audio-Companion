@@ -1,7 +1,14 @@
 # 模型文件的清单(docs/speech-service-design.md 5.8、12.5)。
 # 引擎键里的"模型版本" = main 那个文件的 sha256 的前 12 位。
 # `aac-speech models verify` 把每个文件的散列算一遍;服务启动时只对大小。
-# provenance:这份散列是怎么来的。"local-only" = 在这台电脑上对已有的文件算的,没有和上游发布的散列对过。
+# provenance:这份散列是怎么来的。"local-only" = 在这台电脑上对已有的文件算的,没有和上游发布的散列对过;
+#             "upstream" = 和上游公布的散列(README、Hugging Face 的 LFS 记录)对上了;
+#             "unverified" = 还没有散列(没下载过):`files = []`,用它的引擎不装(lock_unverified),下一轮的
+#             `aac-speech models fetch --trust-first-download` 下载时才算。
+# fetch:从哪儿、怎么下(下一轮的 models fetch 用;现在只有记录,服务和 install.sh 都不下载任何东西,12.5)。
+#        kind = "tar.bz2":整包的大小、SHA-256 和包里的目录;kind = "files":每个文件的地址 = base + 文件名。
+# 文件名里可以有 "/"(Qwen 的 tokenizer/…):install.sh 拷的时候建子目录。
+# 2026-12-12 的散列都来自 asr-bench/results/2026-12-12-speed/downloads.txt(那天在这台电脑上下载时算的)。
 
 [models.sensevoice-small-int8]
 # sherpa-onnx 的 SenseVoice-Small(zh / en / ja / ko / yue),int8 量化的那一份。
@@ -11,7 +18,114 @@ source     = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja
 upstream_revision = "unverified"
 provenance = "local-only"
 main       = "model.int8.onnx"
+fetch = { kind = "files", base = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/" }
 files = [
   { name = "model.int8.onnx", size = 239233841, sha256 = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51" },
   { name = "tokens.txt",      size = 315894,    sha256 = "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc" },
 ]
+
+[models.fireredasr2-aed-int8]
+# sherpa-onnx 的 FireRedASR2-AED(中、英、方言),int8。Apache-2.0(上游 FireRedASR2S)。
+# 这台电脑上 2 线程 RTF 0.875;常驻内存 2.2 GB 以上,越跑越大。一段最多 60 秒。
+source     = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26.tar.bz2"
+upstream_revision = "2026-02-26"
+provenance = "local-only"
+main       = "encoder.int8.onnx"
+fetch = { kind = "tar.bz2", bytes = 838589068, sha256 = "43015b3f1643a5688b4821e8ed323473d38b798c4ec291471fe00df1bcfc4f1c", root = "sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26/" }
+files = [
+  { name = "encoder.int8.onnx", size = 817286833, sha256 = "54048d66b6e8f3c80ea7ce95efe794587b0fd81d7271651d0decd3803852ae82" },
+  { name = "decoder.int8.onnx", size = 417291928, sha256 = "b840ce7196ae4a14d05ae84bbf56082b6b61ccec5610fda907dddbcea37354ff" },
+  { name = "tokens.txt",        size = 79172,     sha256 = "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b" },
+]
+
+[models.xasr-zh-en-int8]
+# sherpa-onnx 的 X-ASR 中英离线 zipformer 转写器(带标点),编码器、合并器 int8,解码器 fp32。Apache-2.0。
+# bpe.model 现在用不上(热词要它),一起放着。
+source     = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03.tar.bz2"
+upstream_revision = "2026-06-03"
+provenance = "local-only"
+main       = "encoder-epoch-99-avg-1.int8.onnx"
+fetch = { kind = "tar.bz2", bytes = 136396739, sha256 = "5d02c36d7b44e886b7c8f0d8e051f8713acab96c264bb6ef9e718be39a6a2224", root = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03/" }
+files = [
+  { name = "encoder-epoch-99-avg-1.int8.onnx", size = 161015713, sha256 = "7f6aa62056efd8af9da13e0faa81cd3f284d2fb2e3b63de56fd2dfd3450910dc" },
+  { name = "decoder-epoch-99-avg-1.onnx",      size = 11309084,  sha256 = "72f47405d3c1033bebccbef82f90071e7b4ba3e71b9c986f2b74244b25723aed" },
+  { name = "joiner-epoch-99-avg-1.int8.onnx",  size = 2581422,   sha256 = "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3" },
+  { name = "tokens.txt",                       size = 58806,     sha256 = "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c" },
+  { name = "bpe.model",                        size = 119265,    sha256 = "f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f" },
+]
+
+[models."qwen3-asr-1.7b-q8"]
+# Qwen3-ASR-1.7B 的 sherpa-onnx 导出(社区:mccma),解码器只量化权重(q8a4g4)。Apache-2.0。
+# 散列和上游 README 的表、Hugging Face 的 LFS 记录都对上了。decoder.int8.onnx 的权重在旁边的 .data 里。
+source     = "https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10"
+upstream_revision = "f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24"
+provenance = "upstream"
+main       = "decoder.q8a4g4.onnx.data"
+fetch = { kind = "files", base = "https://huggingface.co/mccma/sherpa-onnx-qwen3-asr-1.7B-q8-2026-12-10/resolve/f3a7b44c355ddfa4c2ecdd571e16a2bd7c127b24/" }
+files = [
+  { name = "conv_frontend.onnx",              size = 48080441,   sha256 = "fa894a4ba53da6a4238f2a6ca0b09362e505d39cecbd646051b033e2e8d7e2fb" },
+  { name = "encoder.int8.onnx",               size = 314222162,  sha256 = "436fbd910a0c8914851e5ac1354e807be9f283d08a5da728adaa609731c41469" },
+  { name = "decoder.int8.onnx",               size = 894226,     sha256 = "3fe2fa1e02234e073802f1518dcdee52f7de71da5760aec1bedba0871b5ab385" },
+  { name = "decoder.q8a4g4.onnx.data",        size = 1939988480, sha256 = "67cc4a922100d65b77e87f0a41bf28b579cd2aa1a633625eeaa7b15c8c66ef6f" },
+  { name = "tokenizer/merges.txt",            size = 1671853,    sha256 = "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5" },
+  { name = "tokenizer/tokenizer_config.json", size = 12487,      sha256 = "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c" },
+  { name = "tokenizer/vocab.json",            size = 2776833,    sha256 = "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910" },
+]
+
+[models.faster-whisper-small]
+# Whisper small 的 CTranslate2 版(faster-whisper)。MIT。model.bin 的散列和 Hugging Face 的 LFS 记录对上了,别的是这台电脑上算的。
+source     = "https://huggingface.co/Systran/faster-whisper-small"
+upstream_revision = "unverified"
+provenance = "local-only"
+main       = "model.bin"
+fetch = { kind = "files", base = "https://huggingface.co/Systran/faster-whisper-small/resolve/main/" }
+files = [
+  { name = "model.bin",      size = 483546902, sha256 = "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671" },
+  { name = "config.json",    size = 2370,      sha256 = "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828" },
+  { name = "tokenizer.json", size = 2203239,   sha256 = "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab" },
+  { name = "vocabulary.txt", size = 459861,    sha256 = "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913" },
+]
+
+[models.faster-whisper-large-v3-turbo]
+# Whisper large-v3-turbo 的 CTranslate2 版(faster-whisper 1.2.1 把 "large-v3-turbo" 指到这个仓库)。MIT。
+source     = "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+upstream_revision = "unverified"
+provenance = "local-only"
+main       = "model.bin"
+fetch = { kind = "files", base = "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/" }
+files = [
+  { name = "model.bin",                size = 1617884929, sha256 = "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da" },
+  { name = "config.json",              size = 2263,       sha256 = "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e" },
+  { name = "preprocessor_config.json", size = 340,        sha256 = "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711" },
+  { name = "tokenizer.json",           size = 2710337,    sha256 = "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd" },
+  { name = "vocabulary.json",          size = 1068114,    sha256 = "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1" },
+]
+
+# ---- 还没有散列的(没下载过;引擎目录里标"只用假的 sherpa 测过")----
+[models.paraformer-zh-int8]
+# Paraformer 中文 large 的 sherpa-onnx 导出(2024-03-09);包里有 fp32 和 int8,只要 model.int8.onnx 和 tokens.txt。
+# 不是 sherpa-onnx-paraformer-zh-int8-2025-10-07(那个是四川话的微调)。
+source     = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-2024-03-09.tar.bz2"
+upstream_revision = "2024-03-09"
+provenance = "unverified"
+main       = "model.int8.onnx"
+fetch = { kind = "tar.bz2", bytes = 996591364, sha256 = "", root = "sherpa-onnx-paraformer-zh-2024-03-09/", want = ["model.int8.onnx", "tokens.txt"] }
+files = []
+
+[models.funasr-nano-int8]
+# Fun-ASR-Nano-2512 的 sherpa-onnx 导出,int8。包里的文件名没有公布。
+source     = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-funasr-nano-int8-2025-12-30.tar.bz2"
+upstream_revision = "2025-12-30"
+provenance = "unverified"
+main       = ""
+fetch = { kind = "tar.bz2", bytes = 841730611, sha256 = "", root = "sherpa-onnx-funasr-nano-int8-2025-12-30/" }
+files = []
+
+[models."qwen3-asr-0.6b-int8"]
+# Qwen3-ASR-0.6B 的官方 sherpa-onnx int8 包。
+source     = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2"
+upstream_revision = "2026-03-25"
+provenance = "unverified"
+main       = "decoder.int8.onnx"
+fetch = { kind = "tar.bz2", bytes = 878702423, sha256 = "", root = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/" }
+files = []

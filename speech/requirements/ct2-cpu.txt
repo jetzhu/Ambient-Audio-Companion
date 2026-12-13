@@ -1,0 +1,26 @@
+# 工作进程 ct2(CPU):faster-whisper(CTranslate2)。版本照这台电脑上做速度测试时的那一套(asr-bench/.venv,2026-12-12)。
+# 只用来跑 Whisper(faster_whisper 适配器);模型是本地目录,不从网上拉(工作进程里 HF_HUB_OFFLINE=1,还有不往外连的钩子)。
+# 显卡版(ct2-cuda.txt:另加 nvidia-cublas-cu12、nvidia-cudnn-cu12)是下一轮的。
+faster-whisper==1.2.1
+ctranslate2==4.9.3
+numpy==2.5.5
+pyyaml==6.0.4
+tokenizers==0.23.3
+huggingface_hub==2.7.0
+onnxruntime==1.32.0
+av==19.1.0
+tqdm==4.70.1
+click==8.5.1
+filelock==4.5.2
+fsspec==2026.9.0
+hf-xet==1.8.2
+httpx2==2.18.1
+httpcore2==2.18.1
+anyio==4.16.0
+h11==0.16.0
+idna==3.22
+truststore==0.10.5
+packaging==26.4
+typing_extensions==4.16.0
+flatbuffers==26.12.11
+protobuf==7.37.0

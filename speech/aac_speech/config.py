@@ -6,11 +6,18 @@
 - 暂存(6.3)这一版不做,写了 `enabled = true` 也拒绝启动,免得以为开了。
 - `[limits]` 每一项查类型和范围(写成字符串的数、负的时限都挡掉,报 ConfigError 而不是一串回溯),
   另查几样互相的关系:`queue_mb` 不小于 `max_job_mb`(不然最大的作业永远 429),`max_job_mb` 不超过管道一条消息的上限。
+
+一个模型一个服务(2026-12-12 jet:"write different model as a local services"):`[workers.<类>]` 是一个工作进程,
+大的模型各自一类(`onnx-fire` 这种),`runtime` 说它用哪一套依赖(同一套依赖的几类共用一个虚拟环境,不再装一遍 sherpa-onnx),
+`live = false` 的那一类只有 main 进程(模型只装一份,live 档不用它),`recycle_rss_mb` 是内存涨过这个数就在空闲时重起它。
+虚拟环境的名字 = runtime(CPU)或 `<runtime>-cuda`(显卡);依赖文件是 `requirements/<runtime>-<cpu|cuda>.txt`。
+要显卡的引擎(`device = "cuda…"`)而这套依赖没有 `-cuda` 的文件:读设置时就挡掉,不等到半夜装不上(计划 A.1)。
 """
 from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +25,12 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent      # speech/
 MAX_JOB_MB = 64                    # 一批交给工作进程的音频是一条管道消息,最多 64 MiB(aac_speech_proto.pipe.MAX_PAYLOAD)
 DEFAULT_LOCK = PACKAGE_ROOT / "models.lock"
-ADAPTERS = ("stub", "sherpa_onnx")
+REQUIREMENTS_DIR = PACKAGE_ROOT / "requirements"
+ADAPTERS = ("stub", "sherpa_onnx", "faster_whisper")
+# 设计里有、这一轮还没做的适配器(下一轮:PyTorch 的 FireRedASR2、Qwen3-ASR,本机模型服务器):写了就在读设置时说清楚,
+# 不让节点带着一个永远装不上的引擎起来
+PLANNED_ADAPTERS = ("torch_native", "openai_audio")
+_NAME = re.compile(r"^[a-z0-9][a-z0-9_.\-]{0,63}$")
 
 
 class ConfigError(ValueError):
@@ -69,7 +81,10 @@ class LimitsCfg:
 @dataclass
 class WorkerCfg:
     family: str
-    python: str = ""               # 这一类运行库的虚拟环境里的 python;空 = 和管事的进程同一个
+    python: str = ""               # 这一类运行库的虚拟环境里的 python;空 = 装好的版本里自己的 venvs/<runtime>,没有就和管事的进程同一个
+    runtime: str = ""              # 用哪一套依赖(requirements/<runtime>-<设备>.txt、venvs/<runtime>);空 = 类名
+    live: bool = True              # False = 只起 main,不管 limits.live_worker 怎么写(大模型只装一份)
+    recycle_rss_mb: int = 0        # 0 = 不管;否则这个进程的常驻内存涨过这个数,就在下一个空闲的时候重起它
 
 
 @dataclass
@@ -83,8 +98,24 @@ class EngineCfg:
     precision: str = "fp32"
     threads: int = 0               # 0 = 用 [limits] threads
     decode: dict = field(default_factory=dict)   # 会改变输出的设置,进引擎键
+    files: dict = field(default_factory=dict)    # 模型目录里的文件名,改默认的那几个(encoder = "…" 这种);进引擎键
     rtf_estimate: float = 1.0      # 还没量过速度时估时限用
+    vram_estimate_mb: int = 0      # 要显卡的引擎装载前看显存够不够(0 = 用目录里的估计)
     test: bool = False             # 占位引擎:只给测试和故障注入,路由器平时不用
+
+    @property
+    def device_kind(self) -> str:
+        return "cuda" if self.device.startswith("cuda") else "cpu"
+
+    @property
+    def device_index(self) -> int:
+        _, _, i = self.device.partition(":")
+        return int(i) if i.isdigit() else 0
+
+    @property
+    def key_settings(self) -> dict:
+        """进引擎键的设置:decode,加上改过的文件名(没改就不加,所以 SenseVoice 原来的键不变;计划 C14)。"""
+        return {**self.decode, "files": dict(sorted(self.files.items()))} if self.files else dict(self.decode)
 
     @property
     def is_stub(self) -> bool:
@@ -104,13 +135,27 @@ class Config:
     def data_dir(self) -> Path:
         return self.service.data_dir
 
+    def runtime_of(self, family: str) -> str:
+        w = self.workers.get(family)
+        return (w.runtime if w and w.runtime else family)
+
+    def device_kind_of(self, family: str) -> str:
+        """这一类工作进程用的设备(cpu | cuda);一类只许一种(读设置时查过)。"""
+        kinds = {e.device_kind for e in self.engines.values() if e.worker == family and not e.is_stub}
+        return kinds.pop() if kinds else "cpu"
+
+    def venv_of(self, family: str) -> str:
+        """这一类工作进程的虚拟环境叫什么:runtime(CPU),或 `<runtime>-cuda`。同一套依赖、同一种设备的几类共用一个。"""
+        rt, kind = self.runtime_of(family), self.device_kind_of(family)
+        return rt if kind == "cpu" else f"{rt}-{kind}"
+
     def worker_python(self, family: str) -> str:
         """这一类工作进程用哪个 python。设置里写了就用写的;没写时,装好的版本里有
-        `releases/<版本>/venvs/<类>/` 就用它(install.sh 的布局,12.2);都没有就回空,和管事的进程同一个。"""
+        `releases/<版本>/venvs/<venv_of(类)>/` 就用它(install.sh 的布局,12.2);都没有就回空,和管事的进程同一个。"""
         w = self.workers.get(family)
         if w and w.python:
             return w.python
-        return str(release_venv_python(family) or "")
+        return str(release_venv_python(self.venv_of(family)) or "")
 
 
 def release_venv_python(family: str) -> Path | None:
@@ -194,6 +239,7 @@ def from_dict(d: dict, base_dir: Path, path: Path | None = None) -> Config:
     workers: dict[str, WorkerCfg] = {}
     for fam, wd in (d.get("workers") or {}).items():
         workers[fam] = WorkerCfg(family=fam, **_pick(dict(wd or {}), WorkerCfg, skip=("family",)))
+        _check_worker(workers[fam])
         if workers[fam].python:
             workers[fam].python = str(_path(base_dir, workers[fam].python))
 
@@ -202,21 +248,77 @@ def from_dict(d: dict, base_dir: Path, path: Path | None = None) -> Config:
         ed = dict(ed or {})
         model = _path(base_dir, ed.pop("model", None))
         e = EngineCfg(name=name, model=model, **_pick(ed, EngineCfg, skip=("name", "model")))
+        if e.adapter in PLANNED_ADAPTERS:
+            raise ConfigError(f"引擎 {name}:适配器 {e.adapter} 是下一轮的,这一版还没有")
         if e.adapter not in ADAPTERS:
             raise ConfigError(f"引擎 {name}:不认识的适配器 {e.adapter}")
+        if not isinstance(e.worker, str) or not _NAME.match(e.worker):
+            raise ConfigError(f"引擎 {name}:worker 要是小写字母、数字、- 和 _")
         if e.adapter == "stub":
             e.test = True
         elif e.model is None:
             raise ConfigError(f"引擎 {name}:没有写 model")
-        if not isinstance(e.decode, dict):
-            raise ConfigError(f"引擎 {name}:decode 要是一张表")
+        _check_engine(e)
         if e.threads <= 0:
             e.threads = lim.threads
         workers.setdefault(e.worker, WorkerCfg(family=e.worker))
         engines[name] = e
     if (d.get("engines") or {}).get("tts"):
         raise ConfigError("合成(engines.tts)这一版还没有做(S12)")
-    return Config(service=svc, limits=lim, workers=workers, engines=engines, base_dir=base_dir, path=path)
+    cfg = Config(service=svc, limits=lim, workers=workers, engines=engines, base_dir=base_dir, path=path)
+    _check_families(cfg)
+    return cfg
+
+
+def _check_worker(w: WorkerCfg) -> None:
+    if not _NAME.match(w.family):
+        raise ConfigError(f"工作进程 {w.family}:名字只许小写字母、数字、- 和 _")
+    if not isinstance(w.python, str) or not isinstance(w.runtime, str):
+        raise ConfigError(f"工作进程 {w.family}:python、runtime 要是字符串")
+    if w.runtime and not _NAME.match(w.runtime):
+        raise ConfigError(f"工作进程 {w.family}:runtime 只许小写字母、数字、- 和 _")
+    if not isinstance(w.live, bool):
+        raise ConfigError(f"工作进程 {w.family}:live 要是 true 或 false")
+    if not isinstance(w.recycle_rss_mb, int) or isinstance(w.recycle_rss_mb, bool) or w.recycle_rss_mb < 0:
+        raise ConfigError(f"工作进程 {w.family}:recycle_rss_mb 要是不小于 0 的整数")
+
+
+def _check_engine(e: EngineCfg) -> None:
+    n = e.name
+    if not isinstance(e.decode, dict):
+        raise ConfigError(f"引擎 {n}:decode 要是一张表")
+    if not isinstance(e.files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in e.files.items()):
+        raise ConfigError(f"引擎 {n}:files 要是一张 名字 = \"文件\" 的表")
+    for v in e.files.values():          # 只许模型目录里面的相对路径
+        parts = v.replace("\\", "/").split("/")
+        if not v or v.startswith("/") or ":" in v or any(p in ("", ".", "..") for p in parts):
+            raise ConfigError(f"引擎 {n}:files 里只许模型目录里的相对路径")
+    if not isinstance(e.device, str) or not re.match(r"^(cpu|cuda(:[0-9]+)?)$", e.device):
+        raise ConfigError(f"引擎 {n}:device 只能是 cpu、cuda 或 cuda:<编号>")
+    for k in ("threads", "vram_estimate_mb"):
+        v = getattr(e, k)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            raise ConfigError(f"引擎 {n}:{k} 要是不小于 0 的整数")
+    if not isinstance(e.rtf_estimate, (int, float)) or isinstance(e.rtf_estimate, bool) or e.rtf_estimate <= 0:
+        raise ConfigError(f"引擎 {n}:rtf_estimate 要大于 0")
+    pp = e.decode.get("postprocess")
+    if pp is not None:
+        from aac_speech_worker.engines.textfix import RULES
+        if pp not in RULES:
+            raise ConfigError(f"引擎 {n}:不认识的 postprocess {pp}")
+
+
+def _check_families(cfg: Config) -> None:
+    """一类工作进程只用一种设备;要显卡的引擎,它那套依赖要有 `-cuda` 的依赖文件。"""
+    for fam in cfg.workers:
+        kinds = {e.device_kind for e in cfg.engines.values() if e.worker == fam and not e.is_stub}
+        if len(kinds) > 1:
+            raise ConfigError(f"工作进程 {fam}:一类里只能用一种设备(cpu 和 cuda 分成两类)")
+        if "cuda" in kinds:
+            rt = cfg.runtime_of(fam)
+            if not (REQUIREMENTS_DIR / f"{rt}-cuda.txt").is_file():
+                names = ", ".join(sorted(e.name for e in cfg.engines.values() if e.worker == fam))
+                raise ConfigError(f"引擎 {names} 要显卡,但 runtime {rt} 没有 CUDA 的依赖文件(requirements/{rt}-cuda.txt)")
 
 
 def _check_limits(lim: LimitsCfg) -> None:

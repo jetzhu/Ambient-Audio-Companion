@@ -34,8 +34,22 @@ timeout_factor = 4.0
 [spool]
 enabled = false                     # 默认什么内容都不落盘(6.3);这一版也没有做暂存
 
-[workers.onnx]
-# python = "venvs/onnx-cpu/bin/python"   # 这一类运行库自己的虚拟环境;不写 = 和管事的进程同一个
+# ---- 工作进程:一类一个进程(一个模型一个本机服务)----
+# runtime:用哪一套依赖(requirements/<runtime>-cpu.txt 或 -cuda.txt);几类用同一套就共用一个虚拟环境。不写 = 类名。
+# live = false:只起 main,不起只做 live 的常驻进程(大模型只装一份;limits.live_worker 管不到它)。
+# recycle_rss_mb:常驻内存涨过这个数(MiB),做完手上那一批就换一个新进程(0 = 不管)。
+
+[workers.onnx]                       # SenseVoice:main + live(手机要字时用 live 那个)
+# python = "venvs/onnx/bin/python"   # 这一类运行库自己的虚拟环境;不写 = 用这一版自己的 venvs/<runtime>
+
+[workers.onnx-fire]
+runtime = "onnx"                     # 同一套 sherpa-onnx 依赖,另起一个进程(一个模型一个服务)
+live = false                         # 只有 main:2.2 GB 的模型只装一份;live 档不用它
+recycle_rss_mb = 3500                # FireRed 越跑越大(15 分钟 2,151 → 2,286 MiB)
+
+# ---- 引擎:表名就是引擎的编号(= 引擎目录 aac_speech_proto/catalog.json 里的 id = 归档里的 pc/<编号>)----
+# 这台电脑:SenseVoice 给手机当场要字(live),FireRedASR2-AED 给电脑重转归档(2026-12-12 jet 定的)。两个都 2 线程;
+# 单元的 CPUQuota=200%,手机要字时两个分两个核,live 做完 20 秒内 FireRed 不起新的一段。
 
 [engines.asr.sensevoice-small]
 adapter   = "sherpa_onnx"
@@ -47,6 +61,64 @@ precision = "int8"
 threads   = 2
 decode    = { use_itn = true, language = "auto", decoding_method = "greedy_search" }   # 会改变输出的设置;进引擎键
 rtf_estimate = 0.15                 # 还没量过时估时限用(2026-12-12 在这台电脑上 4 线程量的是 0.084)
+
+[engines.asr.fireredasr2-aed-int8]
+adapter   = "sherpa_onnx"
+worker    = "onnx-fire"
+model     = "/home/eavision/Projects/AAC/asr-bench/models/fire-red-asr2-int8/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26"
+lock      = "fireredasr2-aed-int8"
+device    = "cpu"
+precision = "int8"
+threads   = 2
+decode    = { model_type = "fire_red_asr", decoding_method = "greedy_search", postprocess = "en-case-1" }
+rtf_estimate = 1.0                  # 量过以前估时限用;这台电脑量的是 0.875(2 线程)
+
+# ---- 别的硬件上可以换成或者加上这些(引擎目录里有每个的说明;模型用 install.sh --model-src 名字=目录 拷进来)----
+# X-ASR 中英(快,和 SenseVoice 差不多;可以放进 onnx 那一类):
+# [engines.asr.xasr-zh-en]
+# adapter = "sherpa_onnx"
+# worker  = "onnx"
+# model   = "models/xasr-zh-en-int8"
+# lock    = "xasr-zh-en-int8"
+# precision = "int8"
+# decode  = { model_type = "transducer", decoding_method = "greedy_search", postprocess = "xasr-punct-1" }
+#
+# Qwen3-ASR-1.7B(权重 q8,CPU;4 GB 以上内存,这台电脑上比实时慢):自己一类
+# [workers.onnx-qwen17]
+# runtime = "onnx"
+# live = false
+# recycle_rss_mb = 6000
+# [engines.asr."qwen3-asr-1.7b-q8"]
+# adapter = "sherpa_onnx"
+# worker  = "onnx-qwen17"
+# model   = "models/qwen3-asr-1.7b-q8"
+# lock    = "qwen3-asr-1.7b-q8"
+# precision = "q8"
+# decode  = { model_type = "qwen3_asr", max_total_len = 1024, max_new_tokens = 512 }
+# rtf_estimate = 1.5
+#
+# 有 NVIDIA 显卡:sherpa 的引擎放进一类 device = "cuda:0" 的工作进程(依赖是 requirements/onnx-cuda.txt,
+# install.sh 建 venvs/onnx-cuda);没有卡时这个引擎报 needs_gpu,别的照常。
+# [workers.onnx-gpu]
+# runtime = "onnx"
+# live = false
+# [engines.asr.fireredasr2-aed-int8]
+# worker = "onnx-gpu"
+# device = "cuda:0"
+# vram_estimate_mb = 3000            # 装之前看显存够不够(× 1.1)
+# …(别的照上面)
+#
+# Whisper(faster-whisper,CPU;英文为主的人用;要 requirements/ct2-cpu.txt 那一套):
+# [workers.ct2-whisper-small]
+# runtime = "ct2"
+# live = false
+# [engines.asr.whisper-small-int8]
+# adapter = "faster_whisper"
+# worker  = "ct2-whisper-small"
+# model   = "models/faster-whisper-small"
+# lock    = "faster-whisper-small"
+# precision = "int8"
+# decode  = { beam_size = 5 }
 
 # 占位引擎:只给测试和故障注入用,不是转写;capabilities 里标 test = true,路由器平时不用
 # [engines.asr.stub]

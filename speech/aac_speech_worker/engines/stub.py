@@ -14,6 +14,8 @@
 - `print`:把热词打印到 `sys.stdout`、`sys.stderr`,再用 `os.write` 直接写描述符 1 和 2 —— 测 13.2 的
   "引擎自己打印的东西一律丢掉":作业照样要成(没写进回话的管道),日志里也不许有。
 - `leakTmp`:把热词写进 `TMPDIR` 里的一个文件,不删 —— 测金丝雀搜得到工作进程临时目录里留下的东西(反过来验金丝雀)。
+- `rssMb`:让工作进程报这么多的常驻内存(测"内存涨过 recycle_rss_mb 就在空闲时重起")。
+引擎设置的 decode 里还可以写 `maxItemSec`(报给 capabilities 的一段最长几秒;测按引擎的上限)。
 """
 from __future__ import annotations
 
@@ -29,9 +31,13 @@ from .base import AsrEngine, EngineError, empty_result
 class StubEngine(AsrEngine):
     adapter = "stub"
 
+    fake_rss_mb = None
+
     def info(self) -> dict:
         d = super().info()
         d.update({"langs": ["zh", "en"], "codeSwitch": True, "test": True})
+        if isinstance(self.decode.get("maxItemSec"), int):
+            d["maxItemSec"] = self.decode["maxItemSec"]
         return d
 
     def load(self) -> None:
@@ -40,6 +46,7 @@ class StubEngine(AsrEngine):
     def transcribe_pcm16(self, items: list[memoryview], opts: dict) -> list[dict]:
         cfg = dict(self.decode)
         cfg.update(opts.get("stub") or {})
+        self.fake_rss_mb = cfg.get("rssMb")
         out = []
         for mv in items:
             if cfg.get("delayMs"):

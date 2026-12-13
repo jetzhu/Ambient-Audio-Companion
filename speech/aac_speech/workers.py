@@ -9,6 +9,8 @@
   (复审:原来杀了以后它还是 `ready`,下一批交过去,无辜的作业跟着 engine_error)。
 - **工作进程死了**:它手上那一批的作业记成 engine_error,管事的进程照常答探活;隔一会儿重起它(0.5 秒起,每次翻倍,最长 30 秒;
   活过 60 秒的,下一次从头算)。重起期间它带的引擎回 503 engine_unavailable。
+- **内存涨大了换一个**(`recycle_rss_mb`):做完手上那一批,管事的进程发 `exit`,等它退,再起一个新的。
+  这不是出错:不记 worker_died、不走重起的退避,`recycles` 加一;换的这几秒里 `recycling` 为真,它的引擎照样收作业。
 """
 from __future__ import annotations
 
@@ -58,6 +60,11 @@ class WorkerHandle:
         self._reader: asyncio.Task | None = None
         self._write_lock = asyncio.Lock()
         self.on_death = None                  # 回调:管事的进程安排重起
+        self.recycle_rss_mb = 0               # 0 = 不管
+        self.recycle_wanted = False
+        self.recycling = False
+        self.recycles = 0
+        self.rss_mb: float | None = None      # 最近一次回话里报的常驻内存
 
     @property
     def label(self) -> str:
@@ -114,6 +121,7 @@ class WorkerHandle:
             self.state = DEAD
             raise WorkerDied("init")
         self.report = rep.get("engines", {})
+        self.recycle_wanted = False
         self.loaded = {n: bool(r.get("loaded")) for n, r in self.report.items()}
         self.guard = rep.get("guard", {})
         self.state = READY
@@ -151,9 +159,10 @@ class WorkerHandle:
             if not fut.done():
                 fut.set_exception(WorkerDied("died"))
         if was != DEAD:
-            log.warn("worker_died", worker=self.label, pid=self.pid, code=code)
+            if not self.recycling:
+                log.warn("worker_died", worker=self.label, pid=self.pid, code=code)
             remove_tree(self.tmpdir)
-        if was in (READY, KILLING) and self.on_death:      # 启动途中死的,由起它的那一方安排重起
+        if was in (READY, KILLING) and self.on_death and not self.recycling:   # 启动途中死的,由起它的那一方安排重起
             self.on_death(self)
 
     async def call(self, head: dict, payload=b"", timeout: float | None = None, expect: str | None = None) -> dict:
@@ -180,6 +189,34 @@ class WorkerHandle:
             return await asyncio.wait_for(fut, timeout)
         finally:
             self._pending.pop(rid, None)
+
+    async def recycle(self) -> None:
+        """让它自己退(`exit`),等它退干净,再起一个新的。起不来抛 WorkerDied(由管事的进程走重起的老路)。
+        管事的进程在决定换的那一刻(一批做完的同一步里)就已经记上 recycling,派活不会再选它,所以这时它手上没有作业;
+        这里再记一次只是保险。"""
+        self.recycling = True
+        try:
+            if self.proc and self.proc.stdin and self.proc.returncode is None:
+                try:
+                    parts = pipe.pack({"op": "exit", "rid": 0})
+                    async with self._write_lock:
+                        for part in parts:
+                            if len(part):
+                                self.proc.stdin.write(part)
+                        await self.proc.stdin.drain()
+                except (ConnectionError, OSError):
+                    pass
+                try:
+                    await asyncio.wait_for(self.proc.wait(), 15)
+                except asyncio.TimeoutError:
+                    self.kill()
+                    await asyncio.wait_for(self.proc.wait(), 5)
+            if self._reader and not self._reader.done():
+                await asyncio.wait({self._reader}, timeout=5)
+            self.recycles += 1
+            await self.start()
+        finally:
+            self.recycling = False
 
     def kill(self) -> None:
         if self.proc and self.proc.returncode is None:

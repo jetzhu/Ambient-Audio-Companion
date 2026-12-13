@@ -33,6 +33,11 @@ from .localclient import LocalClient
 from .tempnode import TempNode
 
 STUB_NAME = "selftest-stub"
+# 要显卡的引擎在一次性节点里装不上的这两种原因,默认记成"没查"(notChecked),不算没装上(复审):
+# - no_gpu:这台机器没有那块卡(节点照样跑别的引擎,设计如此);
+# - vram_short:升级时常驻的那个节点还开着、占着同一个模型的显存,一次性节点看到的剩余显存只有一半。
+# 带 --require-gpu 才算没装上。没查的引擎 selftest.json 里原来的记录不动(diskClean 照旧),报告里 diskClean 是 not_checked。
+GPU_REASONS = ("no_gpu", "vram_short")
 
 
 def _sample_pcm(raw: dict, base_dir: Path) -> bytes:
@@ -128,6 +133,10 @@ async def _run(node: TempNode, canary: bool, phrase: str, marker: bytes, sample:
         caps = (await c.capabilities()).data
         engines = [e for e in caps["asr"] if not e["test"]]
         stub = next((e for e in caps["asr"] if e["id"] == STUB_NAME), None)
+        # 因为显卡没装上的(这台没有那块卡、显存不够):记下来,run() 里按 require_gpu 决定算不算没装上
+        for row in (await c.status()).data.get("engines", []):
+            if not row.get("ok") and row.get("reason") in GPU_REASONS:
+                report["notChecked"][row["id"]] = {"key": row.get("key"), "reason": row["reason"]}
         content = {"lang": "auto", "context": {"hotwords": [phrase]}}
         half = (len(sample) // 4) * 2
         marked = sample[:half] + marker + sample[half + len(marker):]
@@ -260,9 +269,10 @@ def scan_names(root: Path, since: float, phrase: str, limit: int = 20000) -> lis
 
 
 def run(raw: dict, base_dir: Path, data_dir: Path | None, canary: bool, keep_dir: bool = False,
-        stub_decode: dict | None = None) -> dict:
+        stub_decode: dict | None = None, require_gpu: bool = False) -> dict:
     """跑一遍;回只有数字和引擎键的报告。canary 跑完且 data_dir 给了时,把结果写进 data_dir/selftest.json。
-    stub_decode:给占位引擎的故障注入(只给测试用,比如 `{"leakTmp": True}` 反过来验金丝雀)。"""
+    stub_decode:给占位引擎的故障注入(只给测试用,比如 `{"leakTmp": True}` 反过来验金丝雀)。
+    require_gpu:要显卡的引擎因为没卡、显存不够没装上,也算没装上(默认只记成 notChecked)。"""
     raw = json.loads(json.dumps(raw))
     asr = raw.setdefault("engines", {}).setdefault("asr", {})
     asr[STUB_NAME] = {"adapter": "stub", "worker": "selftest-stub"}
@@ -274,7 +284,7 @@ def run(raw: dict, base_dir: Path, data_dir: Path | None, canary: bool, keep_dir
     sample = _sample_pcm(raw, base_dir)
     started = time.time()
     node = TempNode(raw, base_dir)
-    report: dict = {"engines": {}, "checks": {}, "at": now_ms(), "canary": canary}
+    report: dict = {"engines": {}, "checks": {}, "notChecked": {}, "at": now_ms(), "canary": canary}
     texts: list[str] = []
     mid_hits: list[str] = []
     try:
@@ -296,7 +306,10 @@ def run(raw: dict, base_dir: Path, data_dir: Path | None, canary: bool, keep_dir
     # 这种也算没过,不然 install.sh 会把一个一个引擎都没有的版本当成好的换上去。
     want = sorted(n for n, e in asr.items() if n != STUB_NAME and e.get("adapter") != "stub")
     got = {e["name"] for e in report["engines"].values() if e["selfTest"] == "ok"}
-    report["missingEngines"] = [n for n in want if n not in got]
+    skipped = set() if require_gpu else set(report["notChecked"])
+    report["missingEngines"] = [n for n in want if n not in got and n not in skipped]
+    for n, rec in report["notChecked"].items():
+        rec["diskClean"] = "not_checked"
     ok = not report["missingEngines"] and all(e["selfTest"] == "ok" for e in report["engines"].values())
     if canary:
         ok = ok and report.get("canaryHits") == 0 and report["checks"].get("orphanWorkers", 0) == 0 \
