@@ -586,7 +586,8 @@ def cmd_repass(args, data_dir: Path) -> int:
         _say(f"重转:{st.get('state')}{'(' + str(st.get('reason')) + ')' if st.get('reason') else ''},引擎 {st.get('engine') or '没选'};"
              f"今天 {b.get('day')} 用了 {round((b.get('usedMs') or 0) / 3_600_000, 2)}/{b.get('hoursPerDay')} 小时,"
              f"作业 {b.get('jobs', 0)} 个、段 {b.get('items', 0)} 个,新开了 {b.get('batchesOpened', 0)} 天;"
-             f"可疑 {round(100 * (st.get('suspicious') or {}).get('share', 0), 1)} %(最近 {(st.get('suspicious') or {}).get('items', 0)} 段);"
+             f"可疑 {round(100 * (st.get('suspicious') or {}).get('share', 0), 1)} %(最近 {(st.get('suspicious') or {}).get('items', 0)} 段"
+             f"{';原因 ' + ','.join(f'{k}={v}' for k, v in sorted(((st.get('suspicious') or {}).get('why') or {}).items())) if ((st.get('suspicious') or {}).get('why')) else ''});"
              f"这份是 {_ago(st.get('at'))} 写的")
         names = {p.get("id"): p.get("name") for p in _people(data_dir)}
         for pid, pr in (st.get("people") or {}).items():

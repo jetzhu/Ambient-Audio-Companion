@@ -65,6 +65,15 @@ ABSENT_MAX = 2                   # 同一条采集连着这么多次节点不在
 COMMAND_OPS = ("redo", "retry", "revert", "resume", "align")
 
 
+def _why_text(codes: list[str]) -> str:
+    """可疑原因的代码和次数,接在日志的「可疑 N」后面:(collapse_short=2,en_runon=1);没有就空。"""
+    if not codes:
+        return ""
+    c: dict[str, int] = {}
+    for x in codes:
+        c[x] = c.get(x, 0) + 1
+    return "(" + ",".join(f"{k}={v}" for k, v in sorted(c.items())) + ")"
+
 class _Stop(Exception):
     """这一条先不做了(节点停了这一档、音频换了):回到 pending,不算失败。code 是代码。"""
 
@@ -82,7 +91,7 @@ class Budget:
 
     def __init__(self, path: Path):
         self.path = path
-        self.d = {"day": "", "usedMs": 0, "jobs": 0, "items": 0, "batchesOpened": 0, "marked": 0, "suspicious": {}}
+        self.d = {"day": "", "usedMs": 0, "jobs": 0, "items": 0, "batchesOpened": 0, "marked": 0, "suspicious": {}, "why": {}}
         try:
             v = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(v, dict):
@@ -102,6 +111,15 @@ class Budget:
     def flag(self, engine: str, flags: list[bool]) -> None:
         s = (self.d["suspicious"].get(engine) or "") + "".join("1" if f else "0" for f in flags)
         self.d["suspicious"][engine] = s[-SUSPICIOUS_WINDOW:]
+
+    def note_why(self, engine: str, codes: list[str]) -> None:
+        """可疑的原因(sanity 的代码)按引擎累计,只有代码和次数;resume 不清它,好看出是哪一条卡住的。"""
+        w = self.d["why"].setdefault(engine, {})
+        for c in codes:
+            w[c] = int(w.get(c, 0)) + 1
+
+    def why(self, engine: str) -> dict:
+        return dict(self.d["why"].get(engine) or {})
 
     def share(self, engine: str) -> tuple[float, int]:
         s = self.d["suspicious"].get(engine) or ""
@@ -300,7 +318,7 @@ class RepassWorker:
              "budget": {"day": self.budget.d["day"], "usedMs": self.budget.d["usedMs"], "jobs": self.budget.d["jobs"],
                         "items": self.budget.d["items"], "batchesOpened": self.budget.d["batchesOpened"],
                         "hoursPerDay": pol.repass["hoursPerDay"]},
-             "suspicious": {"share": round(share, 4), "items": n}, "people": people}
+             "suspicious": {"share": round(share, 4), "items": n, "why": self.budget.why(eng) if eng else {}}, "people": people}
         try:
             (self.data_dir / "speech").mkdir(parents=True, exist_ok=True, mode=0o700)
             _write_private(self.data_dir / "speech" / "repass-status.json", json.dumps(d) + "\n")
@@ -470,6 +488,7 @@ class RepassWorker:
             results: list[dict] = []
             suspicious = 0
             flags: list[bool] = []
+            whys: list[str] = []
             if plan.items:
                 texts = await self._transcribe(pid, arch, inp, plan, ns, key, rtf, max_item_s, lane, qprio, params, owned, stat)
                 for i, it in enumerate(plan.items):
@@ -480,11 +499,14 @@ class RepassWorker:
                     flags.append(why is not None)
                     if why is not None:
                         suspicious += 1
+                        whys.append(why)
                         continue
                     results.append({"startMs": it.start_ms, "endMs": it.end_ms, "text": text, "lo": it.lo, "hi": it.hi,
                                     "carry": list(it.carry) if it.carry else None})
             if flags:
                 self.budget.flag(engine_id, flags)
+            if whys:
+                self.budget.note_why(engine_id, whys)
             if pid in self.blocked or pid not in self.registry.people:
                 return
             if await asyncio.to_thread(self.archives.open_existing, pid) is not arch:
@@ -492,9 +514,9 @@ class RepassWorker:
             wr = await asyncio.to_thread(arch.write_pc_segments, cid, inp.audio_sha256, inp.spans_hash, results,
                                          engine_id, key, ns.rec.id, wk, plan.speech_ms, suspicious, self.clock(), prev_ref)
             self._absent.pop(cid, None)
-            log.info("重转 %s/%s:%s,句 %d、段 %d、作业 %d、改 %d、留 %d、扔 %d、可疑 %d、跳过 %s、音频 %d ms、节点 %d ms、用时 %d ms",
+            log.info("重转 %s/%s:%s,句 %d、段 %d、作业 %d、改 %d、留 %d、扔 %d、可疑 %d%s、跳过 %s、音频 %d ms、节点 %d ms、用时 %d ms",
                      pid[:8], cid[:8], wr["outcome"], len(inp.sentences), stat["items"], stat["jobs"], wr["changed"], wr["kept"],
-                     wr["dropped"], suspicious, ",".join(f"{k}={v}" for k, v in plan.skipped.items() if v) or "0", plan.speech_ms,
+                     wr["dropped"], suspicious, _why_text(whys), ",".join(f"{k}={v}" for k, v in plan.skipped.items() if v) or "0", plan.speech_ms,
                      stat["infer"], int((time.monotonic() - t0) * 1000))
             if wr["changed"] and self.notes_kick is not None:
                 self.notes_kick()

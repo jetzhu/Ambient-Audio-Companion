@@ -45,6 +45,10 @@ CANARY = "金丝雀暗号七七"                # 手机的字里有它:日志�
 PC_CANARY = "电脑听到的话"               # 假节点回的字里有它
 
 
+def sanity_codes() -> set[str]:
+    return {"too_fast", "repeat", "empty", "collapse", "collapse_short", "en_runon"}
+
+
 def check(what: str, ok: bool) -> None:
     global passed
     if not ok:
@@ -634,6 +638,14 @@ async def _worker(node: FakeNode, trap: LogTrap) -> None:
     s5 = a.segments("w5")[0]
     check("塌了(collapse_short):不写,记成可疑", not s5.get("qwenText") and ledger(a, "w5")["suspicious"] == 1
           and ledger(a, "w5")["state"] == "done")
+    whys = [W.w.budget.why(e) for e in W.w.budget.d["why"]]
+    flagged = sum(v.count("1") for v in W.w.budget.d["suspicious"].values())
+    check("可疑的原因按代码记了数(只有代码和次数,和可疑的段数一样多)", flagged >= 1
+          and sum(sum(w.values()) for w in whys) == flagged and all(k in sanity_codes() for w in whys for k in w)
+          and all(isinstance(k, str) and isinstance(v, int) for w in whys for k, v in w.items()))
+    W.w._write_status(Policy.load(W.d))
+    st_why = json.loads((Path(W.d) / "speech" / "repass-status.json").read_text()).get("suspicious", {}).get("why")
+    check("状态文件里有可疑原因(只有代码)", isinstance(st_why, dict) and all(CANARY not in k for k in st_why))
     node.transcribe_fn = text_from_audio
 
     # 旧的一天:开批、走 bulk;节点用电池停了 bulk
