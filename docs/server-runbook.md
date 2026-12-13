@@ -349,6 +349,52 @@ What the `reason` in a `503` (front door log: `/v1/transcribe … → 503 <reaso
 
 A busy node is not a 503: when the node keeps answering busy, or a request waits 120 s in the front door for a free node slot, the phone gets `429 busy` with `Retry-After` and tries again later. `aac speech status` counts these under "429".
 
+## 6b. Archive re-pass (the PC re-transcribes recorded speech)
+
+The front door can take each recording's audio from the archive and send the parts where the phone heard speech to the local node
+again, with a stronger engine (on this PC: FireRedASR2-AED int8). The result is stored next to the phone's text (`qwenText`,
+`qwenEngine = pc/<engine>`). The phone's own first pass (`text`) is never changed. It is **off** until someone picks an engine,
+on the web page or here. Design: `docs/speech-service-design.md` §23.
+
+Settings live in `data/speech/policy.json` (0600, numbers and engine names only). Change them with the command, not by hand.
+The front door reads the file again within a minute, and no restart is needed:
+
+```bash
+aac speech engines                                        # engines in the catalog, as each node sees them (speed, usable or not)
+aac speech policy set repass.engine=fireredasr2-aed-int8 repass.enabled=true
+aac speech policy set repass.hoursPerDay=10               # node hours per day for archive work (0.5–24), on mains only
+aac speech policy set repass.padMs=2000                   # extra audio before/after each sentence (0–3000), stops halfway to the next sentence
+aac speech policy set repass.members=<member id> repass.days=1   # try it on one person and the last day first
+aac speech policy show
+aac speech admins add <member>                            # who may change these on the web page (after re-confirming)
+```
+
+Watching and steering it:
+
+```bash
+aac speech repass status            # state, today's budget, per person: captures done/pending/failed, days, changed/kept/suspicious
+aac speech repass estimate          # hours of speech per day the current settings would send (reads only timestamps)
+aac speech repass pause             # stops after the capture in hand; `resume` continues (and clears a "suspicious_rate" stop)
+aac speech repass retry             # failed captures (6 failures) back to the queue
+aac speech repass redo --engine <id> [--days N]     # do finished captures again (e.g. after changing padMs)
+aac speech repass revert --engine <id> --yes        # take back everything that engine wrote (the previous version comes back)
+aac speech repass align --sample 20                 # checks that phone sentence times line up with the audio (offset in ms)
+```
+
+- `retry`, `redo`, `revert` and `align` are carried out by the front door itself. They need its key to the archives. The command waits up to
+  30 s for the result. If the front door is not running, the command is done when it next starts.
+- Order: today and yesterday first, then older days, newest first. At most 5 older days are opened per day (`repass.bulkDaysPerDay`),
+  so at most that many days of notes get rewritten per day.
+- State words in `status`: `off` (no engine or disabled), `paused`, `budget` (today's hours used up; continues after 4 am),
+  `engine_unavailable` (the chosen engine isn't usable on any node — the front door does **not** fall back to another engine),
+  `paused_battery` (the node is on battery and its bulk lane is paused), `suspicious_rate` (more than 5 % of the last 1000 results looked
+  wrong; check with `status`, then `resume`), `idle` (nothing to do), `running`.
+- Results that look wrong (far too many characters per second, one phrase repeated, much shorter than the phone's, or collapsed to a few
+  letters) are not written; the phone's text stays. They count as "suspicious".
+- Forgetting a time span or erasing a person's archive stops their work in progress at once (and cancels the job on the node).
+- The front door decodes audio in memory only; `LimitCORE=0` in `aac-frontdoor.service` keeps a crash from leaving a core dump.
+  PyAV (`av`) must be in the front door's venv (it comes with `aiortc`; `requirements.txt` now pins it too).
+
 ---
 
 ## 7. Troubleshooting

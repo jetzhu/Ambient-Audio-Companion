@@ -15,6 +15,10 @@ zeroconf>=0.131
 # 装了旧的也能跑,直连服务启动时会说明用的是经典的密钥交换。
 cryptography>=51.0.1
 
+# 电脑的归档重转(speech/repass.py、prep.py):手机传来的音频(Ogg/Opus)在内存里解码成 16 kHz 单声道 PCM,不写盘。
+# 版本钉死:解码一截一截往后走、按样本数对时间,换版本要重跑 tests/repass_test.py。
+av==19.0.2
+
 # 转写不在这里:前门把音频交给本机的语音服务(../speech/,自己的虚拟环境和引擎;docs/speech-service-design.md 9.7)。
 # 两头共用的小包 aac_speech_proto 只用标准库:仓库里从 ../speech 找,装好的前门里由 link-service/install.sh 拷在旁边。
 

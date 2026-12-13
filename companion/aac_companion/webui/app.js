@@ -1,4 +1,6 @@
 // AAC 网页访问(HH-15 到 HH-21)。只看和问:登录、提问、按天翻笔记、看出处、听录音、看登录记录。
+// 例外(都要再确认一次):加手机;管理员改电脑的语音设置(重转引擎、开关、放宽、每天小时、实时引擎)和叫节点量速度。
+// 样式只用 class 和 CSSOM(el.style.x = …):CSP 不许 style 属性。
 // 规矩:记录内容一律当文字放进页面(textContent),不拼 HTML;口令只在这里算成 auth 再发,口令本身不出浏览器;
 // 问题用 POST 发,不进地址栏;不从外面加载任何东西。
 "use strict";
@@ -26,7 +28,7 @@ const T = ZH ? {
   sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "这段录音已经不在了(过期删掉了),文字还在。",
   digest: "这天的摘要", noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
   kinds: { action: "待办", decision: "决定", person: "人物", fact: "事实" },
-  events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了确认码", phone_added: "加了手机", codes_set: "手机上换了一套抄写码", stepup: "加手机前确认了一次", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
+  events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了确认码", phone_added: "加了手机", codes_set: "手机上换了一套抄写码", stepup: "再确认了一次", speech_policy_set: "网页上改了语音设置", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
   methods: { "password+totp": "口令 + 验证器", "password+email": "口令 + 邮件验证码", code: "抄写码", passkey: "通行密钥", password: "口令", totp: "验证器", web: "网页", phone: "手机" },
   errors: { busy_conversation: "上一个问题还在答。", no_model: "这台电脑没有可用的模型。", no_model_allowed: "你不允许用外面的模型,这台电脑的模型在外面。", no_archive: "这台电脑上没有你的归档。" },
   signedOut: "已经登出(15 分钟没动或者满 8 小时会自动登出)。", browser: "这个浏览器",
@@ -40,6 +42,47 @@ const T = ZH ? {
   rejected: "拒绝了。", showQr1: "直接显示连接二维码", showQr1How: "快,但这个码就是钥匙:显示时别让别人拍到,别开着屏幕共享。10 分钟、用一次。",
   phoneName: "新手机的名字(直接显示二维码时用)", reveal: "显示二维码", hideAgain: "切到别的窗口时会自动盖上。", cancel: "取消", expiresIn: s => `还剩 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`,
   expired: "过期了,重新开一个。", stepupNeeded: "先在上面确认一次。", noLink: "这台电脑没配碰头点,网页上加不了手机;在电脑上用 aac pair。",
+  // ---- 语音(计划 D)----
+  speech: "语音", spTitle: "转写引擎",
+  spIntro: "电脑把手机已经转出字的句子(前后放宽一点)用更准的引擎再转一遍,写在旁边;手机原来的字留着。按这台电脑上的速度排:实时率 RTF 越小越快(1 小时的音频要 RTF 小时)。",
+  spReadOnly: "只有管理员能改。", spNeedAdmin: "这台电脑还没有管理员:在电脑上运行 aac speech admins add <名字> 以后,那个人在这里能改。",
+  spConfirmFirst: "改语音设置、叫节点量速度以前要再确认一次(5 分钟内有效),用下面任一种。",
+  spNoPolicy: "这台电脑的前门还不认识语音设置(要升级),现在只能看。",
+  spNodeHw: (cpu, t, ram, g) => `${cpu || "?"} · ${t || "?"} 线程 · 内存 ${ram || "?"} GB · ${g ? "显卡 " + g : "没有显卡"}`,
+  spLocal: "本机", spNoNode: "这台电脑还没有语音节点,下面只是目录里的引擎(在电脑上:aac speech nodes add-local)。",
+  spNotProbed: "还没从语音节点拿到它的引擎表,稍后再看。", spBattery: "用电池中:重转和量速度停着",
+  colEngine: "引擎", colSpeed: "速度(RTF)", colErr: "对话错误率", colDay: "每天转得完", colMem: "内存", colLic: "许可",
+  rtfSrc: { work: "这台干活时量的", bench: "这台量速度量的", "catalog-same-cpu": "参考:同型号 CPU 上量的", "catalog-other": "参考:别的机器上量的", none: "没有数" },
+  rtfWhere: (h, t) => `${h || "?"}${t ? "," + t + " 线程" : ""}`,
+  lineAll: (r, b) => `100% 处理:RTF ${r}(每天 ${b} 小时能把录下的全部转完)`,
+  lineSpeech: (r, sp, un) => `只转有人声的部分:RTF ${r}(人声加放宽每天 ${sp} 小时,每部手机分开算${un !== null ? ";合起来 " + un + " 小时" : ""})`,
+  lineHours: (d, rec, sp, mr, ms) => `最近 ${d || 7} 天平均:每天录 ${rec} 小时(最多 ${mr ?? "?"}),人声 ${sp} 小时(最多 ${ms ?? "?"})。时间都从记录的时间戳算,没听录音。`,
+  lineNone: "至少要一天的录音才画得出两条线。", lineUnavail: "两条线现在算不出来。",
+  zone: { all: "全部", speech: "只转人声", partial: p => `约 ${p}%` },
+  errCs: v => `中英混说 CER ${v}`, errEn: v => `英文对话 WER ${v}`, noNumber: "没有公开的数",
+  states: { ok: "能用", failed: "装了但没起来", not_configured: "没装", model_missing: "模型文件不在", runtime_missing: "缺运行环境",
+    needs_gpu: "要显卡,这台没有", vram_short: "显存不够", not_in_models_lock: "模型清单里没有", no_node: "没有节点", not_probed: "还不知道",
+    not_verified: "没测过不落盘", unknown: "不知道" },
+  installHint: "在电脑上装:见 speech/README.md", gpuBadge: "显卡", cpuBadge: "CPU",
+  pinRepass: "重转用的", pinLive: "实时用的", susp: p => `可疑 ${p}%`, refRow: "参考", liveOk: "能做实时",
+  measure: "量一下", measuring: "在量…", measured: r => `量完了:RTF ${r}`, measureFailed: "没量成。", onBattery: "节点在用电池,插上电源再量。",
+  benchRunning: "这个节点正在量别的。",
+  enabled: "打开电脑重转", pad: "句子前后放宽多少毫秒(0–3000)", hours: "每天给重转多少小时(只在插着电源时干)",
+  liveEngine: "实时转写(手机等着的)用", auto: "自动", save: "保存", saved: "存好了。",
+  partialConfirm: p => `这个引擎每天只转得完约 ${p}% 的人声,剩下的排队越积越多。还是选它?`,
+  spErrors: { stepup_needed: "先在上面确认一次。", not_allowed: "只有管理员能改。", no_engine: "打开重转要先选一个引擎。",
+    not_ready: "前门还不认识语音设置(要升级)。", save_failed: "没存上。", bad_request: "填的数不对。",
+    engine_unusable: r => `这个引擎现在用不了(${r})。`, cli_only: f => `${f} 只能在电脑上用命令改。` },
+  progTitle: "你的录音的重转进度", progNone: "这台电脑上没有你的归档。",
+  progState: { off: "关着", running: "在转", idle: "没有要转的", paused_battery: "电脑在用电池,停着", budget: "今天的小时数用完了,明天 4 点接着",
+    engine_unavailable: "选的引擎现在用不了,等它回来(不换别的引擎)", suspicious_rate: "可疑的结果太多,停下来等人看", not_running: "开着,但重转还没起来", unknown: "不知道",
+    paused: "在电脑上暂停了(aac speech repass resume 接着)", error: "上一轮出错了,过一会儿再试", not_member: "重转不管你的录音(在电脑上设)",
+    no_nodes: "这台电脑没有登记语音服务", speech_off: "这台电脑的语音服务关着" },
+  progDays: (d, p, n) => `天:转完 ${d},转了一部分 ${p},还没转 ${n}`, progHours: (d, p) => `人声:转完 ${d} 小时,还剩 ${p} 小时`,
+  progEta: n => n === 0 ? "都转完了" : `照现在的速度,这台电脑约 ${n} 天转完全家积下的(每天的小时数全家共用,新录的也算进去了)`,
+  progBehind: "照现在每天的小时数追不上:每天新录的人声比这台电脑每天转得掉的还多", progToday: h => `今天这台电脑用了 ${h} 小时`,
+  progNewest: d => `转完的最新一天:${d}`, progWaiting: n => `${n} 段录音的音频还没传到电脑`,
+  sourcesTitle: "错误率的出处", speedHint: "条越短越快(对数刻度)。",
 } : {
   title: "AAC", signin: "Sign in", name: "Your name on this computer", password: "Password", code: "Written-down code",
   usePassword: "Use password", useCode: "Use a written-down code", next: "Next", totp: "6-digit code from your authenticator app", working: "Working…",
@@ -62,7 +105,7 @@ const T = ZH ? {
   sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "The audio of this moment is gone (expired); the text remains.",
   digest: "Digest of the day", noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
   kinds: { action: "To-do", decision: "Decision", person: "Person", fact: "Fact" },
-  events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a confirmation code", phone_added: "Phone added", codes_set: "New written-down codes set on the phone", stepup: "Confirmed before adding a phone", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
+  events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a confirmation code", phone_added: "Phone added", codes_set: "New written-down codes set on the phone", stepup: "Confirmed once more", speech_policy_set: "Changed speech settings on the web", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
   methods: { "password+totp": "password + authenticator", "password+email": "password + email code", code: "written-down code", passkey: "passkey", password: "password", totp: "authenticator", web: "web", phone: "phone" },
   errors: { busy_conversation: "The previous question is still being answered.", no_model: "No model is available on this computer.", no_model_allowed: "You do not allow a remote model, and this computer's model is remote.", no_archive: "This computer keeps no archive for you." },
   signedOut: "Signed out (after 15 minutes idle or 8 hours).", browser: "This browser",
@@ -76,6 +119,47 @@ const T = ZH ? {
   rejected: "Rejected.", showQr1: "Show a connection QR code directly", showQr1How: "Quicker, but this code is a key: don't let anyone photograph it, and don't share your screen while it shows. 10 minutes, works once.",
   phoneName: "Name for the new phone (for the direct QR code)", reveal: "Show QR code", hideAgain: "It covers itself when you switch to another window.", cancel: "Cancel", expiresIn: s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} left`,
   expired: "Expired. Start again.", stepupNeeded: "Confirm above first.", noLink: "This computer has no meeting point set up, so phones can't be added from the web. Use aac pair on the computer.",
+  // ---- speech (plan D) ----
+  speech: "Speech", spTitle: "Transcription engines",
+  spIntro: "The computer transcribes again, with a more accurate engine, the sentences your phones already turned into text (with a little margin before and after), and keeps the result beside the phone's text, which stays. Sorted by speed on this computer: the smaller the real-time factor (RTF), the faster (one hour of audio takes RTF hours).",
+  spReadOnly: "Only an admin can change this.", spNeedAdmin: "This computer has no admin yet. After someone runs aac speech admins add <name> on the computer, that person can change this here.",
+  spConfirmFirst: "Confirm once more before changing speech settings or measuring a node (valid 5 minutes), with any of these.",
+  spNoPolicy: "This computer's companion does not know the speech settings yet (it needs an upgrade); you can only look.",
+  spNodeHw: (cpu, t, ram, g) => `${cpu || "?"} · ${t || "?"} threads · ${ram || "?"} GB RAM · ${g ? "GPU " + g : "no GPU"}`,
+  spLocal: "this computer", spNoNode: "This computer has no speech node yet; these are the engines in the catalogue (on the computer: aac speech nodes add-local).",
+  spNotProbed: "The engine list has not come from the speech node yet. Look again shortly.", spBattery: "On battery: re-transcription and measuring are paused",
+  colEngine: "Engine", colSpeed: "Speed (RTF)", colErr: "Conversation error", colDay: "Done per day", colMem: "Memory", colLic: "Licence",
+  rtfSrc: { work: "measured here while working", bench: "measured here by a speed test", "catalog-same-cpu": "reference: same CPU model", "catalog-other": "reference: another machine", none: "no number" },
+  rtfWhere: (h, t) => `${h || "?"}${t ? ", " + t + " threads" : ""}`,
+  lineAll: (r, b) => `100% processing: RTF ${r} (${b} hours a day transcribe everything recorded)`,
+  lineSpeech: (r, sp, un) => `Speech only: RTF ${r} (speech plus margin ${sp} h a day, each phone counted separately${un !== null ? "; combined " + un + " h" : ""})`,
+  lineHours: (d, rec, sp, mr, ms) => `Average of the last ${d || 7} days: ${rec} h recorded a day (max ${mr ?? "?"}), ${sp} h of speech (max ${ms ?? "?"}). Computed from record timestamps only; no audio was listened to.`,
+  lineNone: "At least one day of recordings is needed to draw the two lines.", lineUnavail: "The two lines cannot be computed right now.",
+  zone: { all: "everything", speech: "speech only", partial: p => `about ${p}%` },
+  errCs: v => `code-switching CER ${v}`, errEn: v => `English conversation WER ${v}`, noNumber: "no published number",
+  states: { ok: "ready", failed: "installed but not running", not_configured: "not installed", model_missing: "model files missing", runtime_missing: "runtime missing",
+    needs_gpu: "needs a GPU; this computer has none", vram_short: "not enough GPU memory", not_in_models_lock: "not in the model list", no_node: "no node", not_probed: "not known yet",
+    not_verified: "not checked for disk writes", unknown: "unknown" },
+  installHint: "To install on the computer: see speech/README.md", gpuBadge: "GPU", cpuBadge: "CPU",
+  pinRepass: "used for re-transcription", pinLive: "used for live", susp: p => `suspicious ${p}%`, refRow: "reference", liveOk: "can do live",
+  measure: "Measure", measuring: "Measuring…", measured: r => `Done: RTF ${r}`, measureFailed: "Measuring failed.", onBattery: "The node is on battery. Plug it in and measure again.",
+  benchRunning: "This node is measuring something else.",
+  enabled: "Re-transcribe on the computer", pad: "Margin before and after each sentence, in ms (0–3000)", hours: "Hours a day for re-transcription (only on mains power)",
+  liveEngine: "Live transcription (the phone waits) uses", auto: "automatic", save: "Save", saved: "Saved.",
+  partialConfirm: p => `This engine gets through only about ${p}% of each day's speech; the rest piles up. Choose it anyway?`,
+  spErrors: { stepup_needed: "Confirm above first.", not_allowed: "Only an admin can change this.", no_engine: "Pick an engine before switching re-transcription on.",
+    not_ready: "The companion does not know the speech settings yet (it needs an upgrade).", save_failed: "Not saved.", bad_request: "A number is out of range.",
+    engine_unusable: r => `This engine cannot be used right now (${r}).`, cli_only: f => `${f} can only be changed with a command on the computer.` },
+  progTitle: "Re-transcription of your recordings", progNone: "This computer keeps no archive for you.",
+  progState: { off: "off", running: "running", idle: "nothing to do", paused_battery: "paused: the computer is on battery", budget: "today's hours are used up; continues tomorrow at 04:00",
+    engine_unavailable: "the chosen engine is not available; waiting (no other engine is used)", suspicious_rate: "too many suspicious results; paused until someone looks", not_running: "on, but not started yet", unknown: "unknown",
+    paused: "paused on the computer (aac speech repass resume continues)", error: "the last round failed; trying again shortly", not_member: "re-transcription does not cover your recordings (set on the computer)",
+    no_nodes: "no speech service is registered on this computer", speech_off: "the speech service is off on this computer" },
+  progDays: (d, p, n) => `Days: ${d} done, ${p} partly, ${n} to do`, progHours: (d, p) => `Speech: ${d} h done, ${p} h to do`,
+  progEta: n => n === 0 ? "All done" : `At this speed the computer needs about ${n} days to clear the household's backlog (the daily hours are shared, new recordings included)`,
+  progBehind: "Cannot catch up at this daily budget: more new speech arrives each day than the computer can process", progToday: h => `This computer used ${h} h today`,
+  progNewest: d => `Newest day done: ${d}`, progWaiting: n => `${n} recordings still waiting for their audio`,
+  sourcesTitle: "Where the error rates come from", speedHint: "Shorter bar = faster (log scale).",
 };
 
 const app = document.getElementById("app");
@@ -302,14 +386,15 @@ function showMain(tab) {
     el("span", { class: "spacer" }),
     el("button", { class: "plain", on: { click: async () => { await api("/api/logout"); me = null; showLogin(); } } }, T.signout),
     el("button", { class: "plain", on: { click: async () => { await api("/api/logout-all"); me = null; showLogin(); } } }, T.signoutAll));
-  const tabs = [["ask", T.ask], ["notes", T.notes], ["phones", T.phones], ["signins", T.signins]];
+  const tabs = [["ask", T.ask], ["notes", T.notes], ["phones", T.phones], ["speech", T.speech], ["signins", T.signins]];
   const nav = el("nav", {}, tabs.map(([k, label]) => el("button", { class: k === tab ? "on" : "", on: { click: () => showMain(k) } }, label)));
   const body = el("div");
   app.replaceChildren(head, me.codesLeft <= 2 ? el("p", { class: "warn" }, T.codesLow) : "", nav, body);
-  // 没有归档时只是提问和笔记没东西;登录记录(和加通行密钥)照样能用
-  if (!me.hasArchive && tab !== "signins" && tab !== "phones") { body.append(el("p", { class: "muted" }, T.noArchive)); return; }
+  // 没有归档时只是提问和笔记没东西;登录记录(和加通行密钥)、手机、语音的引擎表照样能用
+  if (!me.hasArchive && tab !== "signins" && tab !== "phones" && tab !== "speech") { body.append(el("p", { class: "muted" }, T.noArchive)); return; }
   if (tab === "ask") showAsk(body);
   else if (tab === "phones") showPhones(body);
+  else if (tab === "speech") showSpeech(body).catch(() => {});
   else if (tab === "notes") showNotes(body, new Date().toISOString().slice(0, 7));
   else showSignins(body);
 }
@@ -447,10 +532,34 @@ async function passkeyStepup() {
     clientDataJSON: b64url(r.clientDataJSON), authenticatorData: b64url(r.authenticatorData), signature: b64url(r.signature) });
 }
 
-async function getPhones() {
-  const r = await fetch("/api/phones", { cache: "no-store", credentials: "same-origin" });
+async function getJSON(path) {
+  const r = await fetch(path, { cache: "no-store", credentials: "same-origin" });
   if (r.status === 401) { me = null; showLogin(T.signedOut); throw new Error("signed_out"); }
   return r.json();
+}
+const getPhones = () => getJSON("/api/phones");
+
+// 再确认一次(加手机、改语音设置共用):手机给的确认码、抄写码、或者通行密钥。过了就叫 onDone()。
+function stepupBox(confirmWith, onDone, intro) {
+  const pc = el("input", { inputmode: "numeric", autocomplete: "off", maxlength: "9" });
+  const wc = el("input", { autocomplete: "off", maxlength: "40" });
+  const msg = el("p", { class: "warn" });
+  const go = async (method, value) => {
+    msg.textContent = "";
+    const r = await api("/api/phones/confirm", { method, code: value });
+    if (r.status === 200) { await onDone(); return; }
+    msg.textContent = r.status === 429 ? T.paused(Number(r.body.retryAfter) || 3) : T.confirmFailed + (r.body.retryAfter ? " " + T.wait(r.body.retryAfter) : "");
+  };
+  const kids = [el("p", { class: "muted" }, intro || T.confirmFirst),
+    el("label", {}, T.phoneCode), pc, el("div", { class: "row" }, el("button", { on: { click: () => go("phone", pc.value) } }, T.confirmBtn))];
+  if (confirmWith && confirmWith.writtenCode) kids.push(el("label", {}, T.writtenCode), wc,
+    el("div", { class: "row" }, el("button", { class: "plain", on: { click: () => go("code", wc.value) } }, T.confirmBtn)));
+  if (confirmWith && confirmWith.passkey && passkeyHere()) kids.push(el("div", { class: "row" }, el("button", { class: "plain", on: { click: async () => {
+    const r = await passkeyStepup();
+    if (r.status === 200) await onDone(); else msg.textContent = T.confirmFailed + (r.body.why ? ` [${r.body.why}]` : "");
+  } } }, T.confirmPasskey)));
+  kids.push(msg);
+  return el("div", {}, ...kids);
 }
 
 function showPhones(body) {
@@ -481,25 +590,7 @@ function showPhones(body) {
     if (ok) { confirmBox.replaceChildren(el("p", { class: "muted" }, T.confirmed(st.stepupLeft))); confirmShown = true; return; }
     if (confirmShown === false) return;
     confirmShown = false;
-    const pc = el("input", { inputmode: "numeric", autocomplete: "off", maxlength: "9" });
-    const wc = el("input", { autocomplete: "off", maxlength: "40" });
-    const msg = el("p", { class: "warn" });
-    const go = async (method, value) => {
-      msg.textContent = "";
-      const r = await api("/api/phones/confirm", { method, code: value });
-      if (r.status === 200) { await refresh(); return; }
-      msg.textContent = r.status === 429 ? T.paused(Number(r.body.retryAfter) || 3) : T.confirmFailed + (r.body.retryAfter ? " " + T.wait(r.body.retryAfter) : "");
-    };
-    const kids = [el("p", { class: "muted" }, T.confirmFirst),
-      el("label", {}, T.phoneCode), pc, el("div", { class: "row" }, el("button", { on: { click: () => go("phone", pc.value) } }, T.confirmBtn))];
-    if (st.confirmWith.writtenCode) kids.push(el("label", {}, T.writtenCode), wc,
-      el("div", { class: "row" }, el("button", { class: "plain", on: { click: () => go("code", wc.value) } }, T.confirmBtn)));
-    if (st.confirmWith.passkey && passkeyHere()) kids.push(el("div", { class: "row" }, el("button", { class: "plain", on: { click: async () => {
-      const r = await passkeyStepup();
-      if (r.status === 200) await refresh(); else msg.textContent = T.confirmFailed + (r.body.why ? ` [${r.body.why}]` : "");
-    } } }, T.confirmPasskey)));
-    kids.push(msg);
-    confirmBox.replaceChildren(...kids);
+    confirmBox.replaceChildren(stepupBox(st.confirmWith, refresh, T.confirmFirst));
   }
 
   // 申请列表也一样:只在申请的样子变了时重画(不然按钮会在点的时候被换掉)
@@ -570,6 +661,225 @@ function showPhones(body) {
     if (!body.isConnected) { clearInterval(timer); return; }
     refresh().catch(() => clearInterval(timer));
   }, 2000);
+}
+
+// ------------------------------------------------------------------ 语音(计划 D):引擎按速度排、两条线、重转进度、管理员改设置
+const num = (x, d) => (x === null || x === undefined || !isFinite(x)) ? "—" : String(Number(Number(x).toFixed(d === undefined ? 2 : d)));
+
+// 两条线(和 web.py speech_lines 同一个算法):B / 每天录的小时、B / 每天人声的小时。改「每天小时数」时页面上当场重算。
+function linesFor(hours, b) {
+  if (!hours || !(hours.recordedHoursPerDay > 0)) return null;
+  return { ...hours, budgetHoursPerDay: b, rtfAll: b / hours.recordedHoursPerDay,
+           rtfSpeech: hours.speechHoursPerDay > 0 ? b / hours.speechHoursPerDay : null };
+}
+function zoneOf(rtf, L) {
+  if (rtf === null || rtf === undefined || !L) return { zone: null, share: null };
+  if (rtf * L.recordedHoursPerDay <= L.budgetHoursPerDay) return { zone: "all", share: 1 };
+  if (!(L.speechHoursPerDay > 0) || rtf * L.speechHoursPerDay <= L.budgetHoursPerDay) return { zone: "speech", share: 1 };
+  return { zone: "partial", share: Math.min(1, L.budgetHoursPerDay / (L.speechHoursPerDay * rtf)) };
+}
+// 速度条:对数刻度,RTF 0.03 → 很短,10 → 满格。宽度经 CSSOM 设(CSP 不许 style 属性)
+function rtfBar(rtf, zone) {
+  const bar = el("div", { class: "bar" + (zone ? " zone-" + zone : "") });
+  const lo = Math.log10(0.03), hi = Math.log10(10);
+  bar.style.width = rtf ? `${Math.max(2, Math.min(100, (Math.log10(rtf) - lo) / (hi - lo) * 100))}%` : "0%";
+  return el("div", { class: "barbox" }, bar);
+}
+
+async function showSpeech(body) {
+  const d = await getJSON("/api/speech");
+  const pol = d.policy;
+  const draft = { engine: pol.repass.engine, node: pol.repass.node, enabled: pol.repass.enabled, padMs: pol.repass.padMs,
+                  hoursPerDay: pol.repass.hoursPerDay, live: pol.live.engine };
+  const can = !!d.canChange && d.policyWritable;
+  const msg = el("p", { class: "warn" });
+  const stepHolder = el("div");
+  const tables = el("div");
+  const reload = () => showSpeech(body).catch(() => {});
+
+  const showStepup = () => stepHolder.replaceChildren(el("div", { class: "card" }, stepupBox(d.confirmWith, reload, T.spConfirmFirst)));
+  if (can && d.stepupLeftS <= 0) showStepup();
+  else if (can) stepHolder.replaceChildren(el("p", { class: "muted" }, T.confirmed(d.stepupLeftS)));
+
+  const convTip = r => {
+    const src = (d.sources || {})[r.convErrorSource] || null;
+    return [src ? src.title : "", src ? src.url : "", src && src.note ? src.note : "", r.convErrorAlt || "",
+      r.csCer !== null && r.csCer !== undefined ? T.errCs(r.csCer) : "", r.enConvWer !== null && r.enConvWer !== undefined ? T.errEn(r.enConvWer) : ""]
+      .filter(Boolean).join("\n");
+  };
+
+  async function bench(r, btn, note) {
+    btn.disabled = true; note.className = "muted"; note.textContent = T.measuring;
+    const b = await api("/api/speech/bench", { node: r.node, engine: r.id, seconds: 60 });
+    if (b.status !== 202) {
+      btn.disabled = false; note.className = "warn";
+      note.textContent = b.body.error === "on_battery" ? T.onBattery : b.body.error === "bench_running" ? T.benchRunning
+        : b.body.error === "stepup_needed" ? (showStepup(), T.stepupNeeded) : T.measureFailed;
+      return;
+    }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 6 * 60 * 1000) {
+      await new Promise(res => setTimeout(res, 3000));
+      if (!body.isConnected) return;
+      const g = await getJSON(`/api/speech/bench/${encodeURIComponent(b.body.bench)}`);
+      if (g.state === "done") { note.textContent = T.measured(num(g.rtf, 3)); setTimeout(reload, 1500); return; }
+      if (g.state === "failed" || g.error === "no_bench") break;
+    }
+    btn.disabled = false; note.className = "warn"; note.textContent = T.measureFailed;
+  }
+
+  // 一个节点一张表:按速度排好的行(服务器排的),两条线插在它们落下的地方
+  function drawTables() {
+    const groups = new Map();
+    for (const r of d.engines) { const k = r.node || ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+    if (!groups.size) groups.set("", []);
+    const out = [];
+    let refsShown = false;
+    for (const [nid, rows] of groups) {
+      const node = d.nodes.find(n => n.id === nid) || null;
+      const b = node && !node.local ? node.budgetHoursPerDay : Number(draft.hoursPerDay) || 0;
+      const L = d.lines ? linesFor(d.lines, b) : null;
+      const head = node ? el("div", {},
+        el("h3", {}, node.local && node.name !== T.spLocal && node.name !== "本机" ? `${node.name} · ${T.spLocal}` : node.local ? T.spLocal : node.name),
+        el("div", { class: "muted" }, node.hardware ? T.spNodeHw(node.hardware.cpu, node.hardware.threads, node.hardware.ramGb,
+          (node.hardware.gpus || []).map(g => g && g.name ? g.name : "GPU").join(", ")) : ""),
+        (node.paused || []).includes("bulk") ? el("p", { class: "warn" }, T.spBattery) : "")
+        : el("p", { class: "muted" }, d.nodes.length ? T.spNotProbed : T.spNoNode);
+      const cols = 6 + (L ? 1 : 0);
+      const tbody = el("tbody");
+      const marks = L ? [{ at: L.rtfAll, label: T.lineAll(num(L.rtfAll), num(b, 1)) }] : [];
+      if (L && L.rtfSpeech !== null) marks.push({ at: L.rtfSpeech, label: T.lineSpeech(num(L.rtfSpeech), num(L.speechHoursPerDay, 1),
+        L.speechUnionHoursPerDay === null || L.speechUnionHoursPerDay === undefined ? null : num(L.speechUnionHoursPerDay, 1)) });
+      marks.sort((a, c) => a.at - c.at);
+      const line = m => el("tr", { class: "rtfline" }, el("td", { colspan: String(cols) }, `—— ${m.label} ——`));
+      for (const r of rows) {
+        while (marks.length && r.rtf !== null && r.rtf > marks[0].at) tbody.append(line(marks.shift()));
+        if (r.rtf === null) while (marks.length) tbody.append(line(marks.shift()));
+        const z = zoneOf(r.rtf, L);
+        const selectable = can && r.usable && (draft.node === null || draft.node === undefined || draft.node === r.node);
+        const radio = el("input", { type: "radio", name: "repass-engine", value: `${r.node}|${r.id}`, disabled: !selectable,
+          "aria-label": r.name });
+        radio.checked = draft.engine === r.id && (draft.node === null || draft.node === undefined || draft.node === r.node);
+        radio.addEventListener("change", () => {
+          if (z.zone === "partial" && !confirm(T.partialConfirm(Math.round(z.share * 100)))) {
+            radio.checked = false;
+            const prev = tbody.querySelector(`input[value="${CSS.escape(`${r.node}|${draft.engine}`)}"]`);
+            if (prev) prev.checked = true;
+            return;
+          }
+          draft.engine = r.id;
+        });
+        const badges = [el("span", { class: "badge" }, r.gpu ? T.gpuBadge : T.cpuBadge)];
+        if (r.pinned && r.pinned.repass) badges.push(el("span", { class: "badge on" }, T.pinRepass));
+        if (r.pinned && r.pinned.live) badges.push(el("span", { class: "badge on" }, T.pinLive));
+        if (r.liveWorker && r.usable) badges.push(el("span", { class: "badge" }, T.liveOk));
+        if (r.suspiciousShare !== null && r.suspiciousShare > 0.01) badges.push(el("span", { class: "badge warnb" }, T.susp(num(r.suspiciousShare * 100, 1))));
+        const stateText = r.usable ? "" : r.state === "ok" ? T.states.not_verified : (T.states[r.state] || r.state) + (r.reason && !T.states[r.state] ? ` (${r.reason})` : "");
+        const note = el("div", { class: "muted small" });
+        const benchBtn = can && r.usable && !["work", "bench"].includes(r.rtfSource)
+          ? el("button", { class: "plain small", on: { click: e => bench(r, e.currentTarget, note).catch(() => {}) } }, T.measure) : "";
+        const nameCell = el("td", {}, el("div", { class: "ename", title: (r.notes || []).join("\n") }, r.name),
+          el("div", { class: "badges" }, badges),
+          stateText ? el("div", { class: "muted small" }, stateText, r.state === "not_configured" ? ` · ${T.installHint}` : "") : "",
+          benchBtn, note);
+        const speedCell = el("td", {}, rtfBar(r.rtf, L ? z.zone : null),
+          el("div", { class: "small" }, num(r.rtf, 3), " ", el("span", { class: "muted", title: r.rtfHost || r.rtfThreads ? T.rtfWhere(r.rtfHost, r.rtfThreads) : "" },
+            T.rtfSrc[r.rtfSource] || r.rtfSource)));
+        const errCell = el("td", { title: convTip(r) }, r.convError !== null ? `${num(r.convError)}%` : "—",
+          r.convError === null && r.convErrorAlt ? el("span", { class: "muted" }, " *") : "");
+        const dayCell = L ? el("td", { class: z.zone ? "zone-" + z.zone + "-t" : "" },
+          z.zone === "partial" ? T.zone.partial(Math.round(z.share * 100)) : z.zone ? T.zone[z.zone] : "—") : null;
+        const mem = r.ramMb ? `${Math.round(r.ramMb)} MB` : Array.isArray(r.vramMb) ? `${num(r.vramMb[0] / 1000, 1)}–${num(r.vramMb[1] / 1000, 1)} GB VRAM` : "—";
+        tbody.append(el("tr", { class: r.usable ? "" : "unusable" }, el("td", {}, radio), nameCell, speedCell, errCell, dayCell,
+          el("td", { class: "small" }, mem), el("td", { class: "small muted" }, r.licence || "")));
+      }
+      while (marks.length) tbody.append(line(marks.shift()));
+      if (!refsShown) {
+        refsShown = true;
+        for (const x of d.references || []) tbody.append(el("tr", { class: "unusable ref" }, el("td", {}, ""),
+          el("td", {}, el("div", { class: "ename" }, x.name), el("div", { class: "badges" }, el("span", { class: "badge" }, T.refRow))),
+          el("td", {}, "—"), el("td", { title: x.convErrorAlt || "" }, x.convError !== null ? `${num(x.convError)}%` : T.noNumber),
+          L ? el("td", {}, "—") : null, el("td", {}, ""), el("td", {}, "")));
+      }
+      const thead = el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, T.colEngine), el("th", {}, T.colSpeed), el("th", {}, T.colErr),
+        L ? el("th", {}, T.colDay) : null, el("th", {}, T.colMem), el("th", {}, T.colLic)));
+      out.push(el("div", { class: "card" }, head, el("div", { class: "scroll" }, el("table", { class: "engines" }, thead, tbody)),
+        el("p", { class: "muted small" }, T.speedHint)));
+    }
+    tables.replaceChildren(...out);
+  }
+
+  // 管理员的设置
+  let controls = "";
+  if (can) {
+    const en = el("input", { type: "checkbox" }); en.checked = !!draft.enabled;
+    en.addEventListener("change", () => { draft.enabled = en.checked; });
+    const pad = el("input", { type: "number", min: String(d.limits.padMs[0]), max: String(d.limits.padMs[1]), step: "100", value: String(draft.padMs) });
+    pad.addEventListener("input", () => { draft.padMs = Number(pad.value); });
+    const hours = el("input", { type: "number", min: String(d.limits.hoursPerDay[0]), max: String(d.limits.hoursPerDay[1]), step: "0.5", value: String(draft.hoursPerDay) });
+    hours.addEventListener("input", () => { draft.hoursPerDay = Number(hours.value); drawTables(); });
+    const live = el("select", {}, el("option", { value: "auto" }, T.auto),
+      [...new Set(d.engines.filter(r => r.usable && r.liveWorker).map(r => r.id))].map(id => el("option", { value: id }, (d.engines.find(r => r.id === id) || {}).name || id)));
+    live.value = draft.live || "auto";
+    live.addEventListener("change", () => { draft.live = live.value; });
+    const save = el("button", {}, T.save);
+    save.onclick = async () => {
+      msg.className = "warn"; msg.textContent = "";
+      const rp = {}, lv = {};
+      if (draft.engine !== pol.repass.engine) rp.engine = draft.engine;
+      if (draft.enabled !== pol.repass.enabled) rp.enabled = draft.enabled;
+      if (draft.padMs !== pol.repass.padMs) rp.padMs = draft.padMs;
+      if (draft.hoursPerDay !== pol.repass.hoursPerDay) rp.hoursPerDay = draft.hoursPerDay;
+      if (draft.live !== pol.live.engine) lv.engine = draft.live;
+      const o = {};
+      if (Object.keys(rp).length) o.repass = rp;
+      if (Object.keys(lv).length) o.live = lv;
+      if (!Object.keys(o).length) { msg.className = "muted"; msg.textContent = T.saved; return; }
+      save.disabled = true;
+      try {
+        const r = await api("/api/speech/policy", o);
+        if (r.status === 200) { msg.className = "muted"; msg.textContent = T.saved; setTimeout(reload, 800); return; }
+        const e = r.body.error || "";
+        if (e === "stepup_needed") showStepup();
+        const f = T.spErrors[e];
+        msg.textContent = typeof f === "function" ? f(r.body.reason || r.body.field || "") : f || e || String(r.status);
+      } finally { save.disabled = false; }
+    };
+    controls = el("div", { class: "card" },
+      el("label", { class: "check" }, en, " ", T.enabled),
+      el("label", {}, T.pad), pad, el("label", {}, T.hours), hours, el("label", {}, T.liveEngine), live,
+      el("div", { class: "row" }, save), msg);
+  }
+
+  // 两条线的小时数(管理员)
+  let hoursNote = "";
+  if (d.lines) hoursNote = el("p", { class: "muted small" }, T.lineHours(d.lines.days, num(d.lines.recordedHoursPerDay, 1), num(d.lines.speechHoursPerDay, 1),
+    d.lines.maxDay ? num(d.lines.maxDay.recorded, 1) : null, d.lines.maxDay ? num(d.lines.maxDay.speech, 1) : null));
+  else if (d.linesWhy === "no_full_day") hoursNote = el("p", { class: "muted small" }, T.lineNone);
+  else if (d.linesWhy === "unavailable") hoursNote = el("p", { class: "muted small" }, T.lineUnavail);
+
+  // 自己的进度
+  const p = d.progress;
+  const prog = el("div", { class: "card" }, el("h3", {}, T.progTitle), !p ? el("p", { class: "muted" }, T.progNone) : [
+    el("p", {}, (T.progState[p.state] || p.state) + (p.reason && (p.state === "engine_unavailable" || p.state === "error") ? `(${p.reason})` : "")),
+    p.days ? el("div", {}, T.progDays(p.days.done || 0, p.days.partial || 0, p.days.pending || 0)) : "",
+    p.speechHoursDone !== undefined ? el("div", {}, T.progHours(num(p.speechHoursDone, 1), num(p.speechHoursPending, 1))) : "",
+    p.etaDays !== null && p.etaDays !== undefined ? el("div", { class: "muted" }, T.progEta(p.etaDays))
+      : (p.keepsUp === false ? el("div", { class: "muted" }, T.progBehind) : ""),
+    p.newestDoneDay ? el("div", { class: "muted" }, T.progNewest(p.newestDoneDay)) : "",
+    p.captures && p.captures.waitingAudio ? el("div", { class: "muted" }, T.progWaiting(p.captures.waitingAudio)) : "",
+    p.todayBudgetUsedH !== undefined ? el("div", { class: "muted" }, T.progToday(num(p.todayBudgetUsedH, 1))) : ""]);
+
+  const srcs = Object.values(d.sources || {});
+  const sources = srcs.length ? el("details", { class: "muted small" }, el("summary", {}, T.sourcesTitle),
+    srcs.map(x => el("p", {}, x.title, " ", x.url ? el("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.url) : "", x.note ? el("div", {}, x.note) : ""))) : "";
+
+  drawTables();
+  body.replaceChildren(
+    el("div", { class: "card" }, el("h3", {}, T.spTitle), el("p", { class: "muted" }, T.spIntro),
+      !d.policyWritable ? el("p", { class: "muted" }, T.spNoPolicy)
+        : d.canChange ? "" : el("p", { class: "muted" }, d.needAdminCli ? T.spNeedAdmin : T.spReadOnly), hoursNote),
+    stepHolder, tables, controls, prog, sources);
 }
 
 start();

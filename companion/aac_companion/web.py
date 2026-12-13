@@ -9,7 +9,12 @@
   名字不对、口令不对、码不对,一律"登录不成功"。试错有上限(webauth.py)。
 - **会话**:cookie 里一个随机号,服务器内存里记着;15 分钟不动、或者满 8 小时就失效;"所有浏览器都登出"、作废浏览器、
   关掉网页访问,都让已有的会话失效。重启以后都要重新登录。
-- **只看和问**:没有改设置、忘掉、抹掉、导出、管理的接口。
+- **只看和问**:没有改设置、忘掉、抹掉、导出、管理的接口。两个例外,都要在再确认(STEPUP_S,5 分钟)以内:
+  加手机(上面),和**语音**:管理员(policy.json 的 admins;没设 admins 而这台电脑只有一个成员时就是这个人)可以改电脑的
+  重转引擎、开关重转、放宽的毫秒数(padMs)、每天的小时数(hoursPerDay)、实时引擎,可以叫节点量一次速度。这些都不把数据
+  送出这台电脑,所以经 Tailscale 来的也可以。**只能在电脑上用命令改的**:重转用哪个节点(repass.node)、管理员名单、
+  哪些成员重转(members)、重做(redo)、撤回(revert)。别的设置照旧不能在网页上改。每次改都记进本人的登录记录,
+  并给每个管理员发信(设了邮箱、配了发信账户的)。家里一共录了多少小时这类数(两条线)只给管理员看。
 - 每个响应:不缓存、不带来源、不许被嵌进别的页面、脚本和样式只能来自本机(CSP)。改状态的请求要带 X-AAC 头,
   Origin 要是自己(加上 SameSite=Strict 的 cookie,别的网站带不过来)。
 - 日志里只有成员编号的开头、事件和数量;没有问题、回答、口令、码。
@@ -17,7 +22,11 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import importlib
+import inspect
 import logging
+import math
 import os
 import secrets
 import time
@@ -119,6 +128,205 @@ def allowed_hosts(port: int) -> set[str]:
         if h.strip():
             hosts.add(h.strip().lower())
     return hosts
+
+
+# ---------------------------------------------------------------- 语音:引擎表和两条线(计划 D.2、D.3;R1–R4)
+# 页面上只有编号、数和引擎名;没有一个字的记录内容。
+SPEECH_PAD_MS = (0, 3000)             # 放宽的毫秒数,能设的范围(B.7)
+SPEECH_HOURS = (0.5, 24.0)            # 本机节点每天给重转的小时数(B.7;§18 #19)
+DEFAULT_PAD_MS = 2000
+DEFAULT_HOURS = 10.0
+REMOTE_HOURS = 24.0                   # 别的机器上的节点没设就按一整天(E.1;每个节点自己的预算做好以前不用)
+BENCH_S = (10, 300)                   # 叫节点量速度:量多少秒的音频
+BENCH_SAMPLE = "public"               # 用公开的样本量(FireRed、Qwen、Whisper 在合成声音上量的数不可信)
+RTF_SOURCES = ("work", "bench", "catalog-same-cpu", "catalog-other", "none")
+WEB_POLICY_KEYS = {"repass": {"engine", "enabled", "padMs", "hoursPerDay"}, "live": {"engine"}}   # 网页能改的(P1)
+CLI_ONLY_KEYS = {"repass": {"node", "members", "bulkDaysPerDay", "overlap"}}                        # 只能在电脑上改的
+
+
+def _num(v) -> float | None:
+    """是个有限的数就给 float,别的(None、布尔、字符串、NaN)给 None。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if math.isfinite(v) else None
+
+
+def speech_lines(hours: dict | None, budget_h: float) -> dict | None:
+    """两条线(D.2):「100% 处理」= B / 每天录的小时(在它以下的引擎每天录下的全部都转得完);「只转人声」= B / 每天
+    人声加放宽的小时(手机有字的句子前后放宽、合并以后,每部手机分开算:重转真正交出去的)。B = 这个节点每天给的小时。
+    最近 7 天里没有一整天的录音 → None(页面上说「至少要一天的录音」)。"""
+    if not isinstance(hours, dict):
+        return None
+    rec = _num(hours.get("recordedHoursPerDay"))
+    sp = _num(hours.get("speechHoursPerDay")) or 0.0
+    days = _num(hours.get("days"))
+    if not rec or rec <= 0 or (days is not None and days <= 0):
+        return None
+    md = hours.get("maxDay") if isinstance(hours.get("maxDay"), dict) else {}
+    union = _num(hours.get("speechUnionHoursPerDay"))
+    rec, sp = round(rec, 2) or rec, round(sp, 2)        # 线按页面上显示的小时数算(两者对得上;小时数很小时差一点)
+    return {"days": int(days) if days is not None else None, "recordedHoursPerDay": round(rec, 2),
+            "speechHoursPerDay": round(sp, 2), "speechUnionHoursPerDay": round(union, 2) if union is not None else None,
+            "maxDay": {"recorded": _num(md.get("recorded")), "speech": _num(md.get("speech"))},
+            "budgetHoursPerDay": budget_h, "rtfAll": round(budget_h / rec, 3),
+            "rtfSpeech": round(budget_h / sp, 3) if sp > 0 else None,
+            "padMs": hours.get("padMs"), "computedAt": hours.get("computedAt")}
+
+
+def speech_zone(rtf: float | None, lines: dict | None, budget_h: float | None = None) -> tuple[str | None, float | None]:
+    """这个实时率每天转得完多少(D.2):all = 录下的全部;speech = 有人声的部分全部;partial = 有人声的约 share。
+    budget_h 是这一行那个节点的 B(不给就用 lines 里的)。不知道实时率、没有线 → (None, None)。"""
+    if rtf is None or not lines:
+        return None, None
+    b = budget_h if budget_h is not None else lines["budgetHoursPerDay"]
+    rec, sp = lines["recordedHoursPerDay"], lines["speechHoursPerDay"]
+    if rtf * rec <= b:
+        return "all", 1.0
+    if sp <= 0 or rtf * sp <= b:
+        return "speech", 1.0
+    return "partial", round(min(1.0, b / (sp * rtf)), 3)
+
+
+def norm_engine_row(row: dict, cat_entry: dict | None, node_cpu: str | None = None) -> dict:
+    """路由器给的一行(router.engines_view(),字段跟着节点的 /v1/engines)补上目录里的名字、错误率、内存、许可,
+    排序用的实时率和出处按 R1:这台量的(work、bench)> 目录里同型号 CPU 上量的 > 别的机器上的 > 没有。"""
+    e = cat_entry or {}
+    out = {"node": row.get("node"), "id": str(row.get("id") or ""), "name": row.get("name") or e.get("name") or row.get("id"),
+           "family": row.get("family") or e.get("family"), "device": row.get("device") or e.get("device"),
+           "configured": bool(row.get("configured")), "state": row.get("state") or "unknown", "reason": row.get("reason"),
+           "liveWorker": bool(row.get("liveWorker"))}
+    out["gpu"] = bool(row.get("gpuRequired") if row.get("gpuRequired") is not None else e.get("gpuRequired")) \
+        or str(out["device"] or "").startswith("cuda")
+    if isinstance(row.get("usable"), bool):
+        out["usable"] = row["usable"]
+    else:
+        out["usable"] = out["state"] == "ok" and row.get("diskClean") in (None, "verified") and not row.get("test")
+    # 实时率:节点给的 {"value", "source", …} 或者平铺的 rtf + rtfKind/rtfSource
+    value, source, threads, host = None, None, None, None
+    r = row.get("rtf")
+    if isinstance(r, dict):
+        value, source, threads, host = _num(r.get("value")), r.get("source"), r.get("threads"), r.get("host")
+    elif _num(r) is not None:
+        value = _num(r)
+        source = row.get("rtfSource") or {"work": "work", "bench": "bench"}.get(row.get("rtfKind") or "", "work")
+    if value is None and isinstance(row.get("speed"), dict) and _num(row["speed"].get("rtf")) is not None:
+        value, source = _num(row["speed"]["rtf"]), row["speed"].get("rtfKind") or "bench"
+        threads = row["speed"].get("threads")
+    ref = row.get("rtfRef") if isinstance(row.get("rtfRef"), dict) else (e.get("rtfRef") or None)
+    if value is None and isinstance(ref, dict) and _num(ref.get("value")) is not None:
+        value, threads, host = _num(ref["value"]), ref.get("threads"), ref.get("host")
+        same = bool(host) and bool(node_cpu) and str(host).lower() in str(node_cpu).lower()
+        source = "catalog-same-cpu" if same else "catalog-other"
+    out["rtf"] = value
+    out["rtfSource"] = source if source in RTF_SOURCES and value is not None else "none"
+    out["rtfThreads"], out["rtfHost"] = threads, host
+    out["rtfRef"] = {k: ref.get(k) for k in ("value", "host", "threads", "kind")} if isinstance(ref, dict) else None
+    ce = e.get("convError") if isinstance(e.get("convError"), dict) else {}
+    out["convError"] = _num(row.get("convError")) if _num(row.get("convError")) is not None else _num(ce.get("value"))
+    out["convErrorSource"] = row.get("convErrorSource") or ce.get("source")
+    out["convErrorAlt"] = row.get("convErrorAlt") or ce.get("alt")
+    out["csCer"] = _num(row.get("csCer")) if row.get("csCer") is not None else _num(e.get("csCer"))
+    out["enConvWer"] = _num(row.get("enConvWer")) if row.get("enConvWer") is not None else _num(e.get("enConvWer"))
+    speed = row.get("speed") if isinstance(row.get("speed"), dict) else {}
+    out["ramMb"] = _num(row.get("ramMb")) or _num(speed.get("peakRssMb")) or _num(e.get("ramMb"))
+    out["vramMb"] = e.get("vramMb")
+    out["licence"] = row.get("licence") or e.get("licence")
+    out["suspiciousShare"] = _num(row.get("suspiciousShare"))
+    out["notes"] = [str(x) for x in (e.get("notes") or [])][:6]
+    return out
+
+
+def sort_engine_rows(rows: list[dict]) -> list[dict]:
+    """一张表、按实时率从小到大(R1);没有实时率的(没有显卡的电脑上要显卡的)放最后,按对话错误率排。"""
+    def key(r):
+        if r.get("rtf") is not None:
+            return (0, r["rtf"], r.get("name") or "")
+        ce = r.get("convError")
+        return (1, ce if ce is not None else math.inf, r.get("name") or "")
+    return sorted(rows, key=key)
+
+
+def _plain(x):
+    """策略对象 → 普通的 dict / list(dataclass、带 to_json 的、dict 都行)。"""
+    if dataclasses.is_dataclass(x) and not isinstance(x, type):
+        return dataclasses.asdict(x)
+    if hasattr(x, "to_json") and callable(x.to_json):
+        return x.to_json()
+    return x
+
+
+def _g(d: dict, camel: str, default=None):
+    """B.7 的 JSON 用驼峰;dataclass 可能是下划线。两种都认。"""
+    if not isinstance(d, dict):
+        return default
+    if camel in d:
+        return d[camel]
+    snake = "".join("_" + c.lower() if c.isupper() else c for c in camel)
+    return d.get(snake, default)
+
+
+def policy_view(pol) -> dict:
+    """policy.json(B.7)→ 页面要的那几项。没有文件或者读不了:重转关着、没选引擎(B.7 的出厂默认)。"""
+    if pol is None:
+        return {"repass": {"enabled": False, "engine": None, "node": None, "padMs": DEFAULT_PAD_MS,
+                           "hoursPerDay": DEFAULT_HOURS, "setAt": None, "setBy": None},
+                "live": {"engine": "auto"}, "admins": [], "nodes": {}}
+    if isinstance(pol, dict):
+        rp, lv, adm, nodes = pol.get("repass"), pol.get("live"), pol.get("admins"), pol.get("nodes")
+    else:
+        rp, lv, adm, nodes = (_plain(getattr(pol, "repass", None)), _plain(getattr(pol, "live", None)),
+                              getattr(pol, "admins", None), _plain(getattr(pol, "nodes", None)))
+    rp, lv = _plain(rp) or {}, _plain(lv) or {}
+    pad, hours = _num(_g(rp, "padMs")), _num(_g(rp, "hoursPerDay"))
+    return {"repass": {"enabled": bool(_g(rp, "enabled", False)), "engine": _g(rp, "engine"), "node": _g(rp, "node"),
+                       "padMs": int(pad) if pad is not None else DEFAULT_PAD_MS,
+                       "hoursPerDay": hours if hours is not None else DEFAULT_HOURS,
+                       "setAt": _g(rp, "setAt"), "setBy": _g(rp, "setBy")},
+            "live": {"engine": _g(lv, "engine") or "auto"},
+            "admins": [str(a) for a in (adm or []) if isinstance(a, str)],
+            "nodes": nodes if isinstance(nodes, dict) else {}}
+
+
+def _policy_module():
+    """policy.py(B.7,另一位一起在写):找不到就 None,页面只读、改不了。"""
+    try:
+        return importlib.import_module("aac_companion.speech.policy")
+    except ImportError:
+        return None
+
+
+def _apply_changes(p, changes: dict):
+    """把网页这次改的几项写进刚重新读出来的策略(C15:只动改了的键)。p 是 dict 或者带 repass/live 的对象。"""
+    for sect, kv in changes.items():
+        if isinstance(p, dict):
+            tgt = p.setdefault(sect, {})
+        else:
+            tgt = getattr(p, sect)
+        for k, v in kv.items():
+            if isinstance(tgt, dict):
+                tgt[k] = v
+            else:
+                snake = "".join("_" + c.lower() if c.isupper() else c for c in k)
+                setattr(tgt, snake if hasattr(tgt, snake) else k, v)
+    return p
+
+
+def policy_update(data_dir: Path, changes: dict, by: str):
+    """经 policy.py 的 Policy.update(锁住、重读、只改这几项、整个换掉;C15)写进去。返回改完的策略。"""
+    pm = _policy_module()
+    if pm is None:
+        raise RuntimeError("policy_missing")
+    fn = lambda p: _apply_changes(p, changes)  # noqa: E731
+    upd = inspect.getattr_static(pm.Policy, "update", None) if hasattr(pm, "Policy") else None
+    if isinstance(upd, (classmethod, staticmethod)):
+        res = pm.Policy.update(data_dir, fn, by=by)
+    elif upd is not None:
+        res = pm.Policy.load(data_dir).update(fn, by=by)
+    elif hasattr(pm, "update"):
+        res = pm.update(data_dir, fn, by=by)
+    else:
+        raise RuntimeError("policy_missing")
+    return res if res is not None else pm.Policy.load(data_dir)
 
 
 def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) -> FastAPI:
@@ -531,9 +739,12 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
                     "until": int(dev.claim_by * 1000) if dev.claim_by else None}
         return {"phones": out, "stepupLeft": stepup_left(s),
                 "ticket": {"until": int(t.until * 1000), "done": t.done} if t else None,
-                "requests": reqs, "code": code,
-                "confirmWith": {"phoneCode": True, "writtenCode": auth.codes_left(s.pid) > 0,
-                                "passkey": bool(auth.passkey_ids(s.pid, pk.rp_id_for((request.headers.get("host") or "").lower()) or ""))}}
+                "requests": reqs, "code": code, "confirmWith": confirm_with(s.pid, request)}
+
+    def confirm_with(pid: str, request: Request) -> dict:
+        """再确认一次能用哪几种(加手机、改语音设置共用一套)。"""
+        return {"phoneCode": True, "writtenCode": auth.codes_left(pid) > 0,
+                "passkey": bool(auth.passkey_ids(pid, pk.rp_id_for((request.headers.get("host") or "").lower()) or ""))}
 
     @app.post("/api/phones/confirm")
     async def phones_confirm(request: Request):
@@ -730,7 +941,7 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
                 "browser": d["browsers"][s.bid]["name"], "codesLeft": len(d["codes"]),
                 "hasArchive": archives.exists(s.pid), "tz": tz_of(s.pid), "idleS": IDLE_S,
                 "passkeys": len(d.get("passkeys") or {}),
-                "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout", "passkey", "phone", "stepup"))][-20:]}
+                "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout", "passkey", "phone", "stepup", "speech"))][-20:]}
 
     @app.post("/api/ask")
     async def ask(request: Request):
@@ -854,5 +1065,381 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
             return Response(blob[start:end + 1], status_code=206, media_type="audio/ogg",
                             headers={"Content-Range": f"bytes {start}-{end}/{total}", "Accept-Ranges": "bytes"})
         return Response(blob, media_type="audio/ogg", headers={"Accept-Ranges": "bytes"})
+
+    # ---------------------------------------------------------------- 语音(计划 D):引擎表、两条线、重转进度、管理员改设置
+    data_dir = Path(archives.data_dir)
+    benches: dict[str, dict] = {}                      # 量速度的编号 → {node, at, seconds, done}
+
+    def speech_router():
+        return getattr(getattr(st, "speech", None), "router", None)
+
+    def speech_policy():
+        pm = _policy_module()
+        if pm is None:
+            return None
+        try:
+            return pm.Policy.load(data_dir)
+        except Exception as e:  # noqa: BLE001  读不了就按出厂默认(关着),页面照样能看
+            log.warning("语音策略读不了(%s)", type(e).__name__)
+            return None
+
+    def speech_admins(pv: dict) -> tuple[list[str], bool]:
+        """(管理员的成员编号, 要不要提示在电脑上设)。没设 admins、这台电脑只有一个成员:就是这个人(R3,还是要再确认)。"""
+        registry.refresh()
+        listed = [a for a in pv["admins"] if a in registry.people]
+        if listed:
+            return listed, False
+        if len(registry.people) == 1:
+            return list(registry.people), False
+        return [], True
+
+    def node_budget(pv: dict, n: dict) -> float:
+        """这个节点每天给重转的小时。重转工作现在只有一个预算(repass.hoursPerDay,所有节点加起来;repass.py round),
+        每个节点自己的预算(policy 的 nodes.<id>.hoursPerDay、别的机器默认 REMOTE_HOURS)有了以后再用,
+        免得页面说转得完、工作却在 hoursPerDay 停下。"""
+        return pv["repass"]["hoursPerDay"]
+
+    def speech_nodes(pv: dict) -> list[dict]:
+        """登记过的语音节点:编号、名字、本机不本机、状态、哪几档停着(用电池)、硬件。只有编号和数。"""
+        router = speech_router()
+        if router is None:
+            return []
+        view = getattr(router, "nodes_view", None)
+        try:
+            if callable(view):
+                raw = [dict(n) for n in view() or []]
+            else:
+                raw = []
+                for ns in router._sync():
+                    eng = getattr(ns, "engines", None)
+                    hw = getattr(ns, "hardware", None) or (eng.get("hardware") if isinstance(eng, dict) else None)
+                    raw.append({"id": ns.rec.id, "name": ns.rec.name, "local": bool(ns.rec.local), "state": ns.state,
+                                "paused": sorted(k for k, v in (ns.paused or {}).items() if v), "hardware": hw})
+        except Exception as e:  # noqa: BLE001
+            log.warning("语音节点的样子拿不到(%s)", type(e).__name__)
+            return []
+        out = []
+        for n in raw:
+            hw = n.get("hardware") if isinstance(n.get("hardware"), dict) else None
+            paused = n.get("paused")
+            if isinstance(paused, dict):
+                paused = sorted(k for k, v in paused.items() if v)
+            row = {"id": str(n.get("id") or ""), "name": str(n.get("name") or ""), "local": bool(n.get("local")),
+                   "state": n.get("state") or "unknown", "paused": [str(p) for p in paused or []],
+                   "hardware": {k: hw.get(k) for k in ("cpu", "threads", "ramGb", "gpus")} if hw else None}
+            row["budgetHoursPerDay"] = node_budget(pv, row)
+            out.append(row)
+        return out
+
+    def speech_catalog():
+        try:
+            from . import speech as _speech_pkg  # noqa: F401  让 aac_speech_proto 可以 import(仓库里那一份)
+            from aac_speech_proto import catalog as cm
+            return cm.load()
+        except Exception as e:  # noqa: BLE001
+            log.warning("引擎目录读不了(%s)", type(e).__name__)
+            return None
+
+    def speech_engine_rows(nodes: list[dict], cat) -> list[dict]:
+        """路由器从节点拿到的引擎表(router.engines_view(),不现查节点);还没有的话只列目录,都不能选。"""
+        router = speech_router()
+        raw: list[dict] = []
+        fn = getattr(router, "engines_view", None)
+        if callable(fn):
+            try:
+                raw = [dict(r) for r in fn() or [] if isinstance(r, dict) and r.get("id")]
+            except Exception as e:  # noqa: BLE001
+                log.warning("引擎表拿不到(%s)", type(e).__name__)
+        cpu_of = {n["id"]: (n.get("hardware") or {}).get("cpu") for n in nodes}
+        if raw:
+            return [norm_engine_row(r, cat.get(r["id"]) if cat else None, cpu_of.get(r.get("node"))) for r in raw]
+        state = "not_probed" if nodes else "no_node"
+        local_cpu = next((c for n in nodes if n.get("local") for c in [cpu_of.get(n["id"])]), None)
+        return [norm_engine_row({"id": e["id"], "state": state, "usable": False}, e, local_cpu) for e in (cat.entries if cat else [])]
+
+    def speech_hours() -> dict | None:
+        """最近 7 个整天的录音和人声小时(stats.py,D.2;它自己缓存 10 分钟)。照策略里的切法算(和重转真正切的一样)。只有数。"""
+        try:
+            sm = importlib.import_module("aac_companion.speech.stats")
+        except ImportError:
+            return None
+        try:
+            return sm.load_stats(archives, registry, None, int(time.time() * 1000))
+        except Exception as e:  # noqa: BLE001
+            log.warning("算两条线的小时数出错(%s)", type(e).__name__)
+            return None
+
+    def speech_progress(pid: str, pv: dict, rows: list[dict], hours: dict | None) -> dict | None:
+        """这个人自己的重转进度(B.10 加 state、todayBudgetUsedH)。只有数和日期。
+        etaDays 是整台电脑的:全家还没转的人声 × 钉住的引擎的实时率 ÷ 每天净转得掉的小时(B − 每天新录的人声 × 实时率;
+        B 全家、两部手机共用)。净转得掉的 ≤ 0 → etaDays 空、keepsUp false(照这个预算追不上)。"""
+        if not archives.exists(pid):
+            return None
+        rp = getattr(st, "repass", None)
+        if rp is None or not callable(getattr(rp, "progress", None)):
+            return {"state": "off" if not pv["repass"]["enabled"] else "not_running"}
+        try:
+            p = rp.progress(pid) or {}
+        except Exception as e:  # noqa: BLE001
+            log.warning("重转进度拿不到(%s)", type(e).__name__)
+            return {"state": "unknown"}
+        ints = lambda d: {str(k): int(v) for k, v in (d or {}).items() if _num(v) is not None} if isinstance(d, dict) else {}  # noqa: E731
+        day = lambda v: v if isinstance(v, str) and len(v) == 10 and v.replace("-", "").isdigit() else None  # noqa: E731
+        done_h = (_num(p.get("speechMsDone")) or 0) / 3_600_000
+        pend_h = (_num(p.get("speechMsPending")) or 0) / 3_600_000
+        all_h = pend_h
+        fn = getattr(rp, "pending_ms_all", None)
+        if callable(fn):
+            try:
+                all_h = max(pend_h, (_num(fn()) or 0) / 3_600_000)
+            except Exception as e:  # noqa: BLE001
+                log.info("全家还没转的小时拿不到(%s)", type(e).__name__)
+        pin = next((r for r in rows if r["pinned"]["repass"] and r["rtf"] is not None), None)
+        b = pv["repass"]["hoursPerDay"] if pin else None
+        inflow = _num(hours.get("speechHoursPerDay")) if isinstance(hours, dict) and _num(hours.get("days")) else None
+        eta = keeps = None
+        if all_h <= 0:
+            eta = 0
+        elif pin and b:
+            net = b - (inflow or 0.0) * pin["rtf"]
+            keeps = net > 0
+            eta = math.ceil(all_h * pin["rtf"] / net) if net > 0 else None
+        reason = p.get("reason")
+        reason = reason if isinstance(reason, str) and 0 < len(reason) <= 40 and reason.replace("_", "").isalnum() else None
+        return {"state": str(p.get("state") or "unknown"), "reason": reason, "captures": ints(p.get("captures")),
+                "days": ints(p.get("days")),
+                "speechHoursDone": round(done_h, 2), "speechHoursPending": round(pend_h, 2), "etaDays": eta, "keepsUp": keeps,
+                "etaScope": "computer",
+                "todayBudgetUsedH": round(_num(p.get("todayBudgetUsedH")) or 0, 2),
+                "newestDoneDay": day(p.get("newestDoneDay")), "oldestPendingDay": day(p.get("oldestPendingDay")),
+                "changed": int(_num(p.get("changed")) or 0), "kept": int(_num(p.get("kept")) or 0),
+                "suspicious": int(_num(p.get("suspicious")) or 0)}
+
+    def speech_state(s: WebSession, request: Request) -> dict:
+        pv = policy_view(speech_policy())
+        admins, need_cli = speech_admins(pv)
+        admin = s.pid in admins
+        nodes = speech_nodes(pv)
+        cat = speech_catalog()
+        rows = speech_engine_rows(nodes, cat)
+        b_local = pv["repass"]["hoursPerDay"]
+        lines, why = None, "admins_only"
+        hours = speech_hours()                          # 每个人的进度都要它算"还要几天"(只给天数,不给小时)
+        if admin:                                       # 一家录了多少小时:只给管理员看(D.1)
+            lines = speech_lines(hours, b_local)
+            why = None if lines else ("no_full_day" if isinstance(hours, dict) else "unavailable")
+        budget_of = {n["id"]: n["budgetHoursPerDay"] for n in nodes}
+        rp_eng, rp_node, live_eng = pv["repass"]["engine"], pv["repass"]["node"], pv["live"]["engine"]
+        for r in rows:
+            r["zone"], r["share"] = speech_zone(r["rtf"], lines, budget_of.get(r["node"], b_local))
+            r["pinned"] = {"repass": bool(rp_eng) and r["id"] == rp_eng and rp_node in (None, r["node"]),
+                           "live": live_eng != "auto" and r["id"] == live_eng}
+        rows = sort_engine_rows(rows)
+        refs = []
+        for x in (cat.references if cat else []):
+            ce = x.get("convError") if isinstance(x.get("convError"), dict) else {}
+            refs.append({"id": x.get("id"), "name": x.get("name"), "convError": _num(ce.get("value")),
+                         "convErrorSource": ce.get("source"), "convErrorAlt": ce.get("alt"), "selectable": False})
+        return {"canChange": admin, "needAdminCli": need_cli, "stepupLeftS": stepup_left(s),
+                "confirmWith": confirm_with(s.pid, request), "policyWritable": _policy_module() is not None,
+                "policy": {"repass": {k: v for k, v in pv["repass"].items()}, "live": dict(pv["live"])},
+                "nodes": nodes, "lines": lines, "linesWhy": why, "engines": rows, "references": refs,
+                "sources": dict(cat.sources) if cat else {}, "catalogUpdated": cat.updated if cat else None,
+                "progress": speech_progress(s.pid, pv, rows, hours),
+                "limits": {"padMs": list(SPEECH_PAD_MS), "hoursPerDay": list(SPEECH_HOURS), "benchS": list(BENCH_S)}}
+
+    @app.get("/api/speech")
+    async def speech_get(request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        return await asyncio.to_thread(speech_state, s, request)
+
+    def speech_guard(s: WebSession | None) -> tuple[JSONResponse | None, dict | None]:
+        """改语音设置、叫节点量速度:已登录、是管理员、再确认还在 5 分钟里。"""
+        if s is None:
+            return err(401, "signed_out"), None
+        pv = policy_view(speech_policy())
+        admins, _ = speech_admins(pv)
+        if s.pid not in admins:
+            return err(403, "not_allowed"), None
+        if stepup_left(s) <= 0:
+            return err(403, "stepup_needed"), None
+        return None, pv
+
+    def tell_admins(pid: str, summary: str, request: Request) -> None:
+        """改了语音设置:给每个管理员发一封信(P2;设了邮箱、配了发信账户的)。信里只有名字、电脑、引擎名和数、来源。"""
+        if not auth.mailer.configured():
+            return
+        pv = policy_view(speech_policy())
+        who = registry.people[pid].name if pid in registry.people else pid[:8]
+        body_ = (f"{who} 刚在网页上改了电脑「{st.computer_name}」的语音设置:{summary}(来源 {source_of(request)})。"
+                 f"不是你们改的:在电脑上运行 aac speech policy show 看现在的设置,并请改的人在手机上登出所有浏览器。\n\n"
+                 f"{who} just changed the speech settings of the computer \"{st.computer_name}\" from the web page: {summary} "
+                 f"(from {source_of(request)}). If this wasn't expected, run aac speech policy show on the computer.")
+        for a in speech_admins(pv)[0]:
+            addr = auth.email_of(a)
+            if not addr:
+                continue
+            try:
+                auth.mailer.send(addr, "AAC:语音设置改了 / Speech settings changed", body_)
+            except Exception as e:  # noqa: BLE001
+                log.info("改语音设置的通知信没发出去:%s", type(e).__name__)
+
+    @app.post("/api/speech/policy")
+    async def speech_policy_set(request: Request):
+        s = current(request)
+        bad, pv = await asyncio.to_thread(speech_guard, s)
+        if bad is not None:
+            return bad
+        if _policy_module() is None:
+            return err(503, "not_ready")
+        o = await body(request)
+        for sect, v in o.items():
+            if sect not in WEB_POLICY_KEYS or not isinstance(v, dict):
+                return err(400, "bad_request", {"field": str(sect)[:40]})
+            for k in v:
+                if k in CLI_ONLY_KEYS.get(sect, ()):
+                    return err(400, "cli_only", {"field": f"{sect}.{k}"})       # P1:只能在电脑上改
+                if k not in WEB_POLICY_KEYS[sect]:
+                    return err(400, "bad_request", {"field": f"{sect}.{str(k)[:40]}"})
+        rp, lv = dict(o.get("repass") or {}), dict(o.get("live") or {})
+        if not rp and not lv:
+            return err(400, "bad_request", {"field": "empty"})
+        if "enabled" in rp and not isinstance(rp["enabled"], bool):
+            return err(400, "bad_request", {"field": "repass.enabled"})
+        if "padMs" in rp:
+            v = rp["padMs"]
+            if _num(v) is None or int(v) != v or not SPEECH_PAD_MS[0] <= v <= SPEECH_PAD_MS[1]:
+                return err(400, "bad_request", {"field": "repass.padMs"})
+            rp["padMs"] = int(v)
+        if "hoursPerDay" in rp:
+            v = _num(rp["hoursPerDay"])
+            if v is None or not SPEECH_HOURS[0] <= v <= SPEECH_HOURS[1]:
+                return err(400, "bad_request", {"field": "repass.hoursPerDay"})
+            rp["hoursPerDay"] = round(v, 2)
+        if ("engine" in rp and rp["engine"] is not None and not isinstance(rp["engine"], str)) or \
+                ("engine" in lv and not isinstance(lv["engine"], str)):
+            return err(400, "bad_request", {"field": "engine"})
+
+        def check_engines():
+            nodes = speech_nodes(pv)
+            rows = speech_engine_rows(nodes, speech_catalog())
+            if rp.get("engine"):
+                cand = [r for r in rows if r["id"] == rp["engine"] and pv["repass"]["node"] in (None, r["node"])]
+                if not cand:
+                    return err(409, "engine_unusable", {"reason": "unknown"})
+                if not any(r["usable"] for r in cand):
+                    st_ = cand[0]["state"]
+                    return err(409, "engine_unusable", {"reason": "not_verified" if st_ == "ok" else st_})
+            if lv.get("engine") and lv["engine"] != "auto":
+                cand = [r for r in rows if r["id"] == lv["engine"]]
+                if not cand:
+                    return err(409, "engine_unusable", {"reason": "unknown"})
+                if not any(r["usable"] and r["liveWorker"] for r in cand):
+                    return err(409, "engine_unusable", {"reason": "no_live_worker" if any(r["usable"] for r in cand)
+                                                        else cand[0]["state"]})
+            return None
+        if (r := await asyncio.to_thread(check_engines)) is not None:
+            return r
+        if rp.get("enabled", pv["repass"]["enabled"]) and not rp.get("engine", pv["repass"]["engine"]):
+            return err(400, "no_engine")                 # 开着重转却没选引擎
+        changes = {k: v for k, v in (("repass", rp), ("live", lv)) if v}
+        by = f"web:{s.pid[:8]}"
+        try:
+            newp = await asyncio.to_thread(policy_update, data_dir, changes, by)
+        except Exception as e:  # noqa: BLE001
+            log.warning("语音设置没存上(%s)", type(e).__name__)
+            return err(500, "save_failed")
+        summary = ";".join(f"{sect}.{k}={'on' if v is True else 'off' if v is False else v}"
+                           for sect, kv in changes.items() for k, v in kv.items())[:160]
+        bname = (await asyncio.to_thread(auth.load, s.pid))["browsers"].get(s.bid, {}).get("name")
+        auth.record(s.pid, "speech_policy_set", summary, bname, source_of(request))
+        await asyncio.to_thread(tell_admins, s.pid, summary, request)
+        rpw = getattr(st, "repass", None)
+        if rpw is not None and callable(getattr(rpw, "kick", None)):
+            try:
+                rpw.kick()
+            except Exception as e:  # noqa: BLE001
+                log.info("叫重转醒来没成(%s)", type(e).__name__)
+        log.info("网页上改了语音设置(%s):%s", s.pid[:8], summary)
+        nv = policy_view(newp)
+        return {"ok": True, "policy": {"repass": nv["repass"], "live": nv["live"]}}
+
+    @app.post("/api/speech/bench")
+    async def speech_bench(request: Request):
+        """叫节点量一次速度(D.4):用电池时不量(409 on_battery);一个节点同时只量一个。"""
+        s = current(request)
+        bad, pv = await asyncio.to_thread(speech_guard, s)
+        if bad is not None:
+            return bad
+        router = speech_router()
+        if router is None:
+            return err(404, "no_node")
+        o = await body(request)
+        seconds = o.get("seconds", 60)
+        if _num(seconds) is None or int(seconds) != seconds or not BENCH_S[0] <= seconds <= BENCH_S[1]:
+            return err(400, "bad_request", {"field": "seconds"})
+        states = await asyncio.to_thread(router._sync)
+        want = str(o.get("node") or "")
+        hit = [ns for ns in states if ns.rec.id == want] if want else (states if len(states) == 1 else [])
+        if not hit:
+            return err(404, "no_node")
+        ns = hit[0]
+        if (ns.paused or {}).get("bulk"):
+            return err(409, "on_battery")
+        if ns.state not in ("available", "paused"):
+            return err(409, "node_unavailable", {"state": ns.state})
+        eid = str(o.get("engine") or "")
+        engs = [e for e in (ns.caps or {}).get("asr") or [] if isinstance(e, dict) and e.get("id") == eid and not e.get("test")]
+        if not engs or not isinstance(engs[0].get("key"), str):
+            return err(409, "engine_unusable", {"reason": "not_configured"})
+        now = time.monotonic()
+        for b in benches.values():
+            if b["node"] == ns.rec.id and not b["done"] and now - b["at"] < b["seconds"] * 2 + 120:
+                return err(409, "bench_running")
+        from .speech.client import SpeechClient, SpeechError
+        try:
+            r = await SpeechClient(ns.rec, allow_test=router.allow_test).control(
+                {"op": "bench", "kind": "asr", "engine": engs[0]["key"], "seconds": int(seconds), "sample": BENCH_SAMPLE})
+        except SpeechError as e:
+            return err(502, "node_error", {"code": e.code})
+        bid = r.get("bench") if isinstance(r, dict) else None
+        if not isinstance(bid, str) or not bid.replace("-", "").isalnum() or len(bid) > 64:
+            return err(502, "node_error", {"code": "no_bench"})
+        for k in [k for k, b in benches.items() if b["done"] or now - b["at"] > 3600]:
+            benches.pop(k, None)
+        benches[bid] = {"node": ns.rec.id, "at": now, "seconds": int(seconds), "done": False, "engine": eid}
+        log.info("网页上叫节点量速度(%s):%s,%d 秒", s.pid[:8], eid, int(seconds))
+        return JSONResponse({"bench": bid}, status_code=202)
+
+    @app.get("/api/speech/bench/{bid}")
+    async def speech_bench_result(bid: str, request: Request):
+        s = current(request)
+        if s is None:
+            return err(401, "signed_out")
+        b = benches.get(bid)
+        router = speech_router()
+        if b is None or router is None:
+            return err(404, "no_bench")
+        ns = router.nodes.get(b["node"])
+        if ns is None:
+            return err(404, "no_node")
+        from .speech.client import SpeechClient, SpeechError
+        try:
+            r = await SpeechClient(ns.rec, allow_test=router.allow_test).bench_result(bid)
+        except SpeechError as e:
+            return err(502, "node_error", {"code": e.code})
+        state = str(r.get("state") or "unknown")
+        res = r.get("result") if isinstance(r.get("result"), dict) else {}
+        if state in ("done", "failed"):
+            b["done"] = True
+            if state == "done":
+                try:
+                    await router.probe(ns)                 # 节点存下了新的速度:重看一次,表里马上有
+                except Exception as e:  # noqa: BLE001
+                    log.info("量完以后重看节点没成(%s)", type(e).__name__)
+        return {"state": state, "engine": b["engine"], "rtf": _num(res.get("rtf")), "audioSec": _num(res.get("audioSec")),
+                "error": str(r.get("error"))[:40] if r.get("error") else None}
 
     return app

@@ -40,3 +40,25 @@ table { border-collapse: collapse; width: 100%; font-size: .9rem; } td { padding
 .qr { display:block; width: 280px; max-width: 100%; image-rendering: pixelated; background:#fff; padding: 8px; border-radius: 8px; margin-top: 12px; }
 .qr.covered { filter: blur(14px); }
 .number { font-size: 2rem; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+
+/* 语音:引擎表(计划 D.3)。条的宽度由 app.js 经 CSSOM 设 */
+input[type=radio], input[type=checkbox] { width: auto; margin: 0; }
+select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+label.check { display: flex; gap: 8px; align-items: center; color: var(--fg); font-size: 1rem; }
+.small { font-size: .82rem; }
+.scroll { overflow-x: auto; }
+table.engines th { text-align: left; font-weight: 600; font-size: .82rem; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+table.engines td { vertical-align: top; }
+table.engines tr.unusable td { color: var(--muted); }
+table.engines tr.ref td { font-style: italic; }
+.ename { font-weight: 600; }
+.badges { display: flex; gap: 4px; flex-wrap: wrap; margin: 2px 0; }
+.badge { font-size: .72rem; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+.badge.on { border-color: var(--accent); color: var(--accent); }
+.badge.warnb { border-color: var(--warn); color: var(--warn); }
+.barbox { width: 120px; height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 6px; }
+.bar { height: 100%; width: 0; background: var(--muted); }
+.bar.zone-all { background: #2f9e44; } .bar.zone-speech { background: var(--accent); } .bar.zone-partial { background: #e8590c; }
+.zone-all-t { color: #2f9e44; } .zone-partial-t { color: #e8590c; }
+tr.rtfline td { color: var(--accent); font-size: .82rem; font-weight: 600; text-align: center; border-bottom: 2px dashed var(--accent); padding: 6px; }
+button.small { padding: 2px 8px; font-size: .82rem; margin-top: 4px; }

@@ -6,8 +6,18 @@
     aac speech nodes remove <节点> [--yes]
     aac speech status [--json]
     aac speech bench [<节点>] [--engine 引擎] [--seconds N] [--sample public|synthetic]
+    aac speech engines [--json]                                  目录里的引擎,每个节点上的样子(实时率、能不能用)
+    aac speech policy show [--json]
+    aac speech policy set <项>=<值> …                             repass.engine=fireredasr2-aed-int8 repass.enabled=true …
+    aac speech admins list|add <成员>|remove <成员>              能在网页上改语音设置的成员
+    aac speech repass status [--json]                            进度(前门写的 repass-status.json)
+    aac speech repass estimate [--pad 毫秒] [--days N]           照切法估每天要交多少小时的人声(只读时间列)
+    aac speech repass pause|resume
+    aac speech repass retry | redo [--engine 引擎] [--days N] | revert --engine 引擎 [--yes] | align [--member 成员] [--sample N]
 
-这些命令在自己的进程里跑:改的是 data/speech-nodes.sealed(前门按修改时间重读),要问节点的自己去问。
+这些命令在自己的进程里跑:改的是 data/speech-nodes.sealed、data/speech/policy.json(前门按修改时间重读),要问节点的自己去问。
+要解密、要改归档的(repass retry/redo/revert/align)写进 data/speech/commands/,前门里的重转工作一轮拿一次,做完写
+`<编号>.done.json`;命令等最多 --wait 秒把结果印出来(前门没在跑就一直放着,下次起来做)。
 **不印钥匙、token、节点码**;输出里只有名字、地址、编号的前几位、引擎名、数字。
 """
 from __future__ import annotations
@@ -25,7 +35,7 @@ from pathlib import Path
 from ..config import DATA_DIR
 from .client import NodeRejected, SpeechError, SpeechClient, Transport
 from .nodes import NodeBook, NodeBookError, NodeCodeError, NodeRecord, loopback_http_url, parse_local_code
-from .router import PRIOR, UNKNOWN_Q
+from .quality import UNKNOWN_Q, prior_q
 
 STATE_NAMES = {"available": "在", "busy": "忙", "paused": "停着", "absent": "不在", "rejected": "钥匙不认(要重新登记)",
                "unknown": "还没看过"}
@@ -268,7 +278,6 @@ def cmd_status(args, book: NodeBook, data_dir: Path) -> int:
         _say(f"{n.name}({n.client_name or '-'})  {here}  {', '.join(n.addresses)}  加密:关(本机;S1 之前只有不封的路)"
              f"  {'开着' if n.enabled else '关着(aac speech nodes set … --enabled yes)'}  引擎 {len(caps.get('asr') or [])} 个")
         used = {e.get("key") for e in fd.get("engines") or []}
-        prior = PRIOR
         for e in caps.get("asr") or []:
             if not isinstance(e, dict):
                 continue
@@ -276,7 +285,7 @@ def cmd_status(args, book: NodeBook, data_dir: Path) -> int:
             rtf = sp.get("workRtf") if sp.get("workRtf") is not None else sp.get("rtf")
             dc = {"verified": "测过", "unverified": "没测过", "failed": "没过"}.get(e.get("diskClean"), str(e.get("diskClean")))
             use = "前门在用" if e.get("key") in used else ("占位引擎,不用" if e.get("test") else "前门不用")
-            _say(f"  {e.get('key')}  先验 {prior.get(e.get('id'), UNKNOWN_Q):.2f}  不落盘:{dc}  干活时实时率 {rtf if rtf is not None else '-'}"
+            _say(f"  {e.get('key')}  先验 {prior_q(e.get('id'), UNKNOWN_Q):.2f}  不落盘:{dc}  干活时实时率 {rtf if rtf is not None else '-'}"
                  f"  live 在算 {fd.get('liveInflight', 0)}/{fd.get('liveLimit', '-')}  {use}")
             if not e.get("test") and e.get("diskClean") != "verified":
                 _say(f"    {UNVERIFIED_HINT}")
@@ -345,7 +354,7 @@ def cmd_bench(args, book: NodeBook) -> int:
         if args.engine:
             engines = [e for e in engines if e.get("id") == args.engine or e.get("key") == args.engine]
         else:
-            engines = sorted((e for e in engines if not e.get("test")), key=lambda e: PRIOR.get(e.get("id"), UNKNOWN_Q))
+            engines = sorted((e for e in engines if not e.get("test")), key=lambda e: prior_q(e.get("id"), UNKNOWN_Q))
         if not engines:
             return _err("节点上没有这个引擎" if args.engine else "节点上没有能量的引擎")
         eng = engines[0]
@@ -378,6 +387,296 @@ def cmd_bench(args, book: NodeBook) -> int:
         return _err(f"连不上节点({e.code})")
 
 
+# ---- engines ----
+
+def cmd_engines(args, book: NodeBook) -> int:
+    from aac_speech_proto import catalog as cat_mod
+    try:
+        cat = cat_mod.load()
+    except Exception as e:  # noqa: BLE001
+        cat = None
+        _say(f"引擎目录读不了({type(e).__name__})")
+
+    async def go():
+        out = []
+        for n in book.nodes():
+            c = SpeechClient(n)
+            try:
+                rep = await c.get_json("/v1/engines")
+                out.append((n, rep, None))
+            except SpeechError as e:
+                out.append((n, None, e.code))
+        return out
+    looks = asyncio.run(go())
+    if args.json:
+        print(json.dumps({"catalogUpdated": cat.updated if cat else None,
+                          "nodes": [{"id": n.id, "name": n.name, "error": err, "engines": (rep or {}).get("engines")}
+                                    for n, rep, err in looks]}, ensure_ascii=False, indent=1))
+        return 0
+    for n, rep, err in looks:
+        if err:
+            _say(f"{n.name}:连不上({err})")
+            continue
+        _say(f"{n.name}:")
+        for r in (rep or {}).get("engines") or []:
+            if not isinstance(r, dict):
+                continue
+            rtf = r.get("rtf") if isinstance(r.get("rtf"), dict) else {}
+            ce = (cat.get(r.get("id")) or {}).get("convError") if cat else None
+            ce_v = ce.get("value") if isinstance(ce, dict) else None
+            _say(f"  {r.get('id')}  {r.get('state')}{'(' + str(r.get('reason')) + ')' if r.get('reason') else ''}"
+                 f"  实时率 {rtf.get('value', '-')}({rtf.get('source', '-')})  对话错误率 {ce_v if ce_v is not None else '-'} %"
+                 f"  {'有 live 工作进程' if r.get('liveWorker') else '没有 live 工作进程'}")
+    return 0
+
+
+# ---- policy / admins ----
+
+def _parse_value(v: str):
+    low = v.strip().lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if low in ("null", "none", ""):
+        return None
+    try:
+        return int(v)
+    except ValueError:
+        pass
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    if "," in v:
+        return [x.strip() for x in v.split(",") if x.strip()]
+    return v
+
+
+def cmd_policy(args, data_dir: Path) -> int:
+    from .policy import CHECKS, Policy, PolicyError
+    if args.pcmd == "show":
+        p = Policy.load(data_dir)
+        d = p.to_json()
+        if args.json:
+            print(json.dumps(d, ensure_ascii=False, indent=1))
+            return 0
+        r = d["repass"]
+        _say(f"重转:{'开' if r['enabled'] else '关'},引擎 {r['engine'] or '没选'},节点 {r['node'] or '任何(本机的先)'},"
+             f"每天 {r['hoursPerDay']} 小时,每天最多新开 {r['bulkDaysPerDay']} 天的旧日子{',暂停着' if r['paused'] else ''}")
+        _say(f"  切法:前 {p.pad_before()} / 后 {p.pad_after()} 毫秒,封顶 {r['padCap']},合并 {r['merge']},"
+             f"跨切片接上 {'开' if r['carryIn'] else '关'}(间隙 < {r['carryInGapMs']} 毫秒,最长 {r['carryInMaxMs'] or '不限'}),"
+             f"音量调到 {r['levelDbfs']} dBFS(最多 +{r['maxGainDb']} dB)")
+        _say(f"  成员 {r['members'] if r['members'] == 'all' else ', '.join(m[:8] for m in r['members'])},"
+             f"天数 {r['days'] or '不限'};上次改:{_fmt_ms(r['setAt'])} {r['setBy'] or ''}")
+        _say(f"实时:{d['live']['engine']};管理员 {len(d['admins'])} 个")
+        return 0
+    changes = []
+    for kv in args.items:
+        if "=" not in kv:
+            return _err(f"要写成 项=值:{kv}")
+        k, v = kv.split("=", 1)
+        sect, _, key = k.partition(".")
+        if sect == "repass" and key in CHECKS and key not in ("setAt", "setBy"):
+            changes.append((sect, key, _parse_value(v)))
+        elif sect == "live" and key == "engine":
+            changes.append((sect, key, v.strip()))
+        else:
+            return _err(f"不认得 {k}(能改 repass.<项>、live.engine)")
+
+    def fn(p):
+        for sect, key, v in changes:
+            if sect == "repass":
+                if key == "members" and isinstance(v, str) and v != "all":
+                    v = [v]
+                p.repass[key] = v
+            else:
+                p.live[key] = v
+        return p
+    try:
+        Policy.update(data_dir, fn, by="cli")
+    except PolicyError as e:
+        return _err(f"不对:{e}")
+    _say("存好了(前门下一轮就用)")
+    return 0
+
+
+def _people(data_dir: Path) -> list[dict]:
+    try:
+        return [p for p in json.loads((data_dir / "people.json").read_text(encoding="utf-8")).get("people") or []
+                if isinstance(p, dict)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+def _find_member(data_dir: Path, q: str) -> dict | None:
+    ps = _people(data_dir)
+    hit = [p for p in ps if p.get("id") == q or p.get("name") == q]
+    hit = hit or [p for p in ps if str(p.get("id") or "").startswith(q)]
+    return hit[0] if len(hit) == 1 else None
+
+
+def cmd_admins(args, data_dir: Path) -> int:
+    from .policy import Policy
+    if args.acmd == "list":
+        p = Policy.load(data_dir)
+        names = {p_.get("id"): p_.get("name") for p_ in _people(data_dir)}
+        if not p.admins:
+            _say("没有设管理员(只有一个成员时网页上就是他;两个以上要在这里设)")
+        for a in p.admins:
+            _say(f"  {names.get(a, '(名单上没有了)')}  {a[:8]}")
+        return 0
+    m = _find_member(data_dir, args.member)
+    if m is None:
+        return _err("没有这个成员(或者有好几个对得上)")
+
+    def fn(p):
+        if args.acmd == "add" and m["id"] not in p.admins:
+            p.admins.append(m["id"])
+        if args.acmd == "remove":
+            p.admins = [a for a in p.admins if a != m["id"]]
+        return p
+    Policy.update(data_dir, fn, by="cli")
+    _say("存好了")
+    return 0
+
+
+# ---- repass ----
+
+def _send_command(data_dir: Path, op: str, args_: dict, wait_s: float) -> dict | None:
+    from ..archive import _write_private
+    d = data_dir / "speech" / "commands"
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cid = f"{int(time.time() * 1000)}-{os.urandom(3).hex()}"
+    _write_private(d / f"{cid}.json", json.dumps({"id": cid, "op": op, "args": args_}) + "\n")
+    done = d / f"{cid}.done.json"
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < wait_s:
+        if done.exists():
+            try:
+                r = json.loads(done.read_text(encoding="utf-8"))
+                done.unlink()
+                return r.get("result")
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.5)
+    return None
+
+
+def cmd_repass(args, data_dir: Path) -> int:
+    from .policy import Policy
+    if args.rcmd in ("pause", "resume"):
+        def fn(p):
+            p.repass["paused"] = args.rcmd == "pause"
+            return p
+        Policy.update(data_dir, fn, by="cli")
+        if args.rcmd == "resume":                 # 可疑太多停下来的也一起放开(jet 看过了)
+            _send_command(data_dir, "resume", {}, 0)
+        _say("暂停了" if args.rcmd == "pause" else "接着做")
+        return 0
+    if args.rcmd == "status":
+        try:
+            st = json.loads((data_dir / "speech" / "repass-status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return _err("前门还没写过重转的状态(没在跑,或者语音关着)")
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=1))
+            return 0
+        b = st.get("budget") or {}
+        _say(f"重转:{st.get('state')}{'(' + str(st.get('reason')) + ')' if st.get('reason') else ''},引擎 {st.get('engine') or '没选'};"
+             f"今天 {b.get('day')} 用了 {round((b.get('usedMs') or 0) / 3_600_000, 2)}/{b.get('hoursPerDay')} 小时,"
+             f"作业 {b.get('jobs', 0)} 个、段 {b.get('items', 0)} 个,新开了 {b.get('batchesOpened', 0)} 天;"
+             f"可疑 {round(100 * (st.get('suspicious') or {}).get('share', 0), 1)} %(最近 {(st.get('suspicious') or {}).get('items', 0)} 段);"
+             f"这份是 {_ago(st.get('at'))} 写的")
+        names = {p.get("id"): p.get("name") for p in _people(data_dir)}
+        for pid, pr in (st.get("people") or {}).items():
+            c, d = pr.get("captures") or {}, pr.get("days") or {}
+            _say(f"  {names.get(pid, pid[:8])}:采集 做完 {c.get('done', 0)}、等着 {c.get('pending', 0)}、在做 {c.get('running', 0)}、"
+                 f"没成 {c.get('failed', 0)}、跳过 {c.get('skipped', 0)}、等音频 {c.get('waitingAudio', 0)};"
+                 f"天 做完 {d.get('done', 0)}、做了一部分 {d.get('partial', 0)}、没做 {d.get('pending', 0)};"
+                 f"人声 做完 {round((pr.get('speechMsDone') or 0) / 3_600_000, 2)} 小时、还有 {round((pr.get('speechMsPending') or 0) / 3_600_000, 2)};"
+                 f"改了 {pr.get('changed', 0)} 句、留着手机的 {pr.get('kept', 0)}、可疑 {pr.get('suspicious', 0)};"
+                 f"最新做完 {pr.get('newestDoneDay') or '-'}、最早没做 {pr.get('oldestPendingDay') or '-'}")
+        return 0
+    if args.rcmd == "estimate":
+        return cmd_estimate(args, data_dir)
+    if args.rcmd == "revert" and not args.engine:
+        return _err("要说撤回哪个引擎写的(--engine)")
+    if args.rcmd == "revert" and not args.yes:
+        return _err(f"会把 {args.engine} 写的电脑转写都撤回(有上一份的放回上一份)。确定的话加 --yes")
+    a = {}
+    if getattr(args, "engine", None):
+        a["engine"] = args.engine
+    if getattr(args, "days", None):
+        a["days"] = args.days
+    if getattr(args, "member", None):
+        m = _find_member(data_dir, args.member)
+        if m is None:
+            return _err("没有这个成员")
+        a["member"] = m["id"]
+    if getattr(args, "sample", None):
+        a["sample"] = args.sample
+    r = _send_command(data_dir, args.rcmd, a, args.wait)
+    if r is None:
+        _say("交给前门了(它没在 --wait 秒里做完;前门没在跑的话下次起来做)")
+        return 0
+    _say(json.dumps(r, ensure_ascii=False))
+    return 0 if not (isinstance(r, dict) and r.get("error")) else 1
+
+
+def cmd_estimate(args, data_dir: Path) -> int:
+    """只读打开每个人的归档(明文的时间列),照现在的切法估每天要交多少小时。不解密,不写。"""
+    import sqlite3
+
+    from ..archive import Archives, speech_load_days
+    from .policy import Policy
+    pol = Policy.load(data_dir)
+    p = pol.cut_params()
+    if args.pad is not None:
+        p["padBeforeMs"] = p["padAfterMs"] = int(args.pad)
+    archives = Archives(data_dir)
+    now = int(time.time() * 1000)
+    since = now - args.days * 86_400_000
+    days: dict = {}
+    for person in _people(data_dir):
+        pid = str(person.get("id") or "")
+        if not pid or not archives.exists(pid):
+            continue
+        path = archives.data_dir / "people" / pid / "records.sqlite"
+        if not path.exists():
+            continue
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            for d, v in speech_load_days(db, since, now, p).items():
+                t = days.setdefault(d, {"recordedMs": 0, "speechMs": 0, "unionMs": 0})
+                for k in t:
+                    t[k] += v[k]
+        finally:
+            db.close()
+    rtf = None
+    try:
+        from aac_speech_proto import catalog as cat_mod
+        e = cat_mod.load().get(pol.repass["engine"] or "") if pol.repass["engine"] else None
+        r = (e or {}).get("rtfRef") if isinstance(e, dict) else None
+        rtf = r.get("value") if isinstance(r, dict) else (r if isinstance(r, (int, float)) else None)
+    except Exception:  # noqa: BLE001
+        pass
+    H = 3_600_000
+    _say(f"切法:前 {p['padBeforeMs']} / 后 {p['padAfterMs']} 毫秒,封顶 {p['padCap']},跨切片接上 {'开' if p['carryIn'] else '关'}")
+    tot = {"recordedMs": 0, "speechMs": 0}
+    for d in sorted(days):
+        v = days[d]
+        tot["recordedMs"] += v["recordedMs"]
+        tot["speechMs"] += v["speechMs"]
+        node_h = f",节点约 {v['speechMs'] / H * rtf:.1f} 小时(实时率 {rtf})" if rtf else ""
+        _say(f"  {d}:录了 {v['recordedMs'] / H:.2f} 小时,要交 {v['speechMs'] / H:.2f} 小时(合起来 {v['unionMs'] / H:.2f}){node_h}")
+    if days:
+        _say(f"合计:录了 {tot['recordedMs'] / H:.2f} 小时,要交 {tot['speechMs'] / H:.2f} 小时")
+    else:
+        _say("这些天没有录音")
+    return 0
+
+
 # ---- 入口 ----
 
 def main(argv: list[str], data_dir: Path | None = None) -> int:
@@ -406,6 +705,40 @@ def main(argv: list[str], data_dir: Path | None = None) -> int:
     p.add_argument("--engine")
     p.add_argument("--seconds", type=int, default=30)
     p.add_argument("--sample", choices=("public", "synthetic"), default="public")
+    p = sub.add_parser("engines")
+    p.add_argument("--json", action="store_true")
+    pp = sub.add_parser("policy")
+    ps = pp.add_subparsers(dest="pcmd", required=True)
+    p = ps.add_parser("show")
+    p.add_argument("--json", action="store_true")
+    p = ps.add_parser("set")
+    p.add_argument("items", nargs="+")
+    pa = sub.add_parser("admins")
+    pas = pa.add_subparsers(dest="acmd", required=True)
+    pas.add_parser("list")
+    for c in ("add", "remove"):
+        pas.add_parser(c).add_argument("member")
+    pr = sub.add_parser("repass")
+    prs = pr.add_subparsers(dest="rcmd", required=True)
+    p = prs.add_parser("status")
+    p.add_argument("--json", action="store_true")
+    p = prs.add_parser("estimate")
+    p.add_argument("--pad", type=int)
+    p.add_argument("--days", type=int, default=7)
+    prs.add_parser("pause")
+    prs.add_parser("resume")
+    for c in ("retry", "redo", "revert", "align"):
+        p = prs.add_parser(c)
+        p.add_argument("--wait", type=float, default=30.0)
+        if c in ("redo", "revert"):
+            p.add_argument("--engine")
+        if c == "redo":
+            p.add_argument("--days", type=int)
+        if c == "revert":
+            p.add_argument("--yes", action="store_true")
+        if c == "align":
+            p.add_argument("--member")
+            p.add_argument("--sample", type=int, default=20)
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
@@ -417,4 +750,12 @@ def main(argv: list[str], data_dir: Path | None = None) -> int:
         return cmd_status(args, book, data_dir)
     if args.cmd == "bench":
         return cmd_bench(args, book)
+    if args.cmd == "engines":
+        return cmd_engines(args, book)
+    if args.cmd == "policy":
+        return cmd_policy(args, data_dir)
+    if args.cmd == "admins":
+        return cmd_admins(args, data_dir)
+    if args.cmd == "repass":
+        return cmd_repass(args, data_dir)
     return 2

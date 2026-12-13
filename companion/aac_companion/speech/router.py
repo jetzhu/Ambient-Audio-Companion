@@ -41,13 +41,14 @@ from ..engine import join_texts, split_items
 from .client import (BadResult, EngineUnavailable, JobFailed, NodeBusy, NodeRejected, SealRequired, SpeechClient,
                      TooLarge, Transport, UnknownEngine)
 from .nodes import NodeBook, NodeRecord, may_send_unsealed
+from .quality import FAMILY_PRIOR, UNKNOWN_Q as _UNKNOWN_Q, prior_q
 
 log = logging.getLogger("aac.speech")
 
-# ---- 先验表(7.4 猜的顺序;q 小的好)。data/speech/policy.json 的 {"prior": {...}} 可以改 ----
-PRIOR = {"qwen3-asr-1.7b": 0.10, "fireredasr-llm": 0.10, "fireredasr-aed-l": 0.12, "whisper-large-v3": 0.20,
-         "sensevoice-small": 0.30, "paraformer": 0.30, "whisper-large-v3-turbo": 0.30, "whisper-small": 0.50}
-UNKNOWN_Q = 0.90          # 没在表里的引擎
+# ---- 先验(7.4;q 小的好):目录里发表过的对话错误率 / 100,没有的按家族猜(quality.py,计划 B.8)。
+# data/speech/policy.json 的 {"prior": {...}} 可以改 ----
+PRIOR = FAMILY_PRIOR      # 老名字(aac speech status 还在用)
+UNKNOWN_Q = _UNKNOWN_Q    # 没在表里的引擎
 TEST_Q = 9.0              # 占位引擎:只在 AAC_COMPANION_SPEECH_TEST=1 时才进候选,而且排最后
 TIE = 0.05                # q 差不到 5% 算一样好,再比估的时间
 
@@ -64,6 +65,7 @@ REPROBE_ON_REQUEST_S = 1.0       # 节点不在时,有人来转写就当场再�
 BAD_ENGINE_S = 30.0              # 节点说某个引擎不能用(503)以后,最多这么久不挑它;看节点看到它好好的就提早解开
 BAD_ENGINE_REPROBE_S = 5.0       # ……并且这么久以后再看一次节点(工作进程重启通常几秒)
 ACTIVE_PROBE_S, IDLE_PROBE_S, ACTIVE_WINDOW_S = 60.0, 600.0, 600.0
+ENGINES_EVERY_S = 300.0          # 节点的 /v1/engines 多久重拿一次(能力变了就马上拿;K4)
 STATE_EVERY_S = 10.0
 SLOT_POLL_S = 0.02
 DEFAULT_RTF = 0.2
@@ -137,6 +139,9 @@ class NodeState:
     probing: bool = False
     cancelled_all: bool = False
     bad_engines: dict = field(default_factory=dict)   # 引擎键 → 到什么时候(time.monotonic())之前不挑它
+    engines_report: dict | None = None                # 节点的 /v1/engines(目录里每个引擎在这台节点上的样子;只有编号和数)
+    engines_at: float = 0.0
+    engines_hash: str = ""
 
     @property
     def live_limit(self) -> int:
@@ -213,9 +218,12 @@ class Router:
         self.nodes: dict[str, NodeState] = {}
         self._lock = threading.Lock()
         self._policy_stamp = None
-        self._prior = dict(PRIOR)
+        self._prior: dict = {}
+        self.live_pin: str | None = None
+        self.suspicious_share: dict = {}       # 引擎 → 最近 1000 段里可疑的比例(重转工作填;页面上显示)
         self.started_at = _now_ms()
         self.last_request = 0.0            # time.monotonic()
+        self.last_repass = 0.0             # 重转上次来挑节点(它在用时节点看得勤一点)
         self.counts = {"ok": 0, "busy429": 0, "unavailable": {}}
         self._state_written = 0.0
         self._state_lock = threading.Lock()
@@ -244,6 +252,7 @@ class Router:
             return list(self.nodes.values())
 
     def prior(self) -> dict:
+        """policy.json 里的先验覆盖(按修改时间重读);同时记下 live.engine(实时引擎钉住的那个,B.8)。"""
         p = self.data_dir / "speech" / "policy.json"
         try:
             st = p.stat()
@@ -252,13 +261,16 @@ class Router:
             stamp = None
         if stamp != self._policy_stamp:
             self._policy_stamp = stamp
-            self._prior = dict(PRIOR)
+            self._prior = {}
+            self.live_pin = None
             if stamp is not None:
                 try:
                     d = json.loads(p.read_text())
                     for k, v in (d.get("prior") or {}).items():
                         if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool):
                             self._prior[k] = float(v)
+                    lp = (d.get("live") or {}).get("engine")
+                    self.live_pin = lp if isinstance(lp, str) and lp != "auto" else None
                 except (OSError, ValueError, AttributeError) as e:
                     log.warning("policy.json 读不了(%s):用内置的先验表", type(e).__name__)
         return self._prior
@@ -314,6 +326,14 @@ class Router:
         # 还不能用的,节点在能力里标 available: false(排在后面),交上去它再回 503 就再挡一会儿
         ns.bad_engines.clear()
         was = ns.state
+        if "engines" in (caps.get("features") or []) and (h != ns.engines_hash or now - ns.engines_at >= ENGINES_EVERY_S
+                                                          or ns.engines_report is None):
+            try:
+                rep = await c.get_json("/v1/engines")
+                if isinstance(rep.get("engines"), list):
+                    ns.engines_report, ns.engines_at, ns.engines_hash = rep, now, h
+            except Exception as e:  # noqa: BLE001  拿不到引擎表不影响转写
+                log.info("语音节点 %s 的引擎表拿不到(%s)", ns.rec.name, getattr(e, "code", type(e).__name__))
         ns.caps, ns.caps_hash = caps, h
         ns.paused = st.get("paused") if isinstance(st.get("paused"), dict) else {}
         ns.fails = 0
@@ -324,7 +344,8 @@ class Router:
             await c.cancel(all_jobs=True)
             log.info("语音节点 %s:前门起来后第一次看到它,叫它取消这台电脑以前交的作业", ns.rec.name)
         ns.set_state("paused" if ns.paused.get("live") else "available")
-        ns.next_probe = now + (ACTIVE_PROBE_S if now - self.last_request < ACTIVE_WINDOW_S else IDLE_PROBE_S)
+        active = now - self.last_request < ACTIVE_WINDOW_S or now - self.last_repass < ACTIVE_WINDOW_S
+        ns.next_probe = now + (ACTIVE_PROBE_S if active else IDLE_PROBE_S)
         if was != ns.state:
             log.info("语音节点 %s:%s(引擎 %d 个)", ns.rec.name, ns.state, len(caps.get("asr") or []))
 
@@ -356,7 +377,7 @@ class Router:
                 await self.probe(ns)
 
     # ---- 候选 ----
-    def engines_of(self, ns: NodeState, lang: str) -> list[Engine]:
+    def engines_of(self, ns: NodeState, lang: str, live: bool = False) -> list[Engine]:
         caps = ns.caps or {}
         feats = caps.get("features") or []
         seal = caps.get("seal") or {}
@@ -364,10 +385,11 @@ class Router:
             return []
         if seal.get("unsealed") is not True or seal.get("required") is True or not may_send_unsealed(ns.rec):
             return []
-        prior = self.prior()
+        overrides = self.prior()
         lim_item = (caps.get("limits") or {}).get("maxItemSec")
         now = time.monotonic()
         out = []
+        slow: list[str] = []
         for e in caps.get("asr") or []:
             if not isinstance(e, dict):
                 continue
@@ -383,6 +405,7 @@ class Router:
                 continue
             if ns.bad_engines.get(key, 0.0) > now:
                 continue
+            no_live = live and e.get("liveWorker") is False
             sp = e.get("speed") or {}
             rtf = sp.get("workRtf") or sp.get("rtf") or DEFAULT_RTF
             try:
@@ -397,10 +420,16 @@ class Router:
                         mis = min(mis, int(v))
                 except (TypeError, ValueError, OverflowError):
                     pass
-            out.append(Engine(id=eid, key=key, q=TEST_Q if test else float(prior.get(eid, UNKNOWN_Q)), rtf=rtf,
+            if no_live:
+                slow.append(eid)
+            out.append(Engine(id=eid, key=key, q=TEST_Q if test else float(prior_q(eid, UNKNOWN_Q, overrides)), rtf=rtf,
                               langs=list(e.get("langs") or []), max_item_s=max(1, mis),
                               available=e.get("available") is not False, test=test,
                               disk_clean=str(e.get("diskClean"))))
+        if live and slow and len(slow) < len(out):
+            # 有 live 工作进程的引擎在:没有的(FireRed 这种重的)不给实时转写,不然手机要等在一段 30 秒的 bulk 后面(B.8)。
+            # 节点上一个 live 工作进程都没有(配置里关了)时都留着:live 作业照样由主工作进程做
+            out = [e for e in out if e.id not in slow]
         return out
 
     def candidates(self, lang: str, audio_s: float, exclude: set | None = None,
@@ -415,7 +444,7 @@ class Router:
                 continue
             if healthy_only and ns.fails:
                 continue
-            for e in self.engines_of(ns, lang):
+            for e in self.engines_of(ns, lang, live=True):
                 if e.key in exclude:
                     continue
                 est = (audio_s + ns.inflight_s) * e.rtf + (max(0.0, ns.busy_until - now))
@@ -430,6 +459,12 @@ class Router:
             return (ka > kb) - (ka < kb)
 
         rows.sort(key=functools.cmp_to_key(cmp))
+        self.prior()
+        if self.live_pin:                       # 实时引擎钉住了一个、它能用:它排第一(B.8)
+            pinned = [r for r in rows if r[1].id == self.live_pin]
+            if pinned:
+                rows = pinned + [r for r in rows if r[1].id != self.live_pin]
+                return rows
         limit = max(FAST_S, 0.25 * audio_s)
         first = next((r for r in rows if r[2] <= limit), None)
         if first is None and rows:
@@ -581,6 +616,77 @@ class Router:
         with self._lock:
             self.counts["busy429"] += 1
         self._write_state(throttle=True)
+
+    # ---- 归档重转和网页用的(计划 B.6、B.8、D.3;不现查节点,用上一次看到的) ----
+    def repass_target(self, engine_id: str | None, node_id: str | None = None, lane: str = "bulk") -> tuple:
+        """(节点, 引擎键, 实时率, 一段最长秒数, 原因)。钉住的引擎在哪个能用的节点上(本机的先);没有就 (None, …, 原因):
+        engine_unavailable(**不换别的引擎**:钉住的是 jet 选的,§G #5)、paused_battery(节点用电池,这一档停着)、no_nodes。"""
+        self.last_repass = time.monotonic()
+        if not engine_id:
+            return None, None, None, None, "off"
+        if not self.enabled:
+            return None, None, None, None, "speech_off"
+        states = self._sync()
+        if not states:
+            return None, None, None, None, "no_nodes"
+        paused = False
+        for ns in sorted(states, key=lambda n: (not n.rec.local, n.rec.name)):
+            if node_id and ns.rec.id != node_id:
+                continue
+            if ns.state not in ("available", "paused"):
+                continue
+            for e in self.engines_of(ns, "auto"):
+                if e.id != engine_id or e.test:
+                    continue
+                if (ns.paused or {}).get(lane):
+                    paused = True
+                    continue
+                return ns, e.key, e.rtf, e.max_item_s, None
+        return None, None, None, None, "paused_battery" if paused else "engine_unavailable"
+
+    def nodes_view(self) -> list[dict]:
+        """网页上的节点:编号、名字、本机不本机、状态、哪几档停着、硬件(只有那几项)。"""
+        out = []
+        for ns in self._sync():
+            hw = (ns.caps or {}).get("hardware") or (ns.engines_report or {}).get("hardware")
+            out.append({"id": ns.rec.id, "name": ns.rec.name, "local": bool(ns.rec.local), "state": ns.state,
+                        "paused": sorted(k for k, v in (ns.paused or {}).items() if v),
+                        "hardware": {k: hw.get(k) for k in ("cpu", "threads", "ramGb", "gpus")} if isinstance(hw, dict) else None})
+        return out
+
+    def engines_view(self) -> list[dict]:
+        """每个节点上目录里的每个引擎(节点的 /v1/engines;老节点没有它就从 /v1/capabilities 拼),加上节点编号、
+        能不能用(usable:状态 ok、测过不落盘、不是占位引擎)、可疑的比例。只有编号和数。"""
+        rows = []
+        for ns in self._sync():
+            # 重转、实时真正会用的(engines_of:封不封、能不能不封着发、一会儿不能用的、语言):页面的 usable 和工作对得上
+            fit = {e.id for e in self.engines_of(ns, "auto") if not e.test} if ns.caps else set()
+            rep = ns.engines_report if isinstance(ns.engines_report, dict) else None
+            caps_by_id = {e.get("id"): e for e in (ns.caps or {}).get("asr") or [] if isinstance(e, dict)}
+            if rep is not None:
+                src = [dict(r) for r in rep.get("engines") or [] if isinstance(r, dict) and r.get("id")]
+            else:
+                src = []
+                for e in caps_by_id.values():
+                    if e.get("test"):
+                        continue
+                    sp = e.get("speed") or {}
+                    rtf = sp.get("workRtf") if sp.get("workRtf") is not None else sp.get("rtf")
+                    src.append({"id": e.get("id"), "configured": True, "state": "ok", "reason": None, "device": e.get("device"),
+                                "liveWorker": e.get("liveWorker"), "diskClean": e.get("diskClean"), "key": e.get("key"),
+                                "rtf": {"value": rtf, "source": sp.get("rtfKind") or ("work" if sp.get("workRtf") is not None
+                                                                                       else "bench")} if rtf else None,
+                                "speed": {k: sp.get(k) for k in ("peakRssMb", "threads")} if sp else None})
+            for r in src:
+                cap = caps_by_id.get(r.get("id")) or {}
+                r["node"] = ns.rec.id
+                ok_node = ns.state in ("available", "paused")
+                r["usable"] = bool(ok_node and r.get("state") == "ok" and (r.get("diskClean") or cap.get("diskClean")) == "verified"
+                                   and cap.get("selfTest") == "ok" and not cap.get("test") and r.get("id") in fit)
+                if r.get("id") in self.suspicious_share:
+                    r["suspiciousShare"] = self.suspicious_share[r["id"]]
+                rows.append(r)
+        return rows
 
     # ---- state.json ----
     def state(self) -> dict:

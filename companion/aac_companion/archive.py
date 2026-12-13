@@ -16,7 +16,13 @@
 系统密钥库(keyring / DPAPI / TPM)和"上锁的归档"(第 13.2 节)以后换掉的只是这一层,盘上格式不变。
 
 **规则(records.md §5、§5a)**:
-- 采集和转写段:手机是它们的来源。电脑自己还不转写(第 4 步第 3 段才有),所以同一条采集再交一次就整份替换。
+- 采集和转写段:手机是它们的来源。同一条采集再交一次:按 (采集, startMs) 一句一句合(9.2、计划 B.2):第一遍的字、语言、
+  引擎、needsQwen 跟手机的;重转的三样(qwenText、qwenEngine、qwenAt)两份比一比留好的(speech/quality.py:电脑的 FireRed
+  不会被手机后来交的 SenseVoice 盖掉);电脑留了自己的、而手机交来的不一样时记一条 `seg_changes`(S9 拿它告诉手机)。
+  手机这一份里没有了的句子删掉(手机是来源)。
+- **电脑自己的重转**(S5 的一部分;speech/repass.py):`asr_state` 记每条采集转到哪了(只有时间、数、代码);
+  `write_pc_segments` 在一个事务里再查一遍(音频没换、句子没动、没被忘掉)才写进重转的三样,`qwenEngine = "pc/<引擎>"`;
+  盖掉别人的重转时把原来的三样存进加密的正文里的 `prev`(撤回时放回去)。`closed` 以后什么都不写。
   占位字(`[stub transcription …]`,老版本电脑的占位引擎回的,不是转写)不收;升级后第一次打开时把以前收下的清掉一次
   (docs/speech-service-design.md 9.1、第 18 节第 20 条),清了哪几条采集记在 `seg_changes`(S9 的拉取拿它告诉手机跟着清)。
 - 笔记和页面:按 updatedAt 新的为准;墓碑也是一个版本。收到一条笔记时,和它严格重叠的、不是用户改过的、不是墓碑的旧笔记删掉
@@ -109,9 +115,45 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER);
 CREATE TABLE IF NOT EXISTS dirty_days (day TEXT PRIMARY KEY, since INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS seg_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, capture_id TEXT NOT NULL, at INTEGER);
+CREATE TABLE IF NOT EXISTS asr_state (      -- 电脑的归档重转记到哪了(9.1 的一部分;只有时间、数、代码,没有内容)
+  capture_id TEXT PRIMARY KEY,
+  audio_sha256 TEXT,                        -- 空 = 音频还没到电脑
+  first_seen_at INTEGER NOT NULL,           -- 文字到电脑的时刻(补登的用 text_received_at)
+  audio_at INTEGER,
+  day TEXT NOT NULL,                        -- 采集开始那一天(凌晨 4 点换天):排序、按天开批
+  lane TEXT NOT NULL DEFAULT 'bulk',        -- fresh | bulk(交给节点的那一档;每次派活前按"今天、昨天"重算)
+  batch_day TEXT,                           -- 在哪一天开着的批里(C6);空 = 不在批里
+  state TEXT NOT NULL,                      -- pending | running | done | failed | skipped
+  skip_reason TEXT,                         -- no_audio | no_text | forgotten | aac_only
+  spans_hash TEXT,                          -- 手机有字的句子的 (startMs, endMs) 的散列;手机改了句子就重做
+  speech_ms INTEGER,                        -- 实际交出去的音频毫秒数(放宽、接上以后)
+  engine_id TEXT, engine_key TEXT, node TEXT, work_key TEXT,
+  done_at INTEGER, written INTEGER, kept INTEGER, suspicious INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS asr_state_todo ON asr_state(state, day);
+CREATE TABLE IF NOT EXISTS asr_batches (    -- 开着的按天的批(C6):批里的采集都转完才标一次那几天要重写笔记
+  day TEXT PRIMARY KEY, opened_at INTEGER NOT NULL, progress_at INTEGER NOT NULL, days TEXT NOT NULL DEFAULT '[]'
+);
 """
 STUB_PREFIX = "[stub transcription"         # 老版本电脑的占位引擎回的字(不是转写)
 QWEN_FIELDS = ("qwenText", "qwenEngine", "qwenAt")   # 重转的三样
+# 电脑写的那一份还记着它用了哪几截音频(pcWin:[[绝对开始, 绝对结束], …],放宽的、跨切片接上的都在里面;只在加密的正文里)。
+# 忘掉一段时间时按它找出"字里有那段时间的话"的句子(不只看句子自己的起止)。明文列 pc_lo_abs、pc_hi_abs 是这一份和
+# prev 的 pcWin 合起来的最早、最晚,只为找得快(只有时间)。
+PC_FIELDS = QWEN_FIELDS + ("pcWin",)
+PHONE_FIELDS = ("text", "language", "engine", "confidence", "needsQwen")   # 手机第一遍的那几样(总是跟手机的)
+NO_AUDIO_KEEP_MS = 90 * 86_400_000          # 补登时没有音频的采集:90 天以内的还等音频,更老的记成 skipped(no_audio)
+FRESH_MS = 24 * 3_600_000                   # 文字到电脑不到 24 小时的采集:一条转完就标那几天(C6);更老的按天开批
+BATCH_STALE_MS = 24 * 3_600_000             # 开着的批 24 小时没进展就关上(7.6)
+FAIL_MAX = 6                                # 失败 6 次 → failed
+BACKOFF_MIN_MS, BACKOFF_MAX_MS = 60_000, 2 * 3_600_000
+TODO = ("pending", "running")
+PENDING_CACHE_S = 60.0                      # pending_speech_ms 的数留多久
+
+
+class ArchiveClosed(RuntimeError):
+    """归档已经关上或者抹掉了:不写。"""
 
 
 def _is_stub(q) -> bool:
@@ -124,7 +166,7 @@ def _drop_stub(seg: dict) -> bool:
     返回改没改。"""
     changed = False
     if _is_stub(seg.get("qwenText")):
-        seg.update({k: None for k in QWEN_FIELDS})
+        seg.update({k: None for k in PC_FIELDS})
         changed = True
     if _is_stub(seg.get("text")):
         seg["text"] = ""
@@ -186,6 +228,34 @@ def _segment_hits(abs_start: int, abs_end: int, f0: int, f1: int) -> bool:
     return abs_start < f1 and max(abs_end, abs_start + 1) > f0
 
 
+def _wins(v) -> list[tuple[int, int]]:
+    """pcWin 读成 [(a, b), …];读不了的当没有。"""
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if isinstance(x, (list, tuple)) and len(x) == 2:
+            try:
+                a, b = int(x[0]), int(x[1])
+            except (TypeError, ValueError):
+                continue
+            if b > a:
+                out.append((a, b))
+    return out
+
+
+def _pc_env(seg: dict) -> tuple[int | None, int | None]:
+    """这一句的电脑那一份(和它 prev 里的)用过的音频的最早、最晚(绝对时间);没有是 (None, None)。"""
+    ws = _wins(seg.get("pcWin"))
+    if isinstance(seg.get("prev"), dict):
+        ws += _wins(seg["prev"].get("pcWin"))
+    if not ws:
+        return None, None
+    return min(a for a, _ in ws), max(b for _, b in ws)
+
+
+def _wins_hit(ws, forgotten) -> bool:
+    return any(_overlaps(a, b, f0, f1) for a, b in ws for f0, f1 in forgotten)
+
+
 # ---- 密钥 ----
 
 def _master_key(data_dir: Path) -> bytes:
@@ -243,6 +313,10 @@ class Archive:
         for table in ("notes", "pages"):          # 第 4 步第 3 段加的列:谁写的('pc' = 电脑自己写的)
             if "origin" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN origin TEXT")
+        seg_cols = {r[1] for r in self.db.execute("PRAGMA table_info(segments)")}
+        for col in ("pc_lo_abs", "pc_hi_abs"):    # 重转加的列(见 PC_FIELDS):电脑那一份用过的音频的最早、最晚
+            if col not in seg_cols:
+                self.db.execute(f"ALTER TABLE segments ADD COLUMN {col} INTEGER")
         # 检索索引只在内存里(recordsearch.py 说为什么);第一次查询时建,之后随写入更新,忘掉一段后作废重建
         self._index: RecordIndex | None = None
         # 第 4 步第 3 段以前同步进来的转写没有记"哪天要看":升级后第一次打开时,把已有的每一天都记上,电脑才会替它们写笔记
@@ -266,6 +340,56 @@ class Archive:
                     self.db.execute("ROLLBACK")
                     raise
                 self.stub_cleaned_now = n
+        # 归档重转(S5):关上以后不写;两个钩子(前门的重转工作设):音频收齐了、忘掉了哪几条采集
+        self.closed = False
+        self.on_audio = None                   # callable(person_id, capture_id)
+        self.on_forget = None                  # callable(person_id, [capture_id, …])
+        self.ledger_awaits = None              # callable() -> bool:重转开着、管着这个人时笔记要等它(lines_between)
+        self._forgot_cids: list[str] = []
+        # 已有的每条采集在重转的账上记一行(一次;9.1 的 asr_backfilled)
+        if self.db.execute("SELECT 1 FROM meta WHERE k='asr_backfilled'").fetchone() is None:
+            with self.lock:
+                self.db.execute("BEGIN IMMEDIATE")
+                try:
+                    n = self._backfill_ledger()
+                    self.db.execute("INSERT INTO meta(k, v) VALUES('asr_backfilled', ?)", (json.dumps({"n": n, "at": _now()}),))
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    self.db.execute("ROLLBACK")
+                    raise
+
+    def _backfill_ledger(self) -> int:
+        """在事务里调用。每条采集一行:有音频 → pending;没音频的 90 天以内 → pending(等音频),更老的 → skipped(no_audio)。"""
+        now = _now()
+        n = 0
+        forgotten = self._forgotten()
+        for cid, start, end, tz, sha, audio_at, seen in self.db.execute(
+                "SELECT id, start_ms, end_ms, time_zone, audio_sha256, audio_received_at, text_received_at FROM captures").fetchall():
+            if sha is None and any(_overlaps(start, max(end, start + 1), f0, f1) for f0, f1 in forgotten):
+                state, reason = "skipped", "forgotten"          # 碰到忘掉的时间段:音频永远不收了
+            elif sha is None and now - int(start) > NO_AUDIO_KEEP_MS:
+                state, reason = "skipped", "no_audio"
+            else:
+                state, reason = "pending", None
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO asr_state(capture_id, audio_sha256, first_seen_at, audio_at, day, lane, state, skip_reason, "
+                "spans_hash) VALUES(?,?,?,?,?,'bulk',?,?,?)",
+                (cid, sha, int(seen or start), audio_at, day_key(int(start), tz), state, reason, self._spans_hash_of(cid)))
+            n += cur.rowcount
+        return n
+
+    def _spans_hash_of(self, cid: str) -> str:
+        """在锁里调用:这条采集有字的句子的 (startMs, endMs) 的散列(要解密看有没有字)。"""
+        from .speech.prep import spans_hash
+        spans = []
+        for a, b, body in self.db.execute("SELECT start_ms, end_ms, body FROM segments WHERE capture_id=?", (cid,)).fetchall():
+            if _best(self._dec(body, f"seg/{cid}/{a}")).strip():
+                spans.append((a, b))
+        return spans_hash(spans)
+
+    def _check_open(self) -> None:
+        if self.closed:
+            raise ArchiveClosed("closed")
 
     def _clean_stub_text(self) -> int:
         """在事务里调用。把以占位字开头的 qwenText 连同 qwenEngine、qwenAt 清掉(needsQwen 不动:手机会再重转),
@@ -278,7 +402,7 @@ class Archive:
             seg = self._dec(body, aad)
             if not _drop_stub(seg):
                 continue
-            self.db.execute("UPDATE segments SET body=? WHERE capture_id=? AND start_ms=?", (self._enc(seg, aad), cid, a))
+            self._set_seg(cid, a, seg)
             touched.add(cid)
             n += 1
         for cid in sorted(touched):
@@ -337,6 +461,7 @@ class Archive:
 
     def close(self):
         with self.lock:
+            self.closed = True
             self._drop_index()
             self.db.close()
 
@@ -345,6 +470,7 @@ class Archive:
         先删包着的数据密钥 —— 之后剩下的文件谁也打不开(备份里的旧副本也一样,只要备份里没有 key.json),再删整个目录。
         这个对象之后不能再用。"""
         with self.lock:
+            self.closed = True
             self._drop_index()
             try:
                 self.db.close()
@@ -363,6 +489,12 @@ class Archive:
 
     def _forgotten(self) -> list[tuple[int, int]]:
         return [(a, b) for a, b in self.db.execute("SELECT start_ms, end_ms FROM forgotten")]
+
+    def _set_seg(self, cid: str, s0: int, seg: dict) -> None:
+        """在锁里调用:改一句的正文,连同 pc_lo_abs、pc_hi_abs(PC_FIELDS)。"""
+        lo, hi = _pc_env(seg)
+        self.db.execute("UPDATE segments SET body=?, pc_lo_abs=?, pc_hi_abs=? WHERE capture_id=? AND start_ms=?",
+                        (self._enc(seg, f"seg/{cid}/{s0}"), lo, hi, cid, s0))
 
     def _tx(self):
         return _Tx(self.db)
@@ -399,18 +531,47 @@ class Archive:
                  time_zone=excluded.time_zone, sample_rate=excluded.sample_rate, bitrate_bps=excluded.bitrate_bps,
                  text_received_at=excluded.text_received_at, device_id=COALESCE(captures.device_id, excluded.device_id)""",
             (cid, device_id, start, end, c.get("durationMs"), _tz(c.get("timeZone")), c.get("sampleRate"), c.get("bitrateBps"), now))
-        # 手机的这一版整份替换电脑上的(电脑自己还不转写)
-        self.db.execute("DELETE FROM segments WHERE capture_id=?", (cid,))
+        # 手机的这一版和电脑上的按 (采集, startMs) 一句一句合(9.2;计划 B.2):第一遍跟手机的,重转的三样留好的
+        from .speech.quality import pick
+        stored = {a: (b, self._dec(body, f"seg/{cid}/{a}")) for a, b, body in self.db.execute(
+            "SELECT start_ms, end_ms, body FROM segments WHERE capture_id=?", (cid,)).fetchall()}
+        keep: set[int] = set()
+        differs = False                                    # 电脑留了自己的、手机交来的不一样(S9 要告诉手机)
+        spans = []
         for s in c.get("segments") or []:
             s0, s1 = int(s["startMs"]), int(s["endMs"])
             a0, a1 = start + s0, start + s1
             if any(_segment_hits(a0, a1, f0, f1) for f0, f1 in forgotten):
                 continue
-            body = {k: s.get(k) for k in ("text", "qwenText", "language", "engine", "qwenEngine", "qwenAt", "confidence", "needsQwen")}
+            body = {k: s.get(k) for k in PHONE_FIELDS + QWEN_FIELDS}
             _drop_stub(body)                               # 占位字不是转写:不收(9.2 合并表)
-            self.db.execute("INSERT OR REPLACE INTO segments VALUES(?,?,?,?,?,?)",
-                            (cid, s0, s1, a0, a1, self._enc(body, f"seg/{cid}/{s0}")))
+            old = stored.get(s0)
+            if old is not None and old[0] == s1:           # 只有同一句(起止都一样)才接着用存着的重转;改了句子的按手机的来
+                ob = old[1]
+                if pick(ob, body) == "stored":
+                    inc_q = (body.get("qwenText") or "").strip()
+                    if inc_q and inc_q != (ob.get("qwenText") or "").strip():
+                        differs = True
+                    body.update({k: ob.get(k) for k in PC_FIELDS})
+                    if ob.get("prev"):
+                        body["prev"] = ob["prev"]
+                elif ob.get("pcWin") and (body.get("qwenText") or "").strip() == (ob.get("qwenText") or "").strip() \
+                        and body.get("qwenEngine") == ob.get("qwenEngine"):
+                    body["pcWin"] = ob["pcWin"]            # 手机交回来的是电脑那一份:用过哪几截音频照旧记着
+            keep.add(s0)
+            if _best(body).strip():
+                spans.append((s0, s1))
+            lo, hi = _pc_env(body)
+            self.db.execute("INSERT OR REPLACE INTO segments(capture_id, start_ms, end_ms, abs_start_ms, abs_end_ms, body, "
+                            "pc_lo_abs, pc_hi_abs) VALUES(?,?,?,?,?,?,?,?)",
+                            (cid, s0, s1, a0, a1, self._enc(body, f"seg/{cid}/{s0}"), lo, hi))
+        for s0 in stored:                                   # 手机这一份里没有了的句子:删(手机是来源)
+            if s0 not in keep:
+                self.db.execute("DELETE FROM segments WHERE capture_id=? AND start_ms=?", (cid, s0))
+        if differs:
+            self.db.execute("INSERT INTO seg_changes(capture_id, at) VALUES(?, ?)", (cid, now))
         touches_forgotten = any(_overlaps(start, max(end, start + 1), f0, f1) for f0, f1 in forgotten)
+        self._ledger_on_text(cid, start, _tz(c.get("timeZone")), spans, now, bool(c.get("hasAudio")), touches_forgotten)
         if touches_forgotten:
             audio = "forgotten"
         elif row and row[0]:
@@ -419,12 +580,51 @@ class Archive:
             audio = "need" if c.get("hasAudio") else "none"
         return CaptureResult(cid, "ok", audio)
 
+    def _ledger_on_text(self, cid: str, start: int, tz: str | None, spans, now: int, has_audio: bool = True,
+                        touches_forgotten: bool = False) -> None:
+        """在事务里调用:手机交来(或者再交)了这条采集的字。账上没有就记一行 pending;句子变了:做完的回到 pending,
+        正在做的只改散列(写的那一步看到不一样就不算做完,C2)。
+        电脑上没有音频、音频又不会来的不记 pending(不然一直"等音频",进度里那几天永远做不完):手机说它没有音频 →
+        skipped(no_audio)(手机后来又有了、或者音频到了,C16,照样回到 pending);碰到忘掉的时间段(音频永远不收)→
+        skipped(forgotten)。"""
+        from .speech.prep import spans_hash
+        h = spans_hash(spans)
+        day = day_key(start, tz)
+        sha, audio_at = self.db.execute("SELECT audio_sha256, audio_received_at FROM captures WHERE id=?", (cid,)).fetchone()
+        never = None
+        if sha is None:
+            never = "forgotten" if touches_forgotten else (None if has_audio else "no_audio")
+        row = self.db.execute("SELECT state, spans_hash, skip_reason FROM asr_state WHERE capture_id=?", (cid,)).fetchone()
+        if row is None:
+            self.db.execute("INSERT INTO asr_state(capture_id, audio_sha256, first_seen_at, audio_at, day, lane, state, skip_reason, "
+                            "spans_hash) VALUES(?,?,?,?,?,'bulk',?,?,?)",
+                            (cid, sha, now, audio_at, day, "skipped" if never else "pending", never, h))
+            return
+        state, old_h, reason = row
+        if never and state == "pending":
+            self.db.execute("UPDATE asr_state SET state='skipped', skip_reason=?, spans_hash=?, day=?, batch_day=NULL "
+                            "WHERE capture_id=?", (never, h, day, cid))
+            return
+        if sha is None and not never and state == "skipped" and reason == "no_audio":
+            self.db.execute("UPDATE asr_state SET state='pending', skip_reason=NULL, spans_hash=?, day=?, attempts=0, "
+                            "next_try_at=NULL, last_error=NULL WHERE capture_id=?", (h, day, cid))
+            return
+        if old_h == h:
+            self.db.execute("UPDATE asr_state SET day=? WHERE capture_id=?", (day, cid))
+            return
+        if state in ("done", "failed") or (state == "skipped" and reason == "no_text"):
+            self.db.execute("UPDATE asr_state SET state='pending', skip_reason=NULL, spans_hash=?, day=?, attempts=0, "
+                            "next_try_at=NULL, last_error=NULL WHERE capture_id=?", (h, day, cid))
+        else:
+            self.db.execute("UPDATE asr_state SET spans_hash=?, day=? WHERE capture_id=?", (h, day, cid))
+
     def _drop_capture(self, cid: str):
         row = self.db.execute("SELECT audio_path FROM captures WHERE id=?", (cid,)).fetchone()
         if row and row[0]:
             _unlink(self.root / row[0])
         self.db.execute("DELETE FROM segments WHERE capture_id=?", (cid,))
         self.db.execute("DELETE FROM captures WHERE id=?", (cid,))
+        self.db.execute("DELETE FROM asr_state WHERE capture_id=?", (cid,))
         self._drop_upload(cid)
         if self._index is not None:
             self._index.remove_prefix("segment", cid + ":")
@@ -473,7 +673,13 @@ class Archive:
             self.db.execute("INSERT OR REPLACE INTO uploads VALUES(?,?,?,?)", (cid, total, sha256, received))
             if received < total:
                 return {"received": received, "done": False}
-            return self._finish_upload(cid, row[0], total, sha256)
+            r = self._finish_upload(cid, row[0], total, sha256)
+        if r.get("done") and self.on_audio is not None:
+            try:
+                self.on_audio(self.person_id, cid)          # 叫醒重转(它自己决定什么时候做)
+            except Exception:  # noqa: BLE001
+                pass
+        return r
 
     def _finish_upload(self, cid: str, start_ms: int, total: int, sha256: str) -> dict:
         part = self._part(cid)
@@ -494,8 +700,27 @@ class Archive:
             os.chmod(tmp, 0o600)
             f.write(_seal(self.key, bytes(data), f"audio/{cid}"))
         os.replace(tmp, dest)
-        self.db.execute("UPDATE captures SET audio_path=?, audio_size=?, audio_sha256=?, audio_received_at=? WHERE id=?",
-                        (rel, total, sha256, _now(), cid))
+        now = _now()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("UPDATE captures SET audio_path=?, audio_size=?, audio_sha256=?, audio_received_at=? WHERE id=?",
+                            (rel, total, sha256, now, cid))
+            # 重转的账:音频到了。做完的(用的是别的音频)、没等到音频的(C16:手机晚交的)回到 pending
+            led = self.db.execute("SELECT state, audio_sha256, skip_reason FROM asr_state WHERE capture_id=?", (cid,)).fetchone()
+            if led is None:
+                st_, tz_ = self.db.execute("SELECT start_ms, time_zone FROM captures WHERE id=?", (cid,)).fetchone()
+                self.db.execute("INSERT INTO asr_state(capture_id, audio_sha256, first_seen_at, audio_at, day, lane, state, spans_hash) "
+                                "VALUES(?,?,?,?,?,'bulk','pending',?)", (cid, sha256, now, now, day_key(st_, tz_), self._spans_hash_of(cid)))
+            else:
+                state, old_sha, reason = led
+                again = (state in ("done", "failed") and old_sha != sha256) or (state == "skipped" and reason == "no_audio")
+                self.db.execute("UPDATE asr_state SET audio_sha256=?, audio_at=?" +
+                                (", state='pending', skip_reason=NULL, attempts=0, next_try_at=NULL, last_error=NULL" if again else "") +
+                                " WHERE capture_id=?", (sha256, now, cid))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
         self._drop_upload(cid)
         return {"received": total, "done": True}
 
@@ -667,6 +892,7 @@ class Archive:
     def forget(self, spans: list[dict]) -> list[str]:
         """照 records.md §5a 的判定表删自己这一份。返回照办了的记号 id(已经有的也算)。"""
         done = []
+        self._forgot_cids: list[str] = []
         with self.lock, self._tx():
             for s in spans:
                 sid = _id(s.get("id"))
@@ -682,6 +908,14 @@ class Archive:
                 done.append(sid)
         with self.lock:
             self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")   # 日志里的旧内容一起清掉
+            for d in {r[0] for r in self.db.execute("SELECT day FROM asr_batches")}:
+                self._maybe_close_batch(d)                     # 批里的采集被忘掉了:批可能就做完了
+        cids, self._forgot_cids = list(dict.fromkeys(self._forgot_cids)), []
+        if cids and self.on_forget is not None:
+            try:
+                self.on_forget(self.person_id, cids)          # 重转:这几条在做的作业取消、准备好的音频扔掉
+            except Exception:  # noqa: BLE001
+                pass
         return done
 
     def _apply_forget(self, f0: int, f1: int):
@@ -693,6 +927,31 @@ class Archive:
             if _segment_hits(a0, a1, f0, f1):
                 self.db.execute("DELETE FROM segments WHERE capture_id=? AND abs_start_ms=?", (cid, a0))
                 days.add(day_key(a0, tz))
+        # 电脑重转的字:句子自己不在这段时间里,可是它用过的音频(放宽的、从上一条采集接过来的)碰到了 →
+        # 电脑那一份不要了(prev 没碰到的放回 prev,不然清空,剩手机的字);这条采集回到 pending,下一遍躲开这段时间
+        for cid, a, abs0, body, tz in self.db.execute(
+                "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.body, c.time_zone FROM segments s "
+                "JOIN captures c ON c.id=s.capture_id WHERE s.pc_lo_abs IS NOT NULL AND s.pc_lo_abs < ? AND s.pc_hi_abs > ?",
+                (f1, f0)).fetchall():
+            seg = self._dec(body, f"seg/{cid}/{a}")
+            span = [(f0, f1)]
+            prev = seg.get("prev") if isinstance(seg.get("prev"), dict) else None
+            if _wins_hit(_wins(seg.get("pcWin")), span):
+                seg.pop("prev", None)
+                if prev is not None and (prev.get("qwenText") or "").strip() and not _wins_hit(_wins(prev.get("pcWin")), span):
+                    seg.update({k: prev.get(k) for k in PC_FIELDS})
+                else:
+                    seg.update({k: None for k in PC_FIELDS})
+            elif prev is not None and _wins_hit(_wins(prev.get("pcWin")), span):
+                seg.pop("prev", None)                       # 撤回时放回去的那一份也有那段时间的话:扔掉
+            else:
+                continue
+            self._set_seg(cid, a, seg)
+            self.db.execute("INSERT INTO seg_changes(capture_id, at) VALUES(?, ?)", (cid, _now()))
+            self.db.execute("UPDATE asr_state SET state='pending', work_key=NULL, attempts=0, next_try_at=NULL, last_error=NULL "
+                            "WHERE capture_id=? AND state IN ('done','failed') AND audio_sha256 IS NOT NULL", (cid,))
+            days.add(day_key(abs0, tz))
+            self._forgot_cids.append(cid)                   # 在做的也取消(它准备好的音频可能有那段时间)
         # AAC 说的话(CONV-15):照五条删;和它们说话的时间重叠的笔记一起删、重写
         turn_spans = []
         for tid, a, b in self._turns_to_forget(f0, f1):
@@ -734,8 +993,13 @@ class Archive:
                 _unlink(self.root / path)
             self._drop_upload(cid)
             self.db.execute("UPDATE captures SET audio_path=NULL, audio_size=NULL, audio_sha256=NULL WHERE id=?", (cid,))
+            # 重转的账(C4):音频整片删了,这条采集不再重转;连采集也删了的,账上那一行一起删
+            self.db.execute("UPDATE asr_state SET state='skipped', skip_reason='forgotten', audio_sha256=NULL, batch_day=NULL "
+                            "WHERE capture_id=?", (cid,))
+            self._forgot_cids.append(cid)
             if not self.db.execute("SELECT 1 FROM segments WHERE capture_id=? LIMIT 1", (cid,)).fetchone():
                 self.db.execute("DELETE FROM captures WHERE id=?", (cid,))
+                self.db.execute("DELETE FROM asr_state WHERE capture_id=?", (cid,))
 
     # ---- 写笔记那边用的(notewriter.py) ----
 
@@ -789,14 +1053,473 @@ class Archive:
                 "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.abs_end_ms, s.body, c.time_zone FROM segments s "
                 "JOIN captures c ON c.id=s.capture_id WHERE s.abs_start_ms >= ? AND s.abs_start_ms < ? ORDER BY s.abs_start_ms",
                 (from_ms, to_ms)).fetchall()
+            # 电脑的重转开着时(9.4):这条采集还在账上等着(文字到电脑不到 24 小时)、或者在开着的批里,也算"还在等"
+            waiting: set[str] = set()
+            awaits = self.ledger_awaits
+            if rows and awaits is not None and awaits():
+                cids = sorted({r[0] for r in rows})
+                since = _now() - FRESH_MS
+                for i in range(0, len(cids), 500):
+                    part = cids[i:i + 500]
+                    waiting.update(r[0] for r in self.db.execute(
+                        f"SELECT capture_id FROM asr_state WHERE capture_id IN ({','.join('?' * len(part))}) AND "
+                        f"((state IN ('pending','running') AND first_seen_at >= ? AND audio_sha256 IS NOT NULL) "
+                        f"OR batch_day IS NOT NULL)", (*part, since)))
             out = []
             for cid, a, abs0, abs1, body, tz in rows:
                 seg = self._dec(body, f"seg/{cid}/{a}")
                 better = (seg.get("qwenText") or "").strip()
                 out.append({"startMs": abs0, "endMs": max(abs1, abs0), "text": better or (seg.get("text") or ""),
                             "stamp": int(seg.get("qwenAt") or 0) if better else 0,
-                            "awaiting": bool(seg.get("needsQwen")) and not seg.get("qwenAt"), "tz": tz})
+                            "awaiting": (bool(seg.get("needsQwen")) and not seg.get("qwenAt")) or cid in waiting, "tz": tz})
             return out
+
+    # ---- 电脑的归档重转(S5 的一部分;speech/repass.py 用;只有时间和数,手机的字只在进程里给 sanity 数数) ----
+
+    def repass_input(self, cid: str, carry_gap_ms: int = 2000):
+        """准备重转一条采集要的东西(prep.RepassInput);采集没了、归档关了返回 None。"""
+        from .speech.prep import Prev, RepassInput, Sentence
+        with self.lock:
+            if self.closed:
+                return None
+            row = self.db.execute("SELECT device_id, start_ms, end_ms, duration_ms, time_zone, audio_sha256 FROM captures WHERE id=?",
+                                  (cid,)).fetchone()
+            led = self.db.execute("SELECT first_seen_at, day, spans_hash FROM asr_state WHERE capture_id=?", (cid,)).fetchone()
+            if row is None or led is None:
+                return None
+            dev, start, end, dur, tz, sha = row
+            dur = int(dur if dur is not None else max(0, end - start))
+            sents = []
+            for a, b, body in self.db.execute("SELECT start_ms, end_ms, body FROM segments WHERE capture_id=? ORDER BY start_ms",
+                                              (cid,)).fetchall():
+                seg = self._dec(body, f"seg/{cid}/{a}")
+                t = (seg.get("text") or "").strip() or (seg.get("qwenText") or "").strip()
+                if t:
+                    sents.append(Sentence(int(a), int(b), t))
+            avoid = self._avoid(start, start + dur)
+            prev = None
+            nxt = False
+            if dev and carry_gap_ms > 0:
+                p = self.db.execute(
+                    "SELECT id, start_ms, end_ms, duration_ms, audio_sha256 FROM captures WHERE device_id=? AND id<>? AND "
+                    "end_ms>? AND end_ms<? AND audio_sha256 IS NOT NULL ORDER BY end_ms DESC LIMIT 1",
+                    (dev, cid, start - carry_gap_ms, start + carry_gap_ms)).fetchone()
+                if p is not None and p[4]:
+                    pdur = int(p[3] if p[3] is not None else max(0, p[2] - p[1]))
+                    # 尾巴从它最后一句**有字的**结束起(和那一句不往后放宽对得上;后面没字的句子也在尾巴里)
+                    tail = 0
+                    for b, body, a in self.db.execute("SELECT end_ms, body, start_ms FROM segments WHERE capture_id=?", (p[0],)):
+                        if int(b) > tail and self._seg_text(p[0], a, body):
+                            tail = int(b)
+                    prev = Prev(p[0], p[4], pdur, min(pdur, tail), self._avoid(p[1], p[1] + pdur))
+                nxt = self._next_takes_tail(cid, dev, end, carry_gap_ms)
+            return RepassInput(cid=cid, device_id=dev, capture_start_ms=int(start), duration_ms=dur, audio_sha256=sha,
+                               day=led[1], first_seen_at=int(led[0]), spans_hash=led[2] or "", sentences=sents, avoid=avoid,
+                               prev=prev, next_carries=bool(nxt))
+
+    def _seg_text(self, cid: str, a: int, body: bytes) -> str:
+        seg = self._dec(body, f"seg/{cid}/{a}")
+        return (seg.get("text") or "").strip() or (seg.get("qwenText") or "").strip()
+
+    def _next_takes_tail(self, cid: str, dev: str, end: int, gap: int) -> bool:
+        """在锁里调用:同一部手机的下一条采集会不会真的把这条的尾巴接过去(和 cut_items 接上的条件一样):
+        它有音频、上一条找到的正是这一条、它从 0 开始的那一句有字、那一句不碰忘掉的时间或者 AAC 说的话。"""
+        for ncid, nstart, ndur, nend in self.db.execute(
+                "SELECT id, start_ms, duration_ms, end_ms FROM captures WHERE device_id=? AND id<>? AND start_ms>? AND start_ms<? "
+                "AND audio_sha256 IS NOT NULL", (dev, cid, end - gap, end + gap)).fetchall():
+            back = self.db.execute("SELECT id FROM captures WHERE device_id=? AND id<>? AND end_ms>? AND end_ms<? AND "
+                                   "audio_sha256 IS NOT NULL ORDER BY end_ms DESC LIMIT 1",
+                                   (dev, ncid, nstart - gap, nstart + gap)).fetchone()
+            if back is None or back[0] != cid:
+                continue
+            first = None                                   # 它第一句有字的
+            for a, b, body in self.db.execute("SELECT start_ms, end_ms, body FROM segments WHERE capture_id=? ORDER BY start_ms",
+                                              (ncid,)).fetchall():
+                if self._seg_text(ncid, a, body):
+                    first = (int(a), int(b))
+                    break
+            if first is None or first[0] != 0:
+                continue
+            e0 = max(first[1], 1)
+            nd = int(ndur if ndur is not None else max(0, nend - nstart))
+            if any(x < e0 and 0 < y for x, y, _k in self._avoid(nstart, nstart + nd)):
+                continue
+            return True
+        return False
+
+    def _avoid(self, a: int, b: int) -> list[tuple[int, int, str]]:
+        """[a, b) 里不转的时间,相对 a:忘掉的时间段,AAC 说话的时间 + 300 毫秒(8.3;宁可多躲)。"""
+        from .speech.prep import AAC_TAIL_MS
+        out = []
+        for f0, f1 in self._forgotten():
+            if f0 < b and a < f1:
+                out.append((max(0, f0 - a), min(b, f1) - a, "forgotten"))
+        for t0, t1 in self.db.execute("SELECT start_ms, end_ms FROM assistant_turns WHERE start_ms<? AND end_ms+?>?",
+                                      (b, AAC_TAIL_MS, a)).fetchall():
+            out.append((max(0, t0 - a), min(b, max(t1, t0) + AAC_TAIL_MS) - a, "aac"))
+        return out
+
+    def write_pc_segments(self, cid: str, audio_sha256: str, spans_hash: str, results: list[dict], engine_id: str,
+                          engine_key: str, node: str, work_key: str, speech_ms: int, suspicious: int = 0,
+                          now: int | None = None, prev: tuple[str, str] | None = None) -> dict:
+        """把电脑的重转写进去(9.2;计划 B.2、C2、C3、C7)。results = [{startMs, endMs, text, lo, hi, carry}](sanity 过了的;
+        lo、hi = 这条采集里真正用了的那一截,相对采集开始;carry = 从上一条采集接过来的那一截 [a, b],相对上一条的开始;
+        没给 lo、hi 就当是句子自己的起止)。prev = (上一条采集, 它当时的音频散列),有 carry 时要给。
+        一个事务里再查一遍:采集还在、音频还是这一份、句子 (startMs, endMs) 原样还在、**真正用了的每一截音频**(放宽的、
+        接过来的)都没碰到忘掉的时间段、接过来的那条采集的音频还是那一份;存着的重转比这个好(quality.pick)就不动。
+        用了哪几截记在正文的 pcWin 里(以后忘掉一段时间时按它找)。返回 {"outcome", "changed", "kept", "dropped", "moved"}(只有数)。"""
+        from .speech.quality import pick
+        now = now or _now()
+        out = {"outcome": "done", "changed": 0, "kept": 0, "dropped": 0, "moved": 0}
+        with self.lock:
+            if self.closed:
+                return {**out, "outcome": "closed"}
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                cap = self.db.execute("SELECT start_ms, end_ms, time_zone, audio_sha256 FROM captures WHERE id=?", (cid,)).fetchone()
+                led = self.db.execute("SELECT spans_hash, first_seen_at, batch_day, state FROM asr_state WHERE capture_id=?",
+                                      (cid,)).fetchone()
+                if cap is None or led is None:
+                    self.db.execute("DELETE FROM asr_state WHERE capture_id=?", (cid,))
+                    self.db.execute("COMMIT")
+                    return {**out, "outcome": "gone"}
+                start, end, tz, sha = cap
+                forgotten = self._forgotten()
+                if sha is None:
+                    hit = any(_overlaps(start, max(end, start + 1), f0, f1) for f0, f1 in forgotten)
+                    self.db.execute("UPDATE asr_state SET state=?, skip_reason=?, audio_sha256=NULL WHERE capture_id=?",
+                                    ("skipped", "forgotten", cid) if hit else ("pending", None, cid))
+                    self.db.execute("COMMIT")
+                    return {**out, "outcome": "forgotten" if hit else "no_audio"}
+                if sha != audio_sha256:
+                    self.db.execute("UPDATE asr_state SET state='pending', audio_sha256=? WHERE capture_id=?", (sha, cid))
+                    self.db.execute("COMMIT")
+                    return {**out, "outcome": "new_audio"}
+                eng = f"pc/{engine_id}"
+                touched_days: set[str] = set()
+                prev_start = None                          # 上一条采集还在、音频还是那一份时它的开始
+                if prev is not None:
+                    pr = self.db.execute("SELECT start_ms, audio_sha256 FROM captures WHERE id=?", (prev[0],)).fetchone()
+                    if pr is not None and pr[1] is not None and pr[1] == prev[1]:
+                        prev_start = int(pr[0])
+                for r in results:
+                    s0, s1, text = int(r["startMs"]), int(r["endMs"]), str(r.get("text") or "").strip()
+                    a0, a1 = start + s0, start + s1
+                    if any(_segment_hits(a0, a1, f0, f1) for f0, f1 in forgotten):
+                        out["dropped"] += 1
+                        continue
+                    lo, hi = int(r.get("lo", s0)), int(r.get("hi", s1))
+                    wins = [(start + lo, start + max(hi, lo + 1))]
+                    if r.get("carry"):
+                        if prev_start is None:              # 接过来的那条采集被忘掉、换了音频:这一句不写
+                            out["dropped"] += 1
+                            continue
+                        ca, cb = int(r["carry"][0]), int(r["carry"][1])
+                        wins.append((prev_start + ca, prev_start + max(cb, ca + 1)))
+                    if _wins_hit(wins, forgotten):
+                        out["dropped"] += 1
+                        continue
+                    seg_row = self.db.execute("SELECT end_ms, body FROM segments WHERE capture_id=? AND start_ms=?", (cid, s0)).fetchone()
+                    if seg_row is None or seg_row[0] != s1:
+                        out["moved"] += 1                    # 手机改了这一句(C2):不写,下一遍按新的做
+                        continue
+                    if not text:
+                        continue
+                    aad = f"seg/{cid}/{s0}"
+                    seg = self._dec(seg_row[1], aad)
+                    if (seg.get("qwenText") or "").strip() == text:
+                        continue
+                    inc = {"qwenText": text, "qwenEngine": eng, "qwenAt": now, "pcWin": [list(w) for w in wins]}
+                    if pick(seg, inc) == "stored":
+                        out["kept"] += 1
+                        continue
+                    if (seg.get("qwenText") or "").strip() and seg.get("qwenEngine") != eng:
+                        seg["prev"] = {k: seg.get(k) for k in PC_FIELDS}         # C7:撤回时放回去(只在加密的正文里)
+                    seg.update(inc)
+                    self._set_seg(cid, s0, seg)
+                    out["changed"] += 1
+                    touched_days.add(day_key(a0, tz))
+                if out["changed"]:
+                    self.db.execute("INSERT INTO seg_changes(capture_id, at) VALUES(?, ?)", (cid, now))
+                done = led[0] == spans_hash and not out["moved"]
+                out["outcome"] = "done" if done else "pending"
+                self.db.execute(
+                    "UPDATE asr_state SET state=?, engine_id=?, engine_key=?, node=?, work_key=?, done_at=?, speech_ms=?, written=?, "
+                    "kept=?, suspicious=?, next_try_at=NULL, last_error=NULL, skip_reason=NULL WHERE capture_id=?",
+                    ("done" if done else "pending", engine_id, engine_key, node, work_key if done else None, now if done else None,
+                     int(speech_ms), out["changed"], out["kept"], int(suspicious), cid))
+                # 笔记跟着(9.4、C6):文字刚到的(< 24 小时)一条一标;在批里的等整批做完标一次
+                batch = led[2]
+                b_row = self.db.execute("SELECT days FROM asr_batches WHERE day=?", (batch,)).fetchone() if batch else None
+                if b_row is not None:
+                    days = set(json.loads(b_row[0] or "[]")) | touched_days
+                    self.db.execute("UPDATE asr_batches SET days=?, progress_at=? WHERE day=?", (json.dumps(sorted(days)), now, batch))
+                    self._maybe_close_batch(batch)
+                elif touched_days or led[1] >= now - FRESH_MS:
+                    self._mark_days_of_capture(cid)
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            if out["changed"] and self._index is not None:
+                self._index_capture(cid)
+        return out
+
+    def _maybe_close_batch(self, day: str) -> bool:
+        """在锁里调用:这一天的批里没有还要做的了 → 标一次那几天要重写笔记,关上。"""
+        b = self.db.execute("SELECT days FROM asr_batches WHERE day=?", (day,)).fetchone()
+        if b is None:
+            return False
+        if self.db.execute("SELECT 1 FROM asr_state WHERE batch_day=? AND state IN ('pending','running') LIMIT 1", (day,)).fetchone():
+            return False
+        self._close_batch(day, b[0])
+        return True
+
+    def _close_batch(self, day: str, days_json: str) -> None:
+        for d in set(json.loads(days_json or "[]")) | {day}:
+            self._mark_day(d)
+        self.db.execute("UPDATE asr_state SET batch_day=NULL WHERE batch_day=?", (day,))
+        self.db.execute("DELETE FROM asr_batches WHERE day=?", (day,))
+
+    def repass_open_batch(self, day: str, now: int | None = None) -> dict:
+        """开这一天的批(C6):这一天有音频、还要做的、文字到电脑超过 24 小时的采集都记上 batch_day。
+        返回 {"opened": 是不是新开的, "n": 记上了几条}。"""
+        now = now or _now()
+        with self.lock:
+            self._check_open()
+            with self._tx():
+                opened = self.db.execute("INSERT OR IGNORE INTO asr_batches(day, opened_at, progress_at) VALUES(?,?,?)",
+                                         (day, now, now)).rowcount == 1
+                n = self.db.execute("UPDATE asr_state SET batch_day=? WHERE day=? AND state IN ('pending','running') AND "
+                                    "audio_sha256 IS NOT NULL AND batch_day IS NULL AND first_seen_at < ?",
+                                    (day, day, now - FRESH_MS)).rowcount
+                if not n and opened:
+                    self.db.execute("DELETE FROM asr_batches WHERE day=?", (day,))
+                    opened = False
+                return {"opened": opened, "n": n}
+
+    def repass_housekeeping(self, now: int | None = None) -> int:
+        """开着 24 小时没进展的批关上(7.6);返回关了几个。"""
+        now = now or _now()
+        with self.lock:
+            self._check_open()
+            with self._tx():
+                rows = self.db.execute("SELECT day, days FROM asr_batches WHERE progress_at < ?", (now - BATCH_STALE_MS,)).fetchall()
+                for day, days in rows:
+                    self._close_batch(day, days)
+                for (day,) in self.db.execute("SELECT day FROM asr_batches").fetchall():
+                    self._maybe_close_batch(day)
+                return len(rows)
+
+    def repass_next(self, now: int, today: str, yesterday: str, limit: int = 1, allow_new_batch: bool = True,
+                    since_day: str | None = None) -> list[dict]:
+        """下一条要做的(B.2 的顺序):今天、昨天的先(一天里从早到晚),再往前一天一天(新的一天先),一天里按时间。
+        要开新批的(文字到电脑超过 24 小时、还不在批里)只在 allow_new_batch 时给。since_day:只要这一天以后的(试一天)。"""
+        with self.lock:
+            if self.closed:
+                return []
+            rows = self.db.execute(
+                "SELECT a.capture_id, a.day, a.first_seen_at, a.batch_day, c.start_ms FROM asr_state a JOIN captures c ON c.id=a.capture_id "
+                "WHERE a.state='pending' AND a.audio_sha256 IS NOT NULL AND (a.next_try_at IS NULL OR a.next_try_at<=?)",
+                (now,)).fetchall()
+        fresh_cut = now - FRESH_MS
+        out = []
+        for cid, day, seen, batch, start in rows:
+            if since_day and day < since_day:
+                continue
+            needs_batch = seen < fresh_cut and batch is None
+            if needs_batch and not allow_new_batch:
+                continue
+            out.append({"cid": cid, "day": day, "firstSeenAt": seen, "batchDay": batch, "startMs": start, "needsBatch": needs_batch})
+
+        def key(r):
+            d = int(r["day"].replace("-", "")) if r["day"].replace("-", "").isdigit() else 0
+            if r["day"] in (today, yesterday):
+                return (0, d, r["startMs"])
+            return (1, -d, r["startMs"])          # 旧的日子:新的一天先,一天里按时间
+        out.sort(key=key)
+        return out[:limit]
+
+    def _ledger(self, sql: str, args: tuple) -> int:
+        with self.lock:
+            self._check_open()
+            with self._tx():
+                n = self.db.execute(sql, args).rowcount
+                for (day,) in self.db.execute("SELECT day FROM asr_batches").fetchall():
+                    self._maybe_close_batch(day)
+                return n
+
+    def repass_mark_running(self, cid: str, lane: str) -> bool:
+        with self.lock:
+            self._check_open()
+            n = self.db.execute("UPDATE asr_state SET state='running', lane=? WHERE capture_id=? AND state='pending'",
+                                (lane, cid)).rowcount
+            return n == 1
+
+    def repass_mark_pending(self, cid: str, code: str | None = None) -> None:
+        """回到 pending,不算失败(节点不在、引擎一会儿不能用、前门停了)。"""
+        self._ledger("UPDATE asr_state SET state='pending', last_error=? WHERE capture_id=? AND state='running'", (code, cid))
+
+    def repass_mark_failed(self, cid: str, code: str, now: int | None = None) -> str:
+        """失败一次:1 分钟起、翻倍到 2 小时再试;6 次 → failed。返回现在的状态。"""
+        now = now or _now()
+        with self.lock:
+            self._check_open()
+            with self._tx():
+                row = self.db.execute("SELECT attempts FROM asr_state WHERE capture_id=?", (cid,)).fetchone()
+                if row is None:
+                    return "gone"
+                n = int(row[0]) + 1
+                if n >= FAIL_MAX:
+                    self.db.execute("UPDATE asr_state SET state='failed', attempts=?, last_error=?, next_try_at=NULL WHERE capture_id=?",
+                                    (n, code[:40], cid))
+                    state = "failed"
+                else:
+                    wait = min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** (n - 1))
+                    self.db.execute("UPDATE asr_state SET state='pending', attempts=?, last_error=?, next_try_at=? WHERE capture_id=?",
+                                    (n, code[:40], now + wait, cid))
+                    state = "pending"
+                for (day,) in self.db.execute("SELECT day FROM asr_batches").fetchall():
+                    self._maybe_close_batch(day)
+                return state
+
+    def repass_mark_skipped(self, cid: str, reason: str) -> None:
+        self._ledger("UPDATE asr_state SET state='skipped', skip_reason=? WHERE capture_id=?", (reason[:20], cid))
+
+    def repass_reset_running(self) -> int:
+        """前门起来时:上次在做的都回到 pending(不算失败)。"""
+        with self.lock:
+            if self.closed:
+                return 0
+            return self.db.execute("UPDATE asr_state SET state='pending' WHERE state='running'").rowcount
+
+    def repass_retry(self) -> int:
+        return self._ledger("UPDATE asr_state SET state='pending', attempts=0, next_try_at=NULL, last_error=NULL WHERE state='failed'", ())
+
+    def repass_redo(self, engine_id: str | None = None, since_day: str | None = None) -> int:
+        """做完的回到 pending(用新的引擎或者新的切法再做一遍;只在有人叫的时候,D.6)。"""
+        sql = "UPDATE asr_state SET state='pending', work_key=NULL, attempts=0, next_try_at=NULL WHERE state='done'"
+        args: list = []
+        if engine_id:
+            sql += " AND engine_id=?"
+            args.append(engine_id)
+        if since_day:
+            sql += " AND day>=?"
+            args.append(since_day)
+        return self._ledger(sql, tuple(args))
+
+    def repass_revert(self, engine_id: str, now: int | None = None) -> dict:
+        """撤回一个引擎写的(B.12 (c)、C7):qwenEngine == pc/<引擎> 的句子,有 prev 的放回去,没有的三样清空。
+        每条改了的采集记一条 seg_changes;改了的那几天放进"要标的日子"里,由重转工作按每天开批的份额慢慢标(C6)。"""
+        now = now or _now()
+        eng = f"pc/{engine_id}"
+        touched: dict[str, set] = {}
+        n = 0
+        with self.lock:
+            self._check_open()
+            with self._tx():
+                for cid, a, abs0, body, tz in self.db.execute(
+                        "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.body, c.time_zone FROM segments s "
+                        "JOIN captures c ON c.id=s.capture_id").fetchall():
+                    aad = f"seg/{cid}/{a}"
+                    seg = self._dec(body, aad)
+                    if seg.get("qwenEngine") != eng:
+                        continue
+                    prev = seg.pop("prev", None) or {}
+                    seg.update({k: prev.get(k) for k in PC_FIELDS})
+                    self._set_seg(cid, a, seg)
+                    touched.setdefault(cid, set()).add(day_key(abs0, tz))
+                    n += 1
+                days: set[str] = set()
+                for cid, ds in touched.items():
+                    self.db.execute("INSERT INTO seg_changes(capture_id, at) VALUES(?, ?)", (cid, now))
+                    days |= ds
+                q = set(json.loads(self.db.execute("SELECT v FROM meta WHERE k='repass_mark_queue'").fetchone()[0]
+                                   if self.db.execute("SELECT 1 FROM meta WHERE k='repass_mark_queue'").fetchone() else "[]"))
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES('repass_mark_queue', ?)", (json.dumps(sorted(q | days)),))
+            if touched:
+                self._drop_index()
+        return {"sentences": n, "captures": len(touched), "days": len(days)}
+
+    def repass_mark_queued_days(self, limit: int) -> int:
+        """撤回以后排着要标的日子:标最多 limit 天(新的先)。返回标了几天。"""
+        if limit <= 0:
+            return 0
+        with self.lock:
+            self._check_open()
+            row = self.db.execute("SELECT v FROM meta WHERE k='repass_mark_queue'").fetchone()
+            q = sorted(json.loads(row[0]) if row else [], reverse=True)
+            if not q:
+                return 0
+            with self._tx():
+                for d in q[:limit]:
+                    self._mark_day(d)
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES('repass_mark_queue', ?)", (json.dumps(sorted(q[limit:])),))
+            return min(limit, len(q))
+
+    def repass_progress(self) -> dict:
+        """进度(B.10):只有数和日期。"天做完了" = 那一天每一行都是 done 或 skipped。"""
+        with self.lock:
+            if self.closed:
+                return {}
+            caps = {k: 0 for k in ("pending", "running", "done", "failed", "skipped", "waitingAudio")}
+            for state, has_audio, n in self.db.execute(
+                    "SELECT state, audio_sha256 IS NOT NULL, COUNT(*) FROM asr_state GROUP BY state, audio_sha256 IS NOT NULL"):
+                if state == "pending" and not has_audio:
+                    caps["waitingAudio"] += n
+                elif state in caps:
+                    caps[state] += n
+            per_day: dict[str, set] = {}
+            for day, state in self.db.execute("SELECT day, state FROM asr_state"):
+                per_day.setdefault(day, set()).add(state)
+            days = {"done": 0, "partial": 0, "pending": 0}
+            newest_done = oldest_pending = None
+            for day, sts in per_day.items():
+                if sts <= {"done", "skipped"}:
+                    days["done"] += 1
+                    newest_done = max(newest_done or day, day)
+                elif sts & {"done"}:
+                    days["partial"] += 1
+                else:
+                    days["pending"] += 1
+                if sts & {"pending", "running", "failed"}:
+                    oldest_pending = min(oldest_pending or day, day)
+            sm = lambda sql: int(self.db.execute(sql).fetchone()[0] or 0)  # noqa: E731
+            return {"captures": caps, "days": days,
+                    "speechMsDone": sm("SELECT SUM(speech_ms) FROM asr_state WHERE state='done'"),
+                    "changed": sm("SELECT SUM(written) FROM asr_state WHERE state='done'"),
+                    "kept": sm("SELECT SUM(kept) FROM asr_state WHERE state='done'"),
+                    "suspicious": sm("SELECT SUM(suspicious) FROM asr_state WHERE state='done'"),
+                    "oldestPendingDay": oldest_pending, "newestDoneDay": newest_done,
+                    "batches": sm("SELECT COUNT(*) FROM asr_batches")}
+
+    def pending_speech_ms(self, p: dict) -> int:
+        """还没做的采集照切法估要交出去多少毫秒的音频(只看时间,不解密)。只读还没做的那几条前后的行,在锁里只读,
+        算在锁外;同一套切法 60 秒内用上次的数(网页、状态文件常来问,别让同步和提问一直等锁)。"""
+        from .speech.prep import params_hash
+        key = params_hash(p)
+        hit = getattr(self, "_pending_cache", None)
+        if hit is not None and hit[0] == key and time.monotonic() - hit[1] < PENDING_CACHE_S:
+            return hit[2]
+        with self.lock:
+            if self.closed:
+                return 0
+            cids = {r[0] for r in self.db.execute("SELECT capture_id FROM asr_state WHERE state IN ('pending','running','failed')")}
+            rng = self.db.execute("SELECT MIN(c.start_ms), MAX(c.start_ms) FROM asr_state a JOIN captures c ON c.id=a.capture_id "
+                                  "WHERE a.state IN ('pending','running','failed')").fetchone()
+            rows = speech_load_fetch(self.db, rng[0], rng[1] + 1) if cids and rng and rng[0] is not None else None
+        n = sum(v["speechMs"] for v in speech_load_plan(rows[0], rows[1], rng[0], rng[1] + 1, p, only=cids).values()) if rows else 0
+        self._pending_cache = (key, time.monotonic(), n)
+        return n
+
+    def speech_load(self, since_ms: int, until_ms: int, p: dict, audio_before: int | None = None) -> dict:
+        """[since, until) 里开始的采集,每一天:录了多少、照切法要交出去多少(每条采集分开算)、一个人所有采集合起来多少。
+        只读明文的时间列,不解密(D.2)。audio_before 见 speech_load_rows。"""
+        with self.lock:
+            if self.closed:
+                return {}
+            caps, segs = speech_load_fetch(self.db, since_ms, until_ms)
+        return _load_days(speech_load_plan(caps, segs, since_ms, until_ms, p, audio_before=audio_before))
 
     def forgotten_between(self, from_ms: int, to_ms: int) -> list[tuple[int, int]]:
         with self.lock:
@@ -1055,13 +1778,39 @@ class Archives:
         self.data_dir = data_dir
         self._open: dict[str, Archive] = {}
         self._lock = threading.Lock()
+        # 重转工作(speech/repass.py)设的钩子:新开的归档都带上
+        self.on_audio = None                   # callable(person_id, capture_id)
+        self.on_forget = None                  # callable(person_id, [capture_id, …])
+        self.repass_awaits = None              # callable(person_id) -> bool
+
+    def _new(self, person_id: str) -> Archive:
+        a = Archive(self.data_dir, person_id)
+        a.on_audio = lambda pid, cid: self.on_audio(pid, cid) if self.on_audio else None
+        a.on_forget = lambda pid, cids: self.on_forget(pid, cids) if self.on_forget else None
+        a.ledger_awaits = lambda: bool(self.repass_awaits and self.repass_awaits(person_id))
+        return a
 
     def get(self, person_id: str) -> Archive:
         with self._lock:
             a = self._open.get(person_id)
             if a is None:
-                a = self._open[person_id] = Archive(self.data_dir, person_id)
+                a = self._open[person_id] = self._new(person_id)
             return a
+
+    def open_existing(self, person_id: str) -> Archive | None:
+        """有归档就打开(查和开在同一把锁里,C5);没有就 None,**从不建**。重转工作只用这个。"""
+        with self._lock:
+            a = self._open.get(person_id)
+            if a is not None and not a.closed:
+                return a
+            if not self.exists(person_id):
+                return None
+            a = self._open[person_id] = self._new(person_id)
+            return a
+
+    def opened(self) -> list[Archive]:
+        with self._lock:
+            return [a for a in self._open.values() if not a.closed]
 
     def exists(self, person_id: str) -> bool:
         return (self.data_dir / "people" / person_id / "records.sqlite").exists()
@@ -1102,6 +1851,108 @@ class Archives:
             for a in self._open.values():
                 a.close()
             self._open.clear()
+
+
+def speech_load_fetch(db, since_ms: int | None, until_ms: int | None) -> tuple[list, dict]:
+    """speech_load_rows 要的明文行(在归档的锁里调用;算在锁外,speech_load_plan)。"""
+    lo = -(1 << 62) if since_ms is None else since_ms - 86_400_000       # 往前多拿一天:找上一条采集(跨切片接上)
+    hi = (1 << 62) if until_ms is None else until_ms
+    caps = db.execute("SELECT id, device_id, start_ms, end_ms, duration_ms, time_zone, audio_sha256 IS NOT NULL FROM captures "
+                      "WHERE start_ms>=? AND start_ms<? ORDER BY start_ms", (lo, hi + 86_400_000)).fetchall()
+    segs: dict[str, list] = {}
+    for cid, a, b in db.execute("SELECT s.capture_id, s.start_ms, s.end_ms FROM segments s JOIN captures c ON c.id=s.capture_id "
+                                "WHERE c.start_ms>=? AND c.start_ms<? ORDER BY s.capture_id, s.start_ms", (lo, hi + 86_400_000)):
+        segs.setdefault(cid, []).append((int(a), int(b)))
+    return caps, segs
+
+
+def speech_load_rows(db, since_ms: int | None, until_ms: int | None, p: dict, only: set | None = None,
+                     audio_before: int | None = None) -> dict:
+    """每条采集(开始在 [since, until) 里的):{day, device, recordedMs, speechMs, windows(绝对时间)}。
+    只读明文的时间列(采集的起止、转写段的起止),不解密:所以没字的句子也算进去(偏多;只有接过来的尾巴按所有句子
+    最后的结束算,后面有没字的句子时偏短一点)。切法和重转一样
+    (prep.plan_spans 加跨切片接上;接上的两条都要有音频),只是不躲忘掉的时间和 AAC 说的话。
+    audio_before:开始在它以前、电脑上又没有音频的采集不算(重转转不了它们;更近的还在等音频,算上)。"""
+    caps, segs = speech_load_fetch(db, since_ms, until_ms)
+    return speech_load_plan(caps, segs, since_ms, until_ms, p, only, audio_before)
+
+
+def speech_load_plan(caps: list, segs: dict, since_ms: int | None, until_ms: int | None, p: dict, only: set | None = None,
+                     audio_before: int | None = None) -> dict:
+    from .speech.prep import merge, plan_spans
+    hi = (1 << 62) if until_ms is None else until_ms
+    gap = int(p.get("carryInGapMs", 2000)) if p.get("carryIn") else 0
+    import bisect
+    ends: dict[str, list] = {}
+    starts: dict[str, list] = {}
+    for c in caps:
+        if c[1] and c[6]:                      # 跨切片接上只在两条都有音频时(和 Archive.repass_input 一样)
+            ends.setdefault(c[1], []).append((c[3], c[0], c))
+            starts.setdefault(c[1], []).append((c[2], c[0], c))
+    for v in list(ends.values()) + list(starts.values()):
+        v.sort(key=lambda x: (x[0], x[1]))
+
+    def near(idx, t):
+        """idx = (排好的时刻, 对应的行):时刻在 (t − gap, t + gap) 里的那几条采集。"""
+        keys, lst = idx
+        return [x[2] for x in lst[bisect.bisect_left(keys, t - gap + 1):bisect.bisect_left(keys, t + gap)]]
+    idx_e = {d: ([x[0] for x in v], v) for d, v in ends.items()}
+    idx_s = {d: ([x[0] for x in v], v) for d, v in starts.items()}
+    none = ([], [])
+
+    def latest_end_near(dev, t, not_id):
+        got = [c for c in near(idx_e.get(dev, none), t) if c[0] != not_id]
+        return got[-1] if got else None
+    out = {}
+    for cid, dev, start, end, dur, tz, has_audio in caps:
+        if (since_ms is not None and start < since_ms) or start >= hi or (only is not None and cid not in only):
+            continue
+        if audio_before is not None and not has_audio and start < audio_before:
+            continue
+        dur = int(dur if dur is not None else max(0, end - start))
+        sp = segs.get(cid, [])
+        prev = nxt = None
+        if gap and dev:
+            prev = latest_end_near(dev, start, cid)
+            for c in near(idx_s.get(dev, none), end):
+                if c[0] != cid and any(a == 0 for a, _b in segs.get(c[0], [])):
+                    back = latest_end_near(dev, c[2], c[0])     # 下一条找的上一条正是这一条,才会接走尾巴
+                    if back is not None and back[0] == cid:
+                        nxt = c
+        bounds = plan_spans(sp, dur, p["padBeforeMs"], p["padAfterMs"], p.get("padCap", "midpoint"), nxt is not None)
+        wins = merge(w for w in bounds if w)
+        absw = [(start + a, start + b) for a, b in wins]
+        if prev is not None and sp and sp[0][0] == 0:
+            pdur = int(prev[4] if prev[4] is not None else max(0, prev[3] - prev[2]))
+            tail = max((b for _a, b in segs.get(prev[0], [])), default=0)
+            a = min(pdur, tail)
+            if p.get("carryInMaxMs"):
+                a = max(a, pdur - int(p["carryInMaxMs"]))
+            if pdur > a:
+                absw.append((prev[2] + a, prev[2] + pdur))
+        out[cid] = {"day": day_key(start, tz), "device": dev, "recordedMs": dur, "windows": absw,
+                    "speechMs": sum(b - a for a, b in absw)}
+    return out
+
+
+def speech_load_days(db, since_ms: int, until_ms: int, p: dict, audio_before: int | None = None) -> dict:
+    """{day: {recordedMs, speechMs(每条采集分开算的和), unionMs(这个人所有采集合起来), captures}}。"""
+    return _load_days(speech_load_rows(db, since_ms, until_ms, p, audio_before=audio_before))
+
+
+def _load_days(rows: dict) -> dict:
+    from .speech.prep import merge
+    days: dict[str, dict] = {}
+    wins: dict[str, list] = {}
+    for r in rows.values():
+        d = days.setdefault(r["day"], {"recordedMs": 0, "speechMs": 0, "unionMs": 0, "captures": 0})
+        d["recordedMs"] += r["recordedMs"]
+        d["speechMs"] += r["speechMs"]
+        d["captures"] += 1
+        wins.setdefault(r["day"], []).extend(r["windows"])
+    for day, w in wins.items():
+        days[day]["unionMs"] = sum(b - a for a, b in merge(w))
+    return days
 
 
 def _id(v) -> str:

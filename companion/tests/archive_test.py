@@ -63,7 +63,7 @@ def test_archive() -> None:
     check("采集和转写段收下了;有音频要传", r[0].text == "ok" and r[0].audio == "need")
     check("转写段解得开,时间对", [s["text"] for s in a.segments("c1")] == [SECRET_WORDS, "下周五之前给我"])
     a.put_captures("dev1", [capture("c1", T0, texts=("重转后的一句",))])
-    check("同一条采集再交一次:整份替换", [s["text"] for s in a.segments("c1")] == ["重转后的一句"])
+    check("同一条采集再交一次:句子和手机的字跟着手机换", [s["text"] for s in a.segments("c1")] == ["重转后的一句"])
     a.put_captures("dev1", [capture("c1", T0)])
 
     # 音频:三块,中途"断了"再接着传

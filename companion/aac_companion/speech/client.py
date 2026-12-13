@@ -19,13 +19,16 @@ import aiohttp
 
 from aac_speech_proto import frames as fr
 from aac_speech_proto.asr import build_asr_body, build_command, parse_result
-from aac_speech_proto.messages import LIVE, new_job_id
+from aac_speech_proto.messages import BULK, FRESH, LIVE, new_job_id
 
 from .nodes import NodeRecord, loopback_http_url, may_send_unsealed
 
 PROBE_TIMEOUT_S = 3.0
 CONNECT_TIMEOUT_S = 3.0
 POLL_S = 25.0                      # 节点的长轮询最多等多久(它自己封顶 60)
+POLL_FAILS = 3                     # 归档重转:连着这么多次问不到 → 节点不在(8.7)
+RUN_BASE_S, RUN_FACTOR = 30.0, 4.0  # 在算的作业最多等 30 秒 + 4 × 音频秒数 × 实时率(8.7)
+BUSY_MAX_S = 1800.0                # 节点一直说忙(429)最多等这么久,再交回 pending
 CANCEL_TIMEOUT_S = 2.0
 MAX_LANG = 16
 
@@ -80,6 +83,11 @@ class JobFailed(SpeechError):
 
 class BadResult(SpeechError):
     code = "bad_result"
+
+
+class NodeAbsent(SpeechError):
+    """归档重转:节点连着几次没回(或者作业在节点上过期了)。作业回到 pending,不算失败。"""
+    code = "node_absent"
 
 
 def _retry_after(h: str | None) -> int:
@@ -254,6 +262,107 @@ class SpeechClient:
             raise
         except Exception:  # noqa: BLE001
             pass
+
+    # ---- 归档重转的作业(fresh / bulk;8.7) ----
+    async def run_job(self, engine_key: str, items: list, content: dict, priority: str, rtf: float,
+                      job_id: str | None = None, on_accepted=None, sleep=asyncio.sleep) -> dict:
+        """交一个 fresh/bulk 作业,等到结果。返回 {"items": {n: {text, lang}}, "inferMs", "job"}。
+        - 排队(queued)时不设时限,节点每次都要回(长轮询);连着 POLL_FAILS 次问不到 → NodeAbsent(回到 pending,不算失败)。
+        - 在算(running)时:30 秒 + 4 × 音频秒数 × rtf,过了取消、JobFailed("timeout")。
+        - 429:等 Retry-After,**同一个编号、同一份字节**再交(节点认得是同一个作业)。503 → EngineUnavailable;
+          401/403 → NodeRejected;422 → UnknownEngine;413 → TooLarge;作业在节点上过期了 → NodeAbsent。
+        - 节点收下了(202 或 200)就叫 on_accepted():准备好的 PCM 可以清掉了(C9)。items 打进 body 以后就清空
+          (列表本身被改:调用的人别再用它),长轮询的时候不留 PCM 的副本;body 在节点收下以后也放掉。
+        - 拿到结果就叫节点取消这个作业(丢掉结果);自己被取消(人被抹掉、忘掉)时也取消,护着不被打断。"""
+        if priority not in (FRESH, BULK):
+            raise ValueError("priority")
+        self._check()
+        jid = job_id or new_job_id()
+        item_ms = [len(p) * 1000 // 32000 for p in items]
+        body = build_asr_body(fr.UNSEALED, jid, engine_key, items, priority=priority, content=content)
+        if isinstance(items, list):
+            items.clear()                        # 音频只留在 body 里一份(节点收下就放掉);长轮询时不再留着这些 PCM 副本
+        items = None
+        audio_s = sum(item_ms) / 1000
+        submitted = gone = False
+        busy_waited = 0.0
+        fails = 0
+        run_deadline: float | None = None
+        accepted = False
+        try:
+            async with self._session() as s:
+                status = ct = data = headers = None
+                while True:
+                    try:
+                        if not accepted:
+                            submitted = True
+                            status, ct, data, headers = await self._request(s, "POST", f"/v1/asr/jobs?wait={POLL_S:.0f}",
+                                                                            POLL_S + 10, job=jid, data=body)
+                        else:
+                            status, ct, data, headers = await self._request(s, "GET", f"/v1/asr/jobs/{jid}?wait={POLL_S:.0f}",
+                                                                            POLL_S + 10, job=jid)
+                        fails = 0
+                    except (Transport, aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                        fails += 1
+                        if fails >= POLL_FAILS:
+                            raise NodeAbsent(getattr(e, "code", type(e).__name__)) from None
+                        await sleep(min(5.0, 1.0 * fails))
+                        continue
+                    if status == 429 and not accepted:
+                        ra = _retry_after(headers.get("Retry-After"))
+                        busy_waited += ra
+                        if busy_waited > BUSY_MAX_S:
+                            gone = True
+                            raise NodeBusy(ra)
+                        await sleep(ra)
+                        continue
+                    if status in (200, 202) and not accepted:
+                        accepted = True
+                        body = b""                       # 节点收下了:这一份音频不再留(C9)
+                        if on_accepted is not None:
+                            on_accepted()
+                    if status == 202:
+                        d = self._json(data)
+                        if d.get("state") == "running":
+                            now = time.monotonic()
+                            if run_deadline is None:
+                                ran = d.get("runningMs")
+                                ran_s = ran / 1000 if isinstance(ran, (int, float)) and not isinstance(ran, bool) else 0.0
+                                run_deadline = now - ran_s + RUN_BASE_S + RUN_FACTOR * audio_s * max(0.05, rtf)
+                            if now >= run_deadline:
+                                raise JobFailed("timeout")
+                        else:
+                            run_deadline = None              # 又排回队里了(节点换了进程):不算时间
+                        continue
+                    break
+            if status == 200 and ct == fr.CONTENT_TYPE:
+                try:
+                    result = parse_result(fr.UNSEALED, jid, data)
+                except (fr.FrameError, ValueError, UnicodeDecodeError):
+                    raise BadResult("bad_frame") from None
+                out = check_result(result, engine_key, item_ms, self.allow_test)
+                timing = result.get("timing") if isinstance(result.get("timing"), dict) else {}
+                infer = timing.get("inferMs")
+                infer = int(infer) if isinstance(infer, (int, float)) and not isinstance(infer, bool) and infer >= 0 else 0
+                return {"items": out, "inferMs": infer, "job": jid}
+            if status == 200:
+                d = self._json(data)
+                st = d.get("state")
+                if st in ("failed", "cancelled", "expired"):
+                    gone = True
+                    if st == "expired":
+                        raise NodeAbsent("expired")
+                    err = d.get("error") if isinstance(d.get("error"), str) else st
+                    raise JobFailed("timeout" if err == "timeout" else ("cancelled" if st == "cancelled" else "engine_error"))
+                raise BadResult("unexpected_state")
+            gone = True
+            if status == 404:
+                raise NodeAbsent("unknown_job")         # 节点重起过:作业没了
+            self._raise_for(status, data, headers)
+            raise Transport(f"http_{status}")
+        finally:
+            if submitted and not gone:
+                await asyncio.shield(self.cancel([jid]))
 
     # ---- 一个有人在等的作业 ----
     async def run_live(self, engine_key: str, items: list[bytes], content: dict, deadline: float) -> dict:

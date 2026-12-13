@@ -48,6 +48,7 @@ from . import phone_pairing as pp
 from .pairing import DEFAULT_WINDOW_S, PairOutcome, PairingStore
 from .notesworker import NotesWorker
 from .notewriter import ModelError
+from .speech.repass import RepassWorker
 from .speech.router import DETAIL as SPEECH_DETAIL, Busy as SpeechBusy, SpeechService, Unavailable
 from .webauth import WebAuth
 from .workqueue import LIVE, Busy, WorkQueue
@@ -132,6 +133,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     model_key = (os.environ.get("AAC_COMPANION_MODEL_KEY") or "").strip() or None
     http: dict[str, aiohttp.ClientSession] = {}
     notes_worker = NotesWorker(archives, registry, queue, model_upstream, model_key)
+    # 电脑的归档重转(S5;speech/repass.py):语音开着才起;没开、没选引擎时它自己闲着
+    repass = RepassWorker(archives, registry, queue, speech, cfg.data_dir, notes_kick=notes_worker.kick)
     ask_sessions = AskSessions()
     webauth = WebAuth(cfg.data_dir)
     phone_pairs = pp.PairBook()
@@ -185,6 +188,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             await advertiser.start()
         await notes_worker.start()
         await speech.start()
+        if cfg.speech:
+            await repass.start()
         # 老版本电脑的占位引擎回的字被手机交了回来:每份归档升级后第一次打开时清掉一次(archive.py,9.1)
         try:
             for pid, n in await asyncio.to_thread(_open_existing_archives):
@@ -198,6 +203,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
                 await asyncio.sleep(PRUNE_EVERY_S)
                 try:
                     registry.refresh()
+                    for pid in [p for p in list(archives._open) if p not in registry.people]:
+                        await repass.drop_person(pid)       # 先停重转,再关归档(C5)
                     for pid in await asyncio.to_thread(archives.prune, set(registry.people)):
                         ask_sessions.drop(pid)
                         webauth.forget_person(pid)
@@ -210,6 +217,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             yield
         finally:
             pruner.cancel()
+            await repass.stop()                     # 先停重转(它用归档、排队和节点),再关别的
             await speech.stop()
             await notes_worker.stop()
             if announce:
@@ -437,7 +445,11 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         obj = await _json(request)
         if obj.get("confirm") != "erase-my-archive":
             return _err(400, "confirm", "missing confirmation")
-        stats = await asyncio.to_thread(archives.erase, who[1].id)
+        await repass.drop_person(who[1].id)          # 先停这个人的重转(节点上的作业也取消),再抹(C5)
+        try:
+            stats = await asyncio.to_thread(archives.erase, who[1].id)
+        finally:
+            repass.unblock(who[1].id)
         ask_sessions.drop(who[1].id)
         if stats is None:
             log.info("抹掉归档:「%s」在这台电脑上没有归档(%s)", who[1].name, who[0].name)
@@ -880,4 +892,5 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     app.state.make_code = make_code
     app.state.archives = archives
     app.state.notes = notes_worker
+    app.state.repass = repass
     return app

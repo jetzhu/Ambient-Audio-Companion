@@ -241,7 +241,12 @@ OpenAI 兼容。前门认出设备后原样转给 `AAC_COMPANION_MODEL_UPSTREAM`
 200  → { "results": [ { "id": "<uuid>", "text": "ok" | "forgotten", "audio": "need" | "have" | "none" | "forgotten" } ] }
 ```
 - 转写段的时间相对采集开始;电脑另存绝对时间。转写段在两端没有共用的 id,认的是 `(采集 id, startMs)`。
-- 同一条采集再交一次 = 整份替换(电脑自己还不转写)。电脑记下是哪台设备交的(`device_id`,从钥匙来)。
+- 同一条采集再交一次:**句子跟着手机**(手机这一份里没有了的句子删掉,时间、第一遍的 `text`、`language`、`engine`、`confidence`、
+  `needsQwen` 都换成手机交来的),**重转的三样(`qwenText`、`qwenEngine`、`qwenAt`)按句子 `(采集 id, startMs)` 留好的那一份**:
+  电脑自己的归档重转(`docs/speech-service-design.md` §23)写的是 `pc/<引擎名>`,手机交来的和它比,按引擎的 `q`
+  (目录里发表过的对话错误率 / 100;不知道的比知道的差)小的留下,相差 5 % 以内新的(`qwenAt` 大的)赢。电脑留了自己的、
+  手机交来的不一样时,这条采集记一次改动(以后 `segmentsSince` 让手机拉回去)。手机改了句子的时间,电脑的重转对这几句作废、重做。
+  电脑记下是哪台设备交的(`device_id`,从钥匙来)。
 - 转写段的 `qwenText` 以 `[stub transcription` 开头的(老版本电脑的占位引擎回的字,不是转写):电脑不收这三样(`qwenText`、`qwenEngine`、`qwenAt` 当成没有)。
   第一遍的 `text` 以它开头的(老版本手机的"实时云端"先问电脑时存下的)也不收:`text` 当成空的,`needsQwen` 记成要重转。
   归档里以前收下的,升级后第一次打开时清掉一次(`docs/speech-service-design.md` 9.1)。

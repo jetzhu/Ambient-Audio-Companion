@@ -22,12 +22,19 @@ WS_KEY = engine_key("whisper-small", "abcdefabcdef" + "0" * 52, "int8", {})
 STUB_KEY = engine_key("stub", "none", "int8", {})
 
 
+FR_KEY = engine_key("fireredasr2-aed-int8", "f1e2d3c4b5a6" + "0" * 52, "int8", {})
+
+
 def engine(eid="sensevoice-small", key=None, self_test="ok", disk_clean="verified", test=False, langs=("zh", "en"),
-           available=True, rtf=0.07) -> dict:
-    key = key or {"sensevoice-small": SV_KEY, "whisper-small": WS_KEY, "stub": STUB_KEY}.get(eid) or engine_key(eid, "none", "int8", {})
-    return {"id": eid, "key": key, "family": "onnx", "adapter": "x", "langs": list(langs), "maxItemSec": 30,
-            "selfTest": self_test, "loaded": True, "diskClean": disk_clean, "test": test, "available": available,
-            "speed": {"workRtf": rtf}}
+           available=True, rtf=0.07, live_worker=None) -> dict:
+    key = key or {"sensevoice-small": SV_KEY, "whisper-small": WS_KEY, "stub": STUB_KEY,
+                  "fireredasr2-aed-int8": FR_KEY}.get(eid) or engine_key(eid, "none", "int8", {})
+    e = {"id": eid, "key": key, "family": "onnx", "adapter": "x", "langs": list(langs), "maxItemSec": 30,
+         "selfTest": self_test, "loaded": True, "diskClean": disk_clean, "test": test, "available": available,
+         "speed": {"workRtf": rtf}}
+    if live_worker is not None:
+        e["liveWorker"] = live_worker
+    return e
 
 
 class FakeNode:
@@ -49,8 +56,13 @@ class FakeNode:
         self.retry_after = 1
         self.unavail_n = 0               # 前几次交作业回 503
         self.unknown_n = 0               # 前几次交作业回 422
+        self.fail_from = None            # 交来的第几个作业(从 0 数,算上以前的)起算 failed(前面的照常算完)
         self.unauthorized = False
         self.text_of = lambda n, nbytes: f"text{n}"
+        self.transcribe_fn = None        # (n, 这一段的 PCM 字节) -> 字;有了就不用 text_of(重转测试:按合成的音频认)
+        self.infer_rtf = 0.5             # timing.inferMs = 音频秒数 × 这个 × 1000
+        self.with_engines = False        # 能力里带 "engines"、有 /v1/engines(S5 的节点)
+        self.extra_engine_rows: list[dict] = []   # /v1/engines 里另加的行(没配的、要 GPU 的)
         self.lang = "en"
         # 记下来的
         self.requests: list[dict] = []
@@ -83,6 +95,7 @@ class FakeNode:
                 app.router.add_get("/health", self.h_health)
                 app.router.add_get("/v1/capabilities", self.h_caps)
                 app.router.add_get("/v1/status", self.h_status)
+                app.router.add_get("/v1/engines", self.h_engines)
                 app.router.add_post("/v1/asr/jobs", self.h_submit)
                 app.router.add_get("/v1/asr/jobs/{job}", self.h_get)
                 app.router.add_post("/v1/control", self.h_control)
@@ -141,7 +154,7 @@ class FakeNode:
         return None
 
     def caps(self) -> dict:
-        return {"proto": 1, "features": ["asr.batch", "asr.now", "bench"],
+        return {"proto": 1, "features": ["asr.batch", "asr.now", "bench"] + (["engines"] if self.with_engines else []),
                 "service": {"id": self.service_id, "name": self.name, "version": "fake", "os": "linux"},
                 "limits": {"maxInflight": 4, "maxLive": self.max_live, "maxItemSec": self.max_item_sec, "maxJobBytes": 8 << 20},
                 "seal": {"required": False, "available": False, "unsealed": self.unsealed, "spool": False},
@@ -165,17 +178,43 @@ class FakeNode:
         return web.json_response({"proto": 1, "version": "fake", "queue": {"live": 0, "fresh": 0, "bulk": 0, "audioSec": 0},
                                   "running": 0, "paused": self.paused, "engines": [], "workers": [], "jobsDone": 0, "upS": 1})
 
+    async def h_engines(self, request):
+        self._rec(request)
+        if not self._authed(request):
+            return self._err("unauthorized", 401)
+        if not self.with_engines:
+            return self._err("not_found", 404)
+        rows = []
+        for e in self.engines:
+            if e.get("test"):
+                continue
+            rtf = (e.get("speed") or {}).get("workRtf")
+            rows.append({"id": e["id"], "key": e["key"], "configured": True, "state": "ok", "reason": None, "device": "cpu",
+                         "gpuRequired": False, "liveWorker": e.get("liveWorker", True), "diskClean": e.get("diskClean"),
+                         "rtf": {"value": rtf, "source": "work", "threads": 2, "host": None} if rtf is not None else None,
+                         "speed": {"peakRssMb": 100}})
+        return web.json_response({"engines": rows + list(self.extra_engine_rows),
+                                  "hardware": {"cpu": "fake-cpu", "threads": 4, "ramGb": 8, "gpus": []}})
+
+    def forget_jobs(self) -> None:
+        """像节点重起过:作业都没了(再问回 404 unknown_job)。"""
+        self._jobs.clear()
+
     def _result(self, jid: str, job: dict) -> web.Response:
         mode = self.mode
         items = []
+        off = 0
         for it in job["head"]["items"]:
-            d = {"n": it["n"], "text": self.text_of(it["n"], it["bytes"]), "lang": self.lang, "segments": [], "nbest": None,
+            pcm = job["audio"][off:off + it["bytes"]]
+            off += it["bytes"]
+            text = self.transcribe_fn(it["n"], pcm) if self.transcribe_fn else self.text_of(it["n"], it["bytes"])
+            d = {"n": it["n"], "text": text, "lang": self.lang, "segments": [], "nbest": None,
                  "speaker": None, "error": None}
             if mode == "stub_result":
                 d["stub"] = True
             items.append(d)
         res = {"engine": job["head"]["engine"] if mode != "wrong_engine" else STUB_KEY, "device": "cpu", "items": items,
-               "timing": {}}
+               "timing": {"inferMs": int(job["audio_len"] / 32 * self.infer_rtf)}}
         if mode == "test_result":
             res["test"] = True
         if mode == "garbage_200":
@@ -191,16 +230,25 @@ class FakeNode:
         while True:
             if job["state"] == "cancelled":
                 return web.json_response({"job": jid, "state": "cancelled", "error": "cancelled"})
+            if job["state"] == "queued":
+                if not self.paused.get(job["priority"]):          # 插上电源了:开始算
+                    job["state"] = "running"
+                    job["done_at"] = time.monotonic() + self.delay_s
+                elif time.monotonic() >= end:
+                    return web.json_response({"job": jid, "state": "queued"}, status=202)
+                else:
+                    await asyncio.sleep(0.01)
+                    continue
             if self.mode != "hang" and time.monotonic() >= job["done_at"]:
                 if job["live_counted"]:
                     job["live_counted"] = False
                     self.live_now -= 1
-                if self.mode == "job_failed":
+                if self.mode == "job_failed" or job.get("fail"):
                     return web.json_response({"job": jid, "state": "failed", "error": self.fail_code})
                 job["state"] = "done"
                 return self._result(jid, job)
             if time.monotonic() >= end:
-                return web.json_response({"job": jid, "state": "running"}, status=202)
+                return web.json_response({"job": jid, "state": "running", "runningMs": 0}, status=202)
             await asyncio.sleep(0.01)
 
     async def h_submit(self, request: web.Request):
@@ -233,8 +281,10 @@ class FakeNode:
         content = json.loads(frames[1].payload)
         audio = b"".join(f.payload for f in frames[2:])
         job = {"jid": jid, "head": head, "content": content, "sizes": [it["bytes"] for it in head["items"]],
-               "audio_len": len(audio), "seal": rec["seal"], "priority": head["priority"], "state": "running",
-               "done_at": time.monotonic() + self.delay_s, "live_counted": True}
+               "audio_len": len(audio), "audio": audio, "seal": rec["seal"], "priority": head["priority"],
+               "state": "queued" if self.paused.get(head["priority"]) else "running",
+               "done_at": time.monotonic() + self.delay_s, "live_counted": True,
+               "fail": self.fail_from is not None and len(self.jobs) >= self.fail_from}
         self._jobs[jid] = job
         self.jobs.append(job)
         self.live_now += 1

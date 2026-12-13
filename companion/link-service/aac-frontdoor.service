@@ -18,6 +18,8 @@ Restart=always
 RestartSec=5
 Nice=5
 MemoryMax=600M
+# 归档重转在内存里解出录音的 PCM(speech/repass.py):进程崩了也不许留下内存转储(C9)
+LimitCORE=0
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
