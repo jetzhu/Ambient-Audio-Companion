@@ -485,10 +485,10 @@ def test_model_requests() -> None:
         b = up.bodies[-1]
         check("关思考重问:带 enable_thinking false,不带思考上限", b["chat_template_kwargs"] == {"enable_thinking": False}
               and "thinking_token_budget" not in b and b["max_tokens"] == 8192)
-        w._call("m", "系统", "u")
+        w.ask_call("m", "系统", "u", "web", False)
         b = up.bodies[-1]
-        check("电脑自己回答(/v1/ask)那一路照旧:4096,不带额外字段", b["max_tokens"] == 4096
-              and "thinking_token_budget" not in b and "chat_template_kwargs" not in b)
+        check("电脑自己回答(/v1/ask)走自己的表:网页普通档 32768、思考上限 4000,不跟着写笔记的设置", b["max_tokens"] == 32768
+              and b["thinking_token_budget"] == 4000 and "chat_template_kwargs" not in b)
         w2 = worker(up.url, AAC_COMPANION_NOTES_THINKING_BUDGET="off", AAC_COMPANION_NOTES_MAX_TOKENS="16384")
         w2._note_call("m", "s", "u")
         b = up.bodies[-1]
@@ -582,14 +582,14 @@ def test_model_requests() -> None:
     nwk.urllib.request.urlopen = spy
     try:
         w = worker("http://127.0.0.1:9", AAC_COMPANION_NOTES_MAX_TOKENS="32768")
-        for f in (lambda: w._call("m", "s", "u"), lambda: w._note_call("m", "s", "u")):
+        for f in (lambda: w.ask_call("m", "s", "u", "web", False), lambda: w._note_call("m", "s", "u")):
             try:
                 f()
             except nw.ModelError:
                 pass
     finally:
         nwk.urllib.request.urlopen = real_urlopen
-    check("提问照旧等 300 秒;写笔记按 max_tokens 加长", seen_timeouts == [nwk.CALL_TIMEOUT_S, w.call_timeout_s]
+    check("提问按自己的表等(网页普通档 300 秒);写笔记按 max_tokens 加长", seen_timeouts == [300, w.call_timeout_s]
           and w.call_timeout_s > nwk.CALL_TIMEOUT_S)
 
     up = FakeUpstream(lambda b: (400, {"error": {"message": f"prompt too long {SECRET}"}}))

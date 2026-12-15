@@ -9,6 +9,7 @@ import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.RecordingEntity
 import com.jetzhu.aac.data.TranscriptSegmentEntity
 import com.jetzhu.aac.query.CallTag
+import com.jetzhu.aac.query.ReplyLimits
 import com.jetzhu.aac.records.RecordStore
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -191,5 +192,62 @@ class ThreadEngineTest {
         assertEquals(false, r.lookedUp)
         assertEquals(0, r.toolCalls)
         assertEquals("要先解锁手机才能查。", r.answer)
+    }
+
+    // ---------------------------------------------------------------- 答复上限的分档(2026-12-13)
+
+    private val calls = ArrayList<ReplyLimits.Call>()
+
+    /** 假模型:记下每一轮给的路和档 */
+    private val tiered = object : ThreadModel {
+        override suspend fun ask(system: String, user: String, tag: CallTag, onDelta: (String) -> Unit): AacResult<String> =
+            error("提问的循环要带上路和档")
+
+        override suspend fun ask(system: String, user: String, tag: CallTag, reply: ReplyLimits.Call, onDelta: (String) -> Unit): AacResult<String> {
+            calls += reply
+            return model.ask(system, user, tag, onDelta)
+        }
+    }
+
+    private fun tieredEngine() = ThreadEngine(tools, tiered, now = { now })
+
+    @Test
+    fun typed_turns_use_the_typed_path_and_spoken_turns_the_conversation_path() = runBlocking {
+        replies += "一千米。"
+        tieredEngine().answer(AskSession(), "一公里是多少米", spoken = false)
+        replies += "一千米。"
+        tieredEngine().answer(AskSession(), "一公里是多少米", spoken = true)
+        assertEquals(listOf(ReplyLimits.Path.TYPED, ReplyLimits.Path.CONVERSATION), calls.map { it.path })
+        assertEquals(listOf(false, false), calls.map { it.hard })
+        assertEquals("整个提问的时间照普通档", listOf(300_000L, 120_000L), calls.map { it.questionLeftMs })
+    }
+
+    @Test
+    fun a_question_about_a_whole_month_is_hard() = runBlocking {
+        replies += "没找到。"
+        tieredEngine().answer(AskSession(), "上个月我都跟谁开过会", spoken = true)
+        assertEquals(ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = true, questionLeftMs = 180_000L), calls.single())
+    }
+
+    @Test
+    fun a_round_with_a_lot_of_material_becomes_hard_and_the_question_time_follows_it() = runBlocking {
+        runBlocking {
+            db.transcriptDao().insert(TranscriptSegmentEntity(recordingId = "rec-1", text = "季度预算" + "很长的一段话".repeat(1400),
+                startMs = 40_000L, endMs = 55_000L))
+        }
+        replies += """{"tool": "search", "query": "季度预算"}"""
+        replies += "预算先按八十万报 [S1]。"
+        tieredEngine().answer(AskSession(), "季度预算是多少", spoken = false)
+        assertEquals(2, calls.size)
+        assertFalse("第一轮还没有材料", calls[0].hard)
+        assertTrue("材料到了 8000 字,这一轮算难", asked[1].length > 8000 && calls[1].hard)
+        assertEquals(listOf(300_000L, 600_000L), calls.map { it.questionLeftMs })
+    }
+
+    @Test
+    fun answer_shaped_json_with_a_fake_tool_name_is_an_answer() {
+        assertEquals(ThreadEngine.Move.Answer("八十万"), ThreadEngine.classify("""{"tool": "answer", "answer": "八十万"}"""))
+        assertEquals(ThreadEngine.Move.Answer("八十万"), ThreadEngine.classify("\n{\"tool\": null, \"answer\": \"八十万\"}"))
+        assertTrue(ThreadEngine.classify("""{"tool": "search", "query": "预算", "answer": "x"}""") is ThreadEngine.Move.Tool)
     }
 }

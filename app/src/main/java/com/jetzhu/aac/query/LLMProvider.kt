@@ -63,4 +63,20 @@ interface LLMProvider {
     ): AacResult<String> = ask(systemPrompt, userMessage, model).also { r ->
         if (r is AacResult.Success && r.value.isNotEmpty()) onDelta(r.value)
     }
+
+    /**
+     * 提问和对话的一次模型调用(2026-12-13):同 [askStreaming],另外告诉 provider 这是哪一路(打字 / 对话)、哪一档(普通 / 难)、
+     * 这次提问还剩多少时间。自己的模型([LocalLlmProvider]、[LinkLlmProvider])照 [ReplyLimits] 的表定 max_tokens、思考上限、
+     * 等多久,用完了 token 关掉思考重问一次(见 [QuestionCall]);云端几家不管这些,照旧 [askStreaming](4096)。
+     * @param onSent 自己的模型一次可能发两三个请求(去掉不收的字段再问、关了思考重问……):每发一个报一次(记账,COST-1)。
+     *   一个都没报的(云端几家),由调用方照以前整个记一次
+     */
+    suspend fun askQuestion(
+        systemPrompt: String,
+        userMessage: String,
+        model: String? = null,
+        reply: ReplyLimits.Call,
+        onSent: NotesSent = NO_REPORT,
+        onDelta: (String) -> Unit,
+    ): AacResult<String> = askStreaming(systemPrompt, userMessage, model, null, onDelta)
 }

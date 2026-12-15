@@ -3,6 +3,7 @@ package com.jetzhu.aac.ask
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.CallTag
+import com.jetzhu.aac.query.ReplyLimits
 import com.jetzhu.aac.records.SearchText
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -14,6 +15,13 @@ import java.text.Normalizer
 /** 问一次模型,回答边出边给(对话那条线用)。正式用的是 [AskRunner.TurnModel],测试里是假的。 */
 fun interface ThreadModel {
     suspend fun ask(system: String, user: String, tag: CallTag, onDelta: (String) -> Unit): AacResult<String>
+
+    /**
+     * 同上,另外带上这一轮是哪一路(打字 / 对话)、哪一档(普通 / 难)、这次提问还剩多少时间:
+     * 自己的模型照它定 max_tokens、思考上限和等多久([ReplyLimits])。不管这些的(测试里假的)照上面那个。
+     */
+    suspend fun ask(system: String, user: String, tag: CallTag, reply: ReplyLimits.Call, onDelta: (String) -> Unit): AacResult<String> =
+        ask(system, user, tag, onDelta)
 }
 
 /**
@@ -25,6 +33,9 @@ fun interface ThreadModel {
  * - 用户说了"查一下我的记录……"之类的话,代码先替它检索一次,并要求它根据材料回答。
  * - 每个回答都记下查没查过记录([AskResult.lookedUp]),页面上写出来。
  * - 说的一轮上限小一些(要快):工具 3 次、材料 8000 字;打的一轮和问答一样。
+ * - 每一轮问模型之前算一下这一轮算不算难题([ReplyLimits.isHard]:问题本身、问的天数、这一轮给的材料有多少字),
+ *   连同哪一路(打的 = 打字提问,说的 = 对话)交给模型那边定 max_tokens、思考上限和等多久;
+ *   材料一轮比一轮多,后面几轮可能变成难档,整个提问的时限照出现过的最高一档(docs/conversation-design.md 第 10.9 节)。
  *
  * 出处核对沿用问答的办法。日志里只有轮数、工具名、条数、用时,没有问题、材料和回答。
  */
@@ -53,6 +64,12 @@ class ThreadEngine(
         val range = TimeResolver.union(spans)?.let { (f, t) -> TimeResolver.toMillis(f, t, zone) }
         val limits = if (spoken) SPOKEN else TYPED
         val forced = recordsAllowed && (forceLookup || asksToLookUp(question))
+        // 分档(和电脑的 ask.py 一样):问的天数含头尾;没有时间说法就不算
+        val path = if (spoken) ReplyLimits.Path.CONVERSATION else ReplyLimits.Path.TYPED
+        val rangeDays = TimeResolver.union(spans)?.let { (f, t) -> (java.time.temporal.ChronoUnit.DAYS.between(f, t) + 1).toInt() }
+        Logger.i(TAG, "提问分档:${if (ReplyLimits.isHard(question, 0, rangeDays)) "难" else "普通"}" +
+            "(${ReplyLimits.signals(question, 0, rangeDays).joinToString("、").ifEmpty { "没有信号" }})")
+        var hardSeen = false
 
         val ledger = session.ledger
         val shown = LinkedHashMap<String, Excerpt>()
@@ -66,7 +83,7 @@ class ThreadEngine(
             var added = 0
             for (e in r.excerpts) {
                 if (e.handle in shown) continue
-                if (shown.values.sumOf { it.text.length } + e.text.length > limits.maxExcerptChars) {
+                if (shown.values.sumOf { ReplyLimits.textChars(it.text) } + ReplyLimits.textChars(e.text) > limits.maxExcerptChars) {
                     notices += "材料已经很多了,$what 的结果没有全部放进来。"
                     break
                 }
@@ -102,10 +119,17 @@ class ThreadEngine(
                 if (recordsAllowed) limits.maxToolCalls - toolCalls else 0)
             notices = ArrayList()
             onProgress(Progress(step, null))
+            // 这一轮的档:材料(正文的字数)多了可能变难;整个提问的时限照出现过的最高一档
+            // 字数按码点数(和电脑上的 len() 一样,ReplyLimits.textChars)
+            val hard = ReplyLimits.isHard(question, shown.values.sumOf { ReplyLimits.textChars(it.text) }, rangeDays)
+            if (hard && !hardSeen) Logger.i(TAG, "第 $step 轮起算难题(材料 ${shown.size} 条)")
+            hardSeen = hardSeen || hard
+            val left = t0 + ReplyLimits.limits(path, hardSeen).questionS * 1000L - now()
+            val reply = ReplyLimits.Call(path, hard, left)
             // 流着看第一个字:不是 { < ` 的,这就是回答,边出边给界面
             val buf = StringBuilder()
             var answering: Boolean? = null
-            val r = model.ask(ConversePrompts.SYSTEM, user, dataTag(session, shown.values)) { d ->
+            val r = model.ask(ConversePrompts.SYSTEM, user, dataTag(session, shown.values), reply) { d ->
                 buf.append(d)
                 if (answering == null) {
                     val first = buf.firstOrNull { !it.isWhitespace() }
@@ -113,14 +137,14 @@ class ThreadEngine(
                 }
                 if (answering == true) onProgress(Progress(step, null, buf.toString().trimStart()))
             }
-            val reply = when (r) {
+            val text = when (r) {
                 is AacResult.Success -> r.value
                 is AacResult.Failure -> {
                     Logger.w(TAG, "模型没答上来(第 $step 轮): ${r.error.message}")
                     return fail(question, spoken, r.error.message ?: "模型出错", zh, log, toolCalls, shown.size, lookedUp, t0)
                 }
             }
-            when (val move = classify(reply)) {
+            when (val move = classify(text)) {
                 is Move.Bad -> {
                     // 像是要调工具,却写坏了(JSON 不完整、标签重复):提醒一次格式再问;还不行就按没找到结束
                     badFormat++
@@ -287,8 +311,10 @@ class ThreadEngine(
                 val body = if (preamble) t.substring(callAt!!) else t
                 AskEngine.parseObject(body)?.let { obj ->
                     val tool = (obj["tool"] as? JsonPrimitive)?.contentOrNull
-                    if (tool != null) return Move.Tool(tool, obj)
-                    (obj["answer"] as? JsonPrimitive)?.contentOrNull?.let { return Move.Answer(it.trim()) }
+                    val answer = (obj["answer"] as? JsonPrimitive)?.contentOrNull
+                    // 计时测试里见过 {"tool": "answer", "answer": …}、{"tool": null, "answer": …}:不是真的工具又带着回答的,当回答
+                    if (tool != null && (answer == null || tool in TOOL_NAMES)) return Move.Tool(tool, obj)
+                    answer?.let { return Move.Answer(it.trim()) }
                 }
                 FUNCTION.find(body)?.let { f ->
                     val args = buildJsonObject {
@@ -310,6 +336,9 @@ class ThreadEngine(
             }
             return Move.Answer(t)
         }
+
+        /** [ToolDesk.run] 认的工具 */
+        private val TOOL_NAMES = setOf("search", "list_notes", "list_items", "read", "read_day")
 
         private val TOOL_KEY = Regex("\"tool\"\\s*:\\s*\"([a-z_]+)\"")
         /** 坏 JSON 里的 "key": "value":值到下一个引号、或者 } 、或者结尾 */

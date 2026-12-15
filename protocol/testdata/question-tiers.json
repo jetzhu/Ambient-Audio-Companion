@@ -1,0 +1,803 @@
+{
+ "_说明": "问题分档(普通 / 难)、各路的上限、按上下文长度收一收:电脑(companion/tests/replylimits_test.py)和手机的测试读同一份,结果必须一样。规则见 docs/conversation-design.md 第 10.9 节;rules 里的数和词两端代码里各有一份,测试核对它们和这里一样。全是编的话。",
+ "rules": {
+  "lengthUnits": "汉字数(U+3400–4DBF、4E00–9FFF、F900–FAFF、假名 3040–30FF、韩文 AC00–D7AF)+ 2 × 英文词数(连着的 ASCII 字母数字和 À–ɏ 里除 × ÷ 的字算一个词);表情、标点、空格不算",
+  "longUnits": 60,
+  "mediumUnits": 30,
+  "latinWordWeight": 2,
+  "bigContextChars": 8000,
+  "wideRangeDays": 7,
+  "enumCommas": 2,
+  "questionMarks": 2,
+  "cuesZh": [
+   "总结",
+   "概括",
+   "归纳",
+   "汇总",
+   "梳理",
+   "回顾",
+   "复盘",
+   "比较",
+   "对比",
+   "区别",
+   "异同",
+   "分析",
+   "评估",
+   "计划",
+   "规划",
+   "列出",
+   "所有",
+   "全部",
+   "每一",
+   "为什么",
+   "为何",
+   "原因",
+   "如何",
+   "怎么样",
+   "怎么变",
+   "变化",
+   "趋势",
+   "进展",
+   "建议"
+  ],
+  "cuesEn": [
+   "summar",
+   "overview",
+   "recap",
+   "review",
+   "compar",
+   "contrast",
+   "differen",
+   "analy",
+   "evaluat",
+   "assess",
+   "plan",
+   "list all",
+   "list every",
+   "all the",
+   "every",
+   "why",
+   "how did",
+   "how do",
+   "how does",
+   "how has",
+   "how have",
+   "how should",
+   "how come",
+   "explain",
+   "trend",
+   "progress",
+   "pros and cons",
+   "suggest",
+   "recommend"
+  ],
+  "multiZh": [
+   "以及",
+   "并且",
+   "另外",
+   "此外",
+   "分别",
+   "同时"
+  ],
+  "multiEn": [
+   "and also",
+   "as well as",
+   "in addition",
+   "and what",
+   "and who",
+   "and when",
+   "and where",
+   "and why",
+   "and how",
+   "and which"
+  ],
+  "matching": "中文的词是子串;英文的词只把 A-Z 变小写,要在词的开头(前面是开头或者不是 a-z、0-9)",
+  "signals": [
+   "long",
+   "context",
+   "wide_range",
+   "medium",
+   "multi",
+   "cue",
+   "range"
+  ],
+  "strong": [
+   "long",
+   "context",
+   "wide_range"
+  ],
+  "weakNeeded": 2,
+  "signalRules": {
+   "long": "长度单位 >= longUnits",
+   "medium": "mediumUnits <= 长度单位 < longUnits",
+   "context": "这一轮给模型的材料字数 >= bigContextChars(字数按 Unicode 码点数:Python 的 len(),Kotlin 的 codePointCount;表情算一个)",
+   "wide_range": "问的天数 > wideRangeDays",
+   "range": "2 <= 问的天数 <= wideRangeDays",
+   "multi": "问号(半角 ? 和全角 U+FF1F)>= questionMarks 个,或者顿号 >= enumCommas 个,或者有 multiZh / multiEn 里的词",
+   "cue": "有 cuesZh / cuesEn 里的词"
+  },
+  "hard": "有一个 strong 里的信号,或者信号一共有 weakNeeded 个以上",
+  "clamp": {
+   "defaultMaxModelLen": 131072,
+   "promptOverhead": 512,
+   "margin": 1024,
+   "minMaxTokens": 1024,
+   "answerRoom": 2000,
+   "formula": "maxTokens = max(minMaxTokens, min(档位值, maxModelLen − (promptChars + promptOverhead) − margin));思考上限不为空且 maxTokens < 思考上限 + answerRoom 时,思考上限 = max(1, maxTokens / 2)(整除)"
+  }
+ },
+ "limits": {
+  "typed": {
+   "normal": {
+    "maxTokens": 16384,
+    "thinkingBudget": 2000,
+    "firstTokenS": 60,
+    "callS": 180,
+    "questionS": 300
+   },
+   "hard": {
+    "maxTokens": 32768,
+    "thinkingBudget": 6000,
+    "firstTokenS": 60,
+    "callS": 300,
+    "questionS": 600
+   }
+  },
+  "web": {
+   "normal": {
+    "maxTokens": 32768,
+    "thinkingBudget": 4000,
+    "firstTokenS": 60,
+    "callS": 300,
+    "questionS": 600
+   },
+   "hard": {
+    "maxTokens": 65536,
+    "thinkingBudget": 12000,
+    "firstTokenS": 60,
+    "callS": 480,
+    "questionS": 900
+   }
+  },
+  "conversation": {
+   "normal": {
+    "maxTokens": 8192,
+    "thinkingBudget": 500,
+    "firstTokenS": 45,
+    "callS": 90,
+    "questionS": 120
+   },
+   "hard": {
+    "maxTokens": 16384,
+    "thinkingBudget": 1500,
+    "firstTokenS": 45,
+    "callS": 120,
+    "questionS": 180
+   }
+  }
+ },
+ "cases": [
+  {
+   "name": "空问题",
+   "question": "",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "只有空格",
+   "question": "   ",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "只有表情",
+   "question": "😀😀😀",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "表情夹在中间不算长度",
+   "question": "预算😀是多少？😀",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "短问题,一天",
+   "question": "那个发布时间最后定了没有",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "两个问号:一句问了两件事(只一个弱信号)",
+   "question": "我昨天下午跟谁讨论过预算？说了哪些数字？",
+   "contextChars": 2200,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "multi"
+    ]
+   }
+  },
+  {
+   "name": "计时测试里的难题:长、顿号、比较、一周",
+   "question": "比较这周三次会议对产品发布时间的不同意见：谁说了什么、理由是什么、意见怎么变的、最后定了什么、哪些还没定、谁负责跟进,再给我一份下周的待办清单",
+   "contextChars": 0,
+   "rangeDays": 7,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "long",
+     "multi",
+     "cue",
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "总结 + 一周",
+   "question": "总结一下这周的会议",
+   "contextChars": 0,
+   "rangeDays": 7,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "cue",
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "总结 + 一天:只一个弱信号",
+   "question": "总结一下昨天的会议",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "一个月:强信号",
+   "question": "上个月我都跟谁开过会",
+   "contextChars": 0,
+   "rangeDays": 30,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "wide_range"
+    ]
+   }
+  },
+  {
+   "name": "正好 7 天:弱信号",
+   "question": "这段时间开了几次会",
+   "contextChars": 0,
+   "rangeDays": 7,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "8 天:强信号",
+   "question": "这段时间开了几次会",
+   "contextChars": 0,
+   "rangeDays": 8,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "wide_range"
+    ]
+   }
+  },
+  {
+   "name": "2 天:弱信号",
+   "question": "这两天谁来过",
+   "contextChars": 0,
+   "rangeDays": 2,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "材料 7999 字:不算多",
+   "question": "研发预算是多少",
+   "contextChars": 7999,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "材料 8000 字:强信号",
+   "question": "研发预算是多少",
+   "contextChars": 8000,
+   "rangeDays": null,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "context"
+    ]
+   }
+  },
+  {
+   "name": "材料很多 + 对比 + 两周",
+   "question": "对比一下",
+   "contextChars": 20000,
+   "rangeDays": 14,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "context",
+     "wide_range",
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "59 个汉字:中等长度",
+   "question": "好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "medium"
+    ]
+   }
+  },
+  {
+   "name": "60 个汉字:长",
+   "question": "好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好好",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "long"
+    ]
+   }
+  },
+  {
+   "name": "中等长度,没别的",
+   "question": "我记得前几天有个人在电话里提到过一家新开的川菜馆,名字好像是两个字的,你能帮我找一下是哪家吗",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "medium"
+    ]
+   }
+  },
+  {
+   "name": "中等长度 + 三天",
+   "question": "我记得前几天有个人在电话里提到过一家新开的川菜馆,名字好像是两个字的,你能帮我找一下是哪家吗",
+   "contextChars": 0,
+   "rangeDays": 3,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "medium",
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "分别:问了几件事",
+   "question": "分别说说张三和李四的意见",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "multi"
+    ]
+   }
+  },
+  {
+   "name": "为什么 + 另外 + 两个问号",
+   "question": "为什么推迟了？另外谁负责？",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "multi",
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "半角和全角问号一起数 + 两天",
+   "question": "谁来了?什么时候走的？",
+   "contextChars": 0,
+   "rangeDays": 2,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "multi",
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "数字算英文词;纪要不是信号词",
+   "question": "12月3日到12月5日的会议纪要",
+   "contextChars": 0,
+   "rangeDays": 3,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "日文假名算字",
+   "question": "昨日の会議で何を決めましたか",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "英文短问题",
+   "question": "Who did I talk to about the budget yesterday?",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "英文 why",
+   "question": "Why did the launch slip?",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "英文大写也认",
+   "question": "WHY IS THE BUILD BROKEN",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "全角字母不变小写、也不算词",
+   "question": "ＷＨＹ",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "英文 summarize + 一周",
+   "question": "Summarize this week's meetings and list all the open action items",
+   "contextChars": 0,
+   "rangeDays": 7,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "cue",
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "英文长句 + and also + compare",
+   "question": "Compare what Alice and Bob said about pricing in the last three meetings, and also tell me who is following up on each point and by when",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "medium",
+     "multi",
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "英文两个问号",
+   "question": "Who came? When did they leave?",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "multi"
+    ]
+   }
+  },
+  {
+   "name": "词中间的 plan 不算(airplane)",
+   "question": "Show me the airplane tickets",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "词开头的 plan 算",
+   "question": "Any plans for Saturday?",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "how much 不是信号词",
+   "question": "how much did lunch cost",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "how did 是",
+   "question": "How did the meeting go",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "list 不算,list all 算",
+   "question": "List the decisions",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "list all",
+   "question": "List all decisions from the offsite",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "cue"
+    ]
+   }
+  },
+  {
+   "name": "很长的一个英文词只算一个词",
+   "question": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "很长的一个英文词带问号",
+   "question": "Supercalifragilisticexpialidocious?",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "中英夹杂,短",
+   "question": "昨天的 standup 里 Bob 说了什么",
+   "contextChars": 0,
+   "rangeDays": 1,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "中英夹杂:summarize + 以及 + 一周",
+   "question": "帮我 summarize 一下上周和 vendor 的 negotiation,以及我们的 next steps",
+   "contextChars": 0,
+   "rangeDays": 7,
+   "expect": {
+    "hard": true,
+    "signals": [
+     "multi",
+     "cue",
+     "range"
+    ]
+   }
+  },
+  {
+   "name": "带附加符号的拉丁字母算词里的字",
+   "question": "Qu'a dit Zoé à propos du café?",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": []
+   }
+  },
+  {
+   "name": "英文 30 个单位(15 个词):中等",
+   "question": "please find the thing that my friend said about the new place near the old station",
+   "contextChars": 0,
+   "rangeDays": null,
+   "expect": {
+    "hard": false,
+    "signals": [
+     "medium"
+    ]
+   }
+  }
+ ],
+ "clamp": [
+  {
+   "name": "网页难档,提示 2 万字:不收",
+   "maxTokens": 65536,
+   "thinkingBudget": 12000,
+   "promptChars": 20000,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 65536,
+    "thinkingBudget": 12000
+   }
+  },
+  {
+   "name": "提示 7 万字:max_tokens 收到剩下的,思考上限还放得下",
+   "maxTokens": 65536,
+   "thinkingBudget": 12000,
+   "promptChars": 70000,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 59536,
+    "thinkingBudget": 12000
+   }
+  },
+  {
+   "name": "提示 12 万字:剩 9536,思考上限还放得下",
+   "maxTokens": 32768,
+   "thinkingBudget": 4000,
+   "promptChars": 120000,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 9536,
+    "thinkingBudget": 4000
+   }
+  },
+  {
+   "name": "提示 12.5 万字:剩 4536 放不下思考上限 + 2000,思考上限降到一半",
+   "maxTokens": 32768,
+   "thinkingBudget": 4000,
+   "promptChars": 125000,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 4536,
+    "thinkingBudget": 2268
+   }
+  },
+  {
+   "name": "提示比上下文还长:max_tokens 不少于 1024,思考上限一半",
+   "maxTokens": 16384,
+   "thinkingBudget": 2000,
+   "promptChars": 200000,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 1024,
+    "thinkingBudget": 512
+   }
+  },
+  {
+   "name": "不知道上下文长度:用 131072",
+   "maxTokens": 8192,
+   "thinkingBudget": 500,
+   "promptChars": 3000,
+   "maxModelLen": null,
+   "expect": {
+    "maxTokens": 8192,
+    "thinkingBudget": 500
+   }
+  },
+  {
+   "name": "上下文长度写错了(0):用 131072",
+   "maxTokens": 16384,
+   "thinkingBudget": 2000,
+   "promptChars": 0,
+   "maxModelLen": 0,
+   "expect": {
+    "maxTokens": 16384,
+    "thinkingBudget": 2000
+   }
+  },
+  {
+   "name": "不带思考上限:只收 max_tokens",
+   "maxTokens": 16384,
+   "thinkingBudget": null,
+   "promptChars": 125000,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 4536,
+    "thinkingBudget": null
+   }
+  },
+  {
+   "name": "小模型(32768 上下文)",
+   "maxTokens": 32768,
+   "thinkingBudget": 4000,
+   "promptChars": 10000,
+   "maxModelLen": 32768,
+   "expect": {
+    "maxTokens": 21232,
+    "thinkingBudget": 4000
+   }
+  },
+  {
+   "name": "档位本身放不下思考上限 + 2000(设错了):思考上限降到一半",
+   "maxTokens": 3000,
+   "thinkingBudget": 2000,
+   "promptChars": 0,
+   "maxModelLen": 131072,
+   "expect": {
+    "maxTokens": 3000,
+    "thinkingBudget": 1500
+   }
+  }
+ ]
+}

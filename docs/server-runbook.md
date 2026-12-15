@@ -29,7 +29,7 @@ Where things live:
 |---|---|
 | `~/srv/aac-link/` | The installed copy the services run (`aac_companion/`, `.venv/`), plus the two settings files below. |
 | `~/srv/aac-link/link.env` | Link service settings: `AAC_LINK_MAILBOX=https://<your-host>/aac-mailbox`, `AAC_LINK_FRONTDOOR=https://127.0.0.1:8765`, optional `AAC_LINK_PORT`, `AAC_LINK_STUN_OWN`, `AAC_LINK_PUBLIC_NAME`. |
-| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes, `AAC_COMPANION_NOTES_MAX_TOKENS` / `AAC_COMPANION_NOTES_THINKING_BUDGET` for reasoning models (§6), `AAC_COMPANION_SPEECH=0` to turn transcription off (§6a). |
+| `~/srv/aac-link/frontdoor.env` | Front door settings: `AAC_COMPANION_MODEL_UPSTREAM`, `AAC_COMPANION_HOST=127.0.0.1`, optional `AAC_COMPANION_WEB_PORT` (0 = web page off), `AAC_COMPANION_MODEL_REMOTE=1` if the model is an outside service, `AAC_COMPANION_NOTES=0` to stop the PC writing notes, `AAC_COMPANION_NOTES_MAX_TOKENS` / `AAC_COMPANION_NOTES_THINKING_BUDGET` and `AAC_COMPANION_ASK_MAX_TOKENS` / `AAC_COMPANION_ASK_THINKING_BUDGET` / `AAC_COMPANION_ASK_HARD_MAX_TOKENS` / `AAC_COMPANION_ASK_HARD_THINKING_BUDGET` for reasoning models (§6), `AAC_COMPANION_SPEECH=0` to turn transcription off (§6a). |
 | `companion/data/` (also reachable as `~/srv/aac-link/data`) | Everything the PC keeps: `people.json`, `devices.json`, `archive.key`, `people/<person>/` (archives), `web/` (web sign-in details), `mail.sealed`, `speech-nodes.sealed` (the speech node's address and key), `speech/state.json` (counts only, for `aac speech status`), `link_secret.txt`, `link_invite.txt`. Not in git. |
 | `~/srv/aac-speech/` | The speech service: its own code, virtual environments, models, `speech.toml`, and `data/` (`clients.json` holds the key it shares with this PC). See `speech/README.md`. |
 
@@ -307,10 +307,36 @@ bash companion/link-service/install.sh status            # shows the https addre
   (vLLM answers 200 to fields it doesn't know) is noticed too: an empty answer that ran out well past the budget means the budget is ignored
   (the first request then goes back to 4096 tokens), and thinking still present with thinking switched off means the switch is ignored
   (no more retries). Both are forgotten when the front door restarts. The wait per call grows with `max_tokens`
-  (30 tokens a second plus 30 s, at least 300 s; about 5 minutes by default). Questions (`/v1/ask`) are unchanged (4096, no extra fields, 300 s).
-  Details: `protocol/records.md` §2a.
+  (30 tokens a second plus 30 s, at least 300 s; about 5 minutes by default). Details: `protocol/records.md` §2a.
+- **Questions the PC answers itself** (the web page, and `/v1/ask` from a phone) use the same pattern since 2026-12-13, with their own limits.
+  Each question is put in a tier, "normal" or "hard", by a fixed rule (long question, several questions in one, words like 总结 / 比较 / why,
+  more than one day asked about, a lot of material; `docs/conversation-design.md` §10.9). The web page gets twice what a phone's typed question gets:
+
+  | | normal: `max_tokens` / thinking budget | hard | wait per call | whole question |
+  |---|---|---|---|---|
+  | web page | 32768 / 4000 | 65536 / 12000 | 300 s / 480 s | 600 s / 900 s |
+  | phone asking `/v1/ask` | 16384 / 2000 | 32768 / 6000 | 180 s / 300 s | 300 s / 600 s |
+
+  Change the web page's numbers with `AAC_COMPANION_ASK_MAX_TOKENS` and `AAC_COMPANION_ASK_THINKING_BUDGET` (normal) and
+  `AAC_COMPANION_ASK_HARD_MAX_TOKENS` and `AAC_COMPANION_ASK_HARD_THINKING_BUDGET` (hard; a budget of `0` or `off` = don't send one);
+  a phone asking `/v1/ask` always gets half. A larger budget makes the wait grow with it (the budget plus 1000 tokens at 30 a second, plus 30 s),
+  but never past 900 s a call; with the budget `off` the table's wait is used, not one based on `max_tokens` (65536 would mean over
+  half an hour, and questions queue in the LIVE lane, so one such call would hold up note writing and every other question).
+  `max_tokens` is also cut so that the prompt (1 token per character plus 512),
+  `max_tokens` and 1024 more fit in the model's context (`max_model_len` from `/v1/models`, read also when `AAC_COMPANION_NOTES_MODEL`
+  is set, retried every 10 minutes if missing; else 131072). If the model server still answers 400 with "maximum context length is N"
+  (or `max_model_len=…=N`), the front door remembers N until it restarts and asks once more, cut down to fit. An empty answer that ran out
+  is asked once more with thinking off and the same `max_tokens`; if that is empty too, the question fails with "模型想得太久,没来得及回答".
+  A server that refuses or ignores the budget gets no budget, and `max_tokens` is then cut to the budget plus 4096.
+  Each call logs one "模型调用" line: path and tier (e.g. 网页提问·难), `max_tokens`, budget, finish reason, token counts, time — no content.
+  `MODEL_TIMEOUT_S` (330 s, the limit for phones' own-model calls passed through the front door) must stay at least the phone's longest
+  per-call limit plus 30 s.
 - Phones' own-model setting can point at this PC: on the phone, 模型和服务 → 自己的模型 → "用「我的电脑」的码".
   Model calls then go phone → link → front door → model server, and the phone logs each call under 隐私和数据 → 发给模型的记录.
+  When the phone gives up on a call (its time limit, switching to another model, a conversation restarting) it now sends a
+  `REQ_CANCEL` message over the link (2026-12-14); the link service then drops the request and closes its connection to the front door,
+  so the model server stops generating instead of finishing an answer nobody waits for. This needs the upgraded link service
+  (`aac-link.service`); an old one ignores the message and keeps forwarding as before. The link log shows "手机不等了,停下".
 
 ---
 

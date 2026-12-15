@@ -135,24 +135,40 @@ class RelayLink(private val code: LinkCode, private val http: OkHttpClient = HTT
         val queue = LinkedBlockingQueue<Any>()
         pending[rid] = queue
         var gotAny = false
+        var sent = false       // 电脑那边可能已经收到了这个请求的一部分
+        var over = false       // 应答收完了(或者报了错、连接断了):不用再告诉电脑"不等了"
         try {
             // 先登记再看状态:在这之后断开的,断开的那一刻会往 queue 里放 CLOSED
             if (!isUsable) throw LinkDropped("中继已经断开")
-            for (frame in DcHttp.requestFrames(rid, method, path, headers, body)) send(frame, deadline)
+            for (frame in DcHttp.requestFrames(rid, method, path, headers, body)) { sent = true; send(frame, deadline) }
             val collector = DcHttp.Collector()
             while (true) {
                 val left = deadline - SystemClock.elapsedRealtime()
                 val msg = (if (left > 0) queue.poll(left, TimeUnit.MILLISECONDS) else null)
                     ?: throw IOException("等了 ${timeoutMs / 1000} 秒没有收齐应答")
-                if (msg === CLOSED) throw if (gotAny) IOException("中继中途断了") else LinkDropped("中继断了")
+                if (msg === CLOSED) { over = true; throw if (gotAny) IOException("中继中途断了") else LinkDropped("中继断了") }
                 gotAny = true
                 val frame = msg as DcHttp.Frame
+                if (DcHttp.isLast(frame.type)) over = true
                 val done = collector.accept(frame)
                 if (onBody != null && frame.type == DcHttp.RES_BODY && frame.payload.isNotEmpty()) onBody(frame.payload)
                 done?.let { return it }
             }
         } finally {
             pending.remove(rid)
+            // 超时了、被取消了(打断):告诉电脑停下,不然它会把这个请求一直转给模型服务,白占着它
+            if (sent && !over) cancel(rid)
+        }
+    }
+
+    /** 告诉电脑不等这个请求了。尽力而为:不等、不抛(WebSocket 的 send 只是排进队列) */
+    private fun cancel(rid: Int) {
+        try {
+            val ws = socket?.takeIf { isUsable } ?: return
+            synchronized(sendLock) { ws.send(cipher.seal(DcHttp.cancelFrame(rid)).toByteString()) }
+            Logger.i(TAG, "请求 #$rid 不等了,告诉电脑停下")
+        } catch (e: Exception) {
+            Logger.w(TAG, "请求 #$rid 不等了,没告诉成电脑:${e.javaClass.simpleName}")
         }
     }
 

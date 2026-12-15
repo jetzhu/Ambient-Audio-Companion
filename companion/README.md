@@ -178,11 +178,20 @@ data/people/<成员编号>/
 | `AAC_COMPANION_MODEL_REMOTE` | `0` | 模型服务是外面的(会把转写发出这台电脑和你自己的网络)就设成 `1`:那时只替在手机上允许了远程模型的成员写 |
 | `AAC_COMPANION_NOTES_MAX_TOKENS` | `8192` | 写笔记、日摘要一次最多生成多少 token(含思考);一次最多等的时间跟着它(每秒 30 个再加 30 秒,不少于 300 秒) |
 | `AAC_COMPANION_NOTES_THINKING_BUDGET` | `3000` | 请求里带 `thinking_token_budget`(会思考的模型思考最多花多少 token);`0` / `off` = 不带 |
+| `AAC_COMPANION_ASK_MAX_TOKENS` | `32768` | 电脑自己回答(网页提问、`/v1/ask`)普通档一次最多生成多少 token(含思考)。手机设备来问 `/v1/ask` 用它的一半 |
+| `AAC_COMPANION_ASK_THINKING_BUDGET` | `4000` | 普通档的思考上限;`0` / `off` = 不带。手机设备来问用一半 |
+| `AAC_COMPANION_ASK_HARD_MAX_TOKENS` | `65536` | 难题那一档(怎么算难见 `docs/conversation-design.md` 第 10.9 节);比普通档小时用普通档的 |
+| `AAC_COMPANION_ASK_HARD_THINKING_BUDGET` | `12000` | 难档的思考上限;`0` / `off` = 不带 |
 
 - 模型连不上、答复读不懂:那一段隔一阵再试(10 分钟起,逐次加长),别的段照写;日志里只有数量和出错类别,没有内容。
 - 会思考的模型把 token 用完了(答复是空的、`finish_reason` 是 `length`):关掉思考(`chat_template_kwargs`)再问那一段一次;
   模型服务回 400 / 422 不收这些字段时去掉再问,问成了就记住不再带;收下却不理的(vLLM 对不认识的字段回 200)也看得出来、也记住
   (思考上限不理时第一次问回到 4096)。前门重启就忘了。见 `protocol/records.md` §2a。
+- 电脑自己回答(`/v1/ask`、网页)也用这一套:按问题分普通 / 难两档,带思考上限,空着用完了 token 关掉思考再问一次;
+  一轮最多等多久按思考上限定(网页普通档 300 秒、难档 480 秒;一次提问一共 600 / 900 秒),不按 max_tokens 算。
+  每次调用还按模型的上下文长度(`/v1/models` 里的 `max_model_len`,设了 `AAC_COMPANION_NOTES_MODEL` 也去读;读不到按 131072)
+  收一收 max_tokens;模型服务回 400 说放不下、报错里说了长度时记住它,收小了再问一次。思考上限设成 `off` 时等的时间用表里的,
+  一轮最多 900 秒。
 - 测试是 `tests/notewriter_test.py`(假模型)。
 
 ### 网页访问:手机不在身边时,在电脑的浏览器里问和看(2026-12-10)

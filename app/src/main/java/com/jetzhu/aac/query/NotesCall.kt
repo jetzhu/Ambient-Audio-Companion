@@ -25,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap
  * - 真的发出去的每一个请求都经 onSent 报一次(COST-1 记账:一次笔记调用里可能发了两三个)。
  *
  * 日志和失败原因里只有码、数目和用时,没有转写和答复的内容,也不带模型服务报错的正文。
- * 问答和对话不走这里(它们流式、等不得,照旧用各自的 maxTokens)。
+ * 问答和对话不走这里:它们流式、等不得,用 [QuestionCall](同样的字段和重问规则,上限按 [ReplyLimits] 分路分档);
+ * "这个模型服务不收 / 不理哪些字段"两边记在一起(同一个模型服务)。
  */
 internal object NotesCall {
     private const val TAG = "NotesCall"
@@ -40,7 +41,7 @@ internal object NotesCall {
     const val THINKING_BUDGET = 3000
 
     /** 答复空着、生成的比思考上限多出这么多还多:上限没起作用(起作用时思考到上限就收尾作答) */
-    private const val BUDGET_SLACK = 512
+    internal const val BUDGET_SLACK = 512
 
     const val BUDGET_FIELD = "thinking_token_budget"
     const val SWITCH_FIELD = "chat_template_kwargs"
@@ -52,7 +53,7 @@ internal object NotesCall {
     const val RAN_OUT_NO_SWITCH = "本地 LLM 答复用完了 token(length;关不了思考)"
 
     /** 模型服务不收请求里的某个字段时常回的码(vLLM 400,用 pydantic 严格校验的 422) */
-    private val REJECTED_CODES = setOf(400, 422)
+    internal val REJECTED_CODES = setOf(400, 422)
 
     /** 每个地址(或者直连)不收或者不理的字段 */
     private val rejected = ConcurrentHashMap<String, MutableSet<String>>()
@@ -125,10 +126,7 @@ internal object NotesCall {
                 is Sent.Failed -> { failed(); return s.failure }
                 is Sent.Answer -> s
             }
-            if (answer.status in 200..299) {
-                rejected.getOrPut(where) { ConcurrentHashMap.newKeySet() }.addAll(extra)
-                Logger.i(TAG, "以后不再带 ${extra.joinToString("、")}(模型服务不收)")
-            }
+            if (answer.status in 200..299) remember(where, extra)
         }
         // 报错的正文不要:里面可能带着请求的内容
         if (answer.status !in 200..299) {
@@ -166,13 +164,19 @@ internal object NotesCall {
     private fun showsThinking(c: LocalChat.Completion): Boolean =
         c.reasoningChars > 0 || thinkPart(c.content)?.isNotBlank() == true
 
-    /** 模型服务收下了这个字段却不理(回 200):记住,以后不再带(App 活着的时候) */
-    private fun ignored(where: String, field: String, why: String) {
+    /** 模型服务不收这几个字段(回 400 / 422):记住,以后不再带(App 活着的时候;提问那一套也用) */
+    internal fun remember(where: String, fields: Collection<String>) {
+        rejected.getOrPut(where) { ConcurrentHashMap.newKeySet() }.addAll(fields)
+        Logger.i(TAG, "以后不再带 ${fields.joinToString("、")}(模型服务不收)")
+    }
+
+    /** 模型服务收下了这个字段却不理(回 200):记住,以后不再带(App 活着的时候;提问那一套也用) */
+    internal fun ignored(where: String, field: String, why: String) {
         rejected.getOrPut(where) { ConcurrentHashMap.newKeySet() }.add(field)
         Logger.i(TAG, "模型服务不理 $field($why),以后不再带")
     }
 
-    private fun isRejected(where: String, field: String): Boolean = rejected[where]?.contains(field) == true
+    internal fun isRejected(where: String, field: String): Boolean = rejected[where]?.contains(field) == true
 
     /** 只给测试用:忘掉记下的"不收哪些字段" */
     internal fun forgetRejected() = rejected.clear()

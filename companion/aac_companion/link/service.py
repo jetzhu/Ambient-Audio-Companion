@@ -205,6 +205,7 @@ class Forwarder:
         self.link = link            # 这条连接是用哪台设备的钥匙通过验证的
         self.requests: dict[int, dict] = {}
         self.tasks: set[asyncio.Task] = set()
+        self.running: dict[int, asyncio.Task] = {}   # 正在转给上游的请求(按 rid),手机发 REQ_CANCEL 时取消
         self.t0 = time.monotonic()
 
     def tag(self) -> str:
@@ -213,10 +214,11 @@ class Forwarder:
     def ms(self) -> int:
         return int((time.monotonic() - self.t0) * 1000)
 
-    def spawn(self, coro) -> None:
+    def spawn(self, coro) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        return task
 
     def dispatch(self, mtype: int, rid: int, payload: bytes, send) -> None:
         if mtype == P.REQ_HEAD:
@@ -236,7 +238,16 @@ class Forwarder:
             else:
                 req["body"] += payload
         elif mtype == P.REQ_END and rid in self.requests:
-            self.spawn(self.forward(rid, self.requests.pop(rid), send))
+            task = self.spawn(self.forward(rid, self.requests.pop(rid), send))
+            self.running[rid] = task
+            task.add_done_callback(lambda t, rid=rid: self.running.pop(rid, None) if self.running.get(rid) is t else None)
+        elif mtype == P.REQ_CANCEL:
+            # 手机不等了(时限到了、换了一档、对话重来了):停下,断开到上游的连接,模型服务据此不再生成。不回应答
+            self.requests.pop(rid, None)
+            task = self.running.pop(rid, None)
+            if task is not None and not task.done():
+                log.info("%s #%d 手机不等了,停下", self.tag(), rid)
+                task.cancel()
 
     async def forward(self, rid: int, req: dict, send) -> None:
         head, body = req["head"], bytes(req["body"])

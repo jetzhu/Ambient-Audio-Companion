@@ -13,6 +13,8 @@ import java.nio.ByteBuffer
  *
  * 每条消息:`类型(1 字节) | 请求号 rid(4 字节,大端) | 内容`,整条不超过 [CHUNK]。
  * 请求:REQ_HEAD(JSON:method、path、headers)→ 若干 REQ_BODY → REQ_END。
+ * 不等了(时限到了、调用方取消了):发一条 REQ_CANCEL(空的,2026-12-14 起),电脑停下这个请求、断开到上游的连接,
+ * 模型服务就不再接着生成;没有应答。老的电脑不认识它,照旧忽略。
  * 应答:RES_HEAD(JSON:status、headers)→ 若干 RES_BODY → RES_END;出错是一条 RES_ERROR。
  * 同一条连接上可以同时有几个请求,靠 rid 区分。
  */
@@ -26,6 +28,7 @@ object DcHttp {
     const val REQ_HEAD = 0x01
     const val REQ_BODY = 0x02
     const val REQ_END = 0x03
+    const val REQ_CANCEL = 0x04
     const val RES_HEAD = 0x11
     const val RES_BODY = 0x12
     const val RES_END = 0x13
@@ -61,6 +64,12 @@ object DcHttp {
             }
             add(frame(REQ_END, rid))
         }
+
+    /** 不等这个请求了:让电脑停下它 */
+    fun cancelFrame(rid: Int): ByteArray = frame(REQ_CANCEL, rid)
+
+    /** 这条应答消息是不是这个请求的最后一条(收到它以后不用再告诉电脑"不等了") */
+    fun isLast(type: Int): Boolean = type == RES_END || type == RES_ERROR
 
     /** 把一个请求的应答消息一条条喂进来,收齐了给出 [Response]。 */
     class Collector {

@@ -252,6 +252,67 @@ class LocalLlmProvider(
         return ask(systemPrompt, userMessage, model).also { a -> if (a is AacResult.Success && a.value.isNotEmpty()) onDelta(a.value) }
     }
 
+    /**
+     * 提问和对话([QuestionCall]):max_tokens、思考上限按路和档定;等第一个字节(OkHttp 的 readTimeout)和整个调用
+     * (callTimeout)的时限也按档给,不再是固定的 300 秒。
+     */
+    override suspend fun askQuestion(
+        systemPrompt: String, userMessage: String, model: String?, reply: ReplyLimits.Call, onSent: NotesSent, onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        val useModel = model ?: this.model
+        Logger.d(TAG, "请求(${reply.tierName}): model=$useModel, system=${systemPrompt.length}字, user=${userMessage.length}字")
+        return QuestionCall.ask(hostPort, useModel, systemPrompt, userMessage, reply, onDelta, onSent = onSent) { body, sink, firstByteMs, callMs ->
+            sendInto(body, sink, firstByteMs, callMs)
+        }
+    }
+
+    /**
+     * 发一个请求,2xx 的应答一边到一边喂进 [sink];别的状态码只交回码,和报错里说的上下文长度(只取这个数,正文不留不记)
+     */
+    private suspend fun sendInto(body: String, sink: ChatStream, firstByteMs: Long, callMs: Long): QuestionCall.Sent {
+        val httpReq = Request.Builder()
+            .url(chatUrl)
+            .post(body.toRequestBody(JSON_MEDIA))
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream, application/json")
+            .apply { apiKey?.takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") } }
+            .build()
+        val call = timed(firstByteMs, callMs).newCall(httpReq)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    Logger.w(TAG, "本地 LLM 异常(提问):${e.javaClass.simpleName}")
+                    if (cont.isActive) cont.resume(QuestionCall.Sent.Failed(AacResult.Failure(AacError.Unknown("本地 LLM 异常: ${e.javaClass.simpleName}", e))))
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val r: QuestionCall.Sent = try {
+                        response.use { resp ->
+                            if (resp.isSuccessful) {
+                                val src = resp.body?.byteStream()
+                                val buf = ByteArray(8192)
+                                if (src != null) while (true) {
+                                    val n = src.read(buf)
+                                    if (n < 0) break
+                                    sink.feed(buf, 0, n)
+                                }
+                                QuestionCall.Sent.Answer(resp.code)
+                            } else {
+                                val limit = if (resp.code == 400) ReplyLimits.contextLimitIn(resp.peekBody(ERROR_PEEK_BYTES).string()) else null
+                                QuestionCall.Sent.Answer(resp.code, limit)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Logger.w(TAG, "本地 LLM 异常(提问,读应答):${e.javaClass.simpleName}")
+                        QuestionCall.Sent.Failed(AacResult.Failure(AacError.Unknown("本地 LLM 异常: ${e.javaClass.simpleName}", e)))
+                    }
+                    if (cont.isActive) cont.resume(r)
+                }
+            })
+        }
+    }
+
     private suspend fun streamOnce(
         systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, stream: ChatStream,
     ): AacResult<String> {
@@ -309,6 +370,9 @@ class LocalLlmProvider(
         private const val TAG = "LocalLlmProvider"
         private val JSON_MEDIA = "application/json".toMediaType()
 
+        /** 报错的应答最多看这么多字节(只为找里面的上下文长度) */
+        private const val ERROR_PEEK_BYTES = 16_384L
+
         /**
          * 所有"自己的模型"共用一个 client,用到时才建:建一个 client 不便宜(要准备证书校验那一套),
          * 而一个模型的每个地址都有一个 provider,多数根本不会被调用。共用还能复用已经建好的连接。
@@ -320,6 +384,15 @@ class LocalLlmProvider(
                 .callTimeout(300, TimeUnit.SECONDS)
                 .build()
         }
+
+        /**
+         * 提问和对话用的:同一个 client(连接、证书校验那一套共用),只换两个时限 ——
+         * readTimeout = 等第一个字节(流开始以后 token 几毫秒一个,读超时只在开头起作用),callTimeout = 这一次调用最多多久。
+         */
+        internal fun timed(firstByteMs: Long, callMs: Long): OkHttpClient = http.newBuilder()
+            .readTimeout(firstByteMs.coerceAtLeast(1), TimeUnit.MILLISECONDS)
+            .callTimeout(callMs.coerceAtLeast(1), TimeUnit.MILLISECONDS)
+            .build()
 
         /**
          * 每个可用的地址一个 provider,按用户排的顺序。地址不合规(见 [LocalLlmEndpoint])的跳过;
@@ -430,19 +503,39 @@ internal object LocalChat {
     /** 流式应答里的一块(`data: {...}` 那一行的 JSON):这一块新出来的回答文字;没有返回 ""。看不懂抛异常。 */
     fun delta(chunkJson: String): String = chunk(chunkJson).content
 
-    /** 一块里有什么:回答文字、有没有思考过程、结束原因、报错 */
-    class Chunk(val content: String, val thinking: Boolean, val finish: String?, val error: String?)
+    /**
+     * 一块里有什么:回答文字、有没有思考过程、结束原因、报错;有的服务在最后一块里带 token 数(usage),没有为 null。
+     * @param thinkingChars 这一块思考过程的字数(只要字数)
+     */
+    class Chunk(
+        val content: String, val thinking: Boolean, val finish: String?, val error: String?,
+        val thinkingChars: Int = 0, val usage: Usage? = null,
+    )
+
+    /** 应答里报的 token 数(提示、生成、其中思考);没报的为 null */
+    class Usage(val promptTokens: Int?, val completionTokens: Int?, val reasoningTokens: Int?)
 
     fun chunk(chunkJson: String): Chunk {
         val o = json.parseToJsonElement(chunkJson).jsonObject
         val err = (o["error"] as? JsonObject)?.let { (it["message"] as? JsonPrimitive)?.contentOrNull ?: "error" }
             ?: (o["error"] as? JsonPrimitive)?.contentOrNull
-        val choice = (o["choices"] as? JsonArray)?.firstOrNull()?.jsonObject ?: return Chunk("", false, null, err)
+        val usage = usage(o["usage"] as? JsonObject)
+        val choice = (o["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return Chunk("", false, null, err, usage = usage)
         val d = choice["delta"] as? JsonObject
         val content = (d?.get("content") as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val thinking = listOf("reasoning", "reasoning_content").any { (d?.get(it) as? JsonPrimitive)?.contentOrNull?.isNotEmpty() == true }
-        return Chunk(content, thinking, (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull, err)
+        val thought = listOf("reasoning", "reasoning_content").sumOf { (d?.get(it) as? JsonPrimitive)?.contentOrNull?.length ?: 0 }
+        return Chunk(content, thought > 0, (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull, err, thought, usage)
     }
+
+    private fun usage(u: JsonObject?): Usage? {
+        u ?: return null
+        fun count(e: kotlinx.serialization.json.JsonElement?): Int? = (e as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it >= 0 }
+        val details = u["completion_tokens_details"] as? JsonObject
+        return Usage(count(u["prompt_tokens"]), count(u["completion_tokens"]), count(details?.get("reasoning_tokens")))
+    }
+
+    /** 不流式的一整段应答里报的 token 数(含思考的 token 数);没有 usage 为 null。应答不是合法 JSON 时抛异常。 */
+    fun usageOf(responseText: String): Usage? = usage(json.parseToJsonElement(responseText).jsonObject["usage"] as? JsonObject)
 
     /** 应答里的回答文本;没有(或者是空的)返回 null。应答不是合法 JSON 时抛异常。 */
     fun answer(responseText: String): String? =
@@ -480,15 +573,42 @@ internal class ChatStream(private val onDelta: (String) -> Unit) {
     private var thinkingChunks = 0
     private var finish: String? = null
     private var error: String? = null
+    private var thinkingChars = 0
+    private var usage: LocalChat.Usage? = null
 
     /** 应答正常结束、有思考、却一个回答字都没有:多半是服务流式时把回答丢了(不流式再问能拿到) */
     val lostAnswer: Boolean
         get() = sse && text.isEmpty() && thinkingChunks > 0 && error == null && (finish == "stop" || finish == "length")
 
+    // ---- 给提问那一套([QuestionCall])看的:只有数,没有内容 ----
+
+    /** 结束原因(最后报的那个);没报为 null */
+    val finishReason: String? get() = finish
+
+    /** 已经收到(并交给 onDelta)的回答有多少字;一个字都没有 = 回答还没开始流出来 */
+    val answerChars: Int get() = text.length
+
+    /** 有思考过程的块数(流式时一块大约一个 token,只会少算,用来往少里估计思考了多少 token) */
+    val thinkingChunkCount: Int get() = thinkingChunks
+
+    /** 思考过程一共多少字 */
+    val thinkingCharCount: Int get() = thinkingChars
+
+    /** 应答里报的 token 数(流式时只有服务自己带上 usage 才有) */
+    val reported: LocalChat.Usage? get() = usage
+
+    /** 回答以 <think> 开头(没解析思考的模型服务把思考写在答复里) */
+    val answerStartsWithThink: Boolean get() = text.trimStart().startsWith("<think>")
+
     /** 没有回答文字时,说明一下应答是怎么结束的(不含内容) */
     val why: String
         get() = error?.let { "模型报错:${it.take(200)}" }
             ?: "应答里没有回答文字(${chunks} 块,其中思考 ${thinkingChunks} 块,结束原因 ${finish ?: "无"})"
+
+    /** 同 [why],但只有数,不带模型服务报错的正文(提问那一套用:报错里可能回显着请求的内容) */
+    val whyCounts: String
+        get() = "应答里没有回答文字(${chunks} 块,其中思考 ${thinkingChunks} 块,结束原因 ${finish ?: "无"}" +
+            "${if (error != null) ",模型报了错" else ""})"
 
     fun feed(bytes: ByteArray, off: Int = 0, len: Int = bytes.size - off) {
         if (!sse && raw.size() < MAX_RAW) raw.write(bytes, off, len)
@@ -513,8 +633,10 @@ internal class ChatStream(private val onDelta: (String) -> Unit) {
         val c = try { LocalChat.chunk(d) } catch (e: Exception) { return }
         chunks++
         if (c.thinking) thinkingChunks++
+        thinkingChars += c.thinkingChars
         c.finish?.let { finish = it }
         c.error?.let { error = it }
+        c.usage?.let { usage = it }
         val piece = c.content
         if (piece.isNotEmpty()) {
             text.append(piece)
@@ -530,7 +652,15 @@ internal class ChatStream(private val onDelta: (String) -> Unit) {
     fun finish(): String? {
         if (line.size() > 0) { take(String(line.toByteArray(), Charsets.UTF_8)); line.reset() }
         if (sse) return text.toString().takeIf { it.isNotBlank() }
-        val whole = LocalChat.answer(String(raw.toByteArray(), Charsets.UTF_8)) ?: return null
+        val body = String(raw.toByteArray(), Charsets.UTF_8)
+        val c = LocalChat.completion(body)
+        // 不是流式的整段:结束原因、token 数、思考字数也记下(提问那一套要看)
+        finish = c.finish
+        thinkingChars = c.reasoningChars
+        if (c.reasoningChars > 0) thinkingChunks = 1
+        usage = runCatching { LocalChat.usageOf(body) }.getOrNull()
+        val whole = c.content ?: return null
+        text.append(whole)
         onDelta(whole)
         return whole
     }
@@ -635,6 +765,10 @@ class ReachabilityGuardedProvider(
     override suspend fun askStreaming(
         systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
     ): AacResult<String> = guarded { it.askStreaming(systemPrompt, userMessage, model, maxTokens, onDelta) }
+
+    override suspend fun askQuestion(
+        systemPrompt: String, userMessage: String, model: String?, reply: ReplyLimits.Call, onSent: NotesSent, onDelta: (String) -> Unit,
+    ): AacResult<String> = guarded { it.askQuestion(systemPrompt, userMessage, model, reply, onSent, onDelta) }
 
     /** 先找一条连得上的路,再在那条路上调用 [call]。 */
     private suspend fun guarded(call: suspend (LLMProvider) -> AacResult<String>): AacResult<String> {

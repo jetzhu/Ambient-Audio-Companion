@@ -186,13 +186,16 @@ def test_endpoint() -> None:
     H = lambda code: {"Authorization": f"Bearer {http_token_of(code)}"}  # noqa: E731
 
     calls = []
+    paths = []
 
-    def fake_call(self, model, system, user):
+    def fake_call(self, model, system, user, path, hard, deadline=None):
         calls.append(user)
-        return json.dumps({"answer": "研发预算五十万 [S1]", "found": True}, ensure_ascii=False), f"pc/{model}"
+        paths.append((path, hard, deadline is not None))
+        return Reply(json.dumps({"answer": "研发预算五十万 [S1]", "found": True}, ensure_ascii=False), f"pc/{model}")
 
     from aac_companion import notesworker
-    notesworker.NotesWorker._call = fake_call
+    from aac_companion.notewriter import Reply
+    notesworker.NotesWorker.ask_call = fake_call
     notesworker.NotesWorker._model_name = lambda self: "fake-model"
 
     def app_with(upstream: str | None, remote: bool = False):
@@ -216,6 +219,7 @@ def test_endpoint() -> None:
         body = r.json()
         check("回答带对话 id、模型、出处", r.status_code == 200 and body["found"] and body["conversation"]
               and body["model"] == "pc/fake-model" and body["citations"][0]["text"] == "研发预算五十万")
+        check("手机设备来问:打字那一路、普通档、带着时限", paths[-1] == ("typed", False, True))
         conv = body["conversation"]
         r = c.post("/v1/ask", json={"question": "研发预算", "conversation": conv}, headers=H(dad_code))
         check("爸爸没有归档:问不到妈妈的", r.status_code == 409)

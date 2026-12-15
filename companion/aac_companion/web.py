@@ -42,6 +42,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from . import recordtools as rt
 from . import timeresolve as tr
 from . import passkey as pk
+from .replylimits import PATH_WEB
 from .mailer import MailError, mask_address
 from .webauth import EMAIL_VALID_S, PAUSE_MAX_S, WebAuth, browser_name, clean_email_code, code_mail, email_code_hash, new_email_code, pause_after
 
@@ -955,7 +956,7 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         conv = str(o.get("conversation") or "") or uuid.uuid4().hex
         if not conv.replace("-", "").isalnum() or len(conv) > 64:
             return err(400, "bad_conversation")
-        status, r = await st.run_ask(registry.people[s.pid], q, f"web-{s.bid}-{conv}"[:64], tz_of(s.pid))
+        status, r = await st.run_ask(registry.people[s.pid], q, f"web-{s.bid}-{conv}"[:64], tz_of(s.pid), PATH_WEB)
         if status != 200:
             return err(status, r["error"])
         r["conversation"] = conv

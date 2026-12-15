@@ -38,6 +38,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import PROTOCOL_VERSION, __version__
 from . import recordtools
+from . import replylimits as rl
 from .ask import VERSION as ASK_VERSION, AskEngine, Sessions as AskSessions
 from .archive import LEVELS, ArchiveError, Archives, _id as _archive_id
 from .config import Config
@@ -61,7 +62,7 @@ LINK_DEVICE_HEADER = "x-aac-device"
 MODEL_PATHS = ("/v1/chat/completions", "/v1/completions", "/v1/models", "/v1/embeddings")
 MODEL_REQUEST_HEADERS = {"content-type", "accept"}
 MODEL_RESPONSE_HEADERS = {"content-type"}
-MODEL_TIMEOUT_S = 330
+MODEL_TIMEOUT_S = 330                      # 转给模型服务的总时限:不小于手机上最长的一次调用(打字难档 300 秒)再加 30 秒
 MAX_MODEL_BODY = 2 * 1024 * 1024
 MAX_SYNC_JSON = 4 * 1024 * 1024           # 一批记录(手机一批不到 1 MB;直连那条路本身限 2 MB)
 MAX_AUDIO_CHUNK = 2 * 1024 * 1024
@@ -118,7 +119,8 @@ def model_path_ok(path: str) -> bool:
     return any(decoded == p or decoded.startswith(p + "/") for p in MODEL_PATHS)
 
 
-ASK_CALL_TIMEOUT_S = 180          # 一次提问里一轮模型调用最多等多久
+# 一次提问里一轮模型调用、整个提问最多等多久:按路(网页 / 手机设备来问)和档(普通 / 难)定,在 replylimits.py 的表里
+# (网页普通档一轮 300 秒、难档 480 秒;以前不分档,一律 180 秒)。
 
 def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | None = None,
                registry: Registry | None = None) -> FastAPI:
@@ -588,8 +590,8 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
 
     # ---- 电脑自己回答(QA-9、HH-15;ask.py)----
 
-    async def run_ask(person: Person, question: str, conv: str, tz: str | None) -> tuple[int, dict]:
-        """问一次:返回 (HTTP 状态, 内容)。网页(web.py)也用它。"""
+    async def run_ask(person: Person, question: str, conv: str, tz: str | None, path: str = rl.PATH_TYPED) -> tuple[int, dict]:
+        """问一次:返回 (HTTP 状态, 内容)。网页(web.py)也用它,带 path=PATH_WEB;手机设备来问是 PATH_TYPED(网页的一半)。"""
         if not archives.exists(person.id):
             return 409, {"error": "no_archive", "detail": "nothing kept on this computer"}
         if model_upstream is None:
@@ -613,20 +615,32 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         if session.busy:
             return 409, {"error": "busy_conversation", "detail": "this conversation is still answering"}
         loop = asyncio.get_running_loop()
+        started = time.monotonic()
+        engine: list[AskEngine] = []
 
         def call(system: str, user: str) -> str:
+            # 这一轮的档(AskEngine 每轮之前算好的);整个提问的时限照这次提问里出现过的最高一档
+            hard = engine[0].hard
+            lim = notes_worker.ask_limits[(path, rl.tier(hard))]
+            total = notes_worker.ask_limits[(path, rl.tier(engine[0].hard_seen))].question_s
+            left = started + total - time.monotonic()
+            if left < 1:
+                raise ModelError("这次提问的时间用完了")
+            # 一轮最多等这么久,含在电脑的队列里排队;请求本身也不超过这个时刻
+            deadline = time.monotonic() + min(lim.call_s, left)
             fut = asyncio.run_coroutine_threadsafe(
-                queue.run(person.id, LIVE, lambda: notes_worker._call(model, system, user)[0]), loop)
+                queue.run(person.id, LIVE, lambda: notes_worker.ask_call(model, system, user, path, hard, deadline).text), loop)
             try:
-                return fut.result(timeout=ASK_CALL_TIMEOUT_S)
+                return fut.result(timeout=max(1.0, deadline - time.monotonic()) + 5)
             except Busy:
                 raise ModelError("电脑正忙")
             except TimeoutError:
                 raise ModelError("模型太久没回")
 
+        engine.append(AskEngine(archive, tz, call))
         session.busy = True
         try:
-            r = await asyncio.to_thread(AskEngine(archive, tz, call).ask, session, question)
+            r = await asyncio.to_thread(engine[0].ask, session, question)
         finally:
             session.busy = False
         return 200, {**r, "conversation": conv, "model": f"pc/{model}", "version": ASK_VERSION}

@@ -376,8 +376,11 @@ def make_mailbox(invites: dict[str, str] | None = None) -> web.Application:
     return meetingpoint.make_app(invites=meetingpoint.InviteBook.of(invites) if invites else None)
 
 
+SLOW = {"started": 0, "finished": 0, "stopped": 0}     # 慢的流式应答:开始了几次、写完了几次、半路被断开了几次
+
+
 def make_model() -> web.Application:
-    """假的模型服务:要 Bearer token,把用户的话原样答回来。"""
+    """假的模型服务:要 Bearer token,把用户的话原样答回来。/v1/slow:像排着队的 vLLM,0.3 秒后才开始、慢慢地流 3 秒。"""
     async def chat(request: web.Request) -> web.Response:
         if request.headers.get("Authorization") != f"Bearer {TOKEN}":
             return web.json_response({"error": "unauthorized"}, status=401)
@@ -388,8 +391,27 @@ def make_model() -> web.Application:
     async def secret_page(_request: web.Request) -> web.Response:
         return web.Response(text="不该被看到")
 
+    async def slow(request: web.Request) -> web.StreamResponse:
+        SLOW["started"] += 1
+        resp = web.StreamResponse(headers={"content-type": "text/event-stream"})
+        await resp.prepare(request)
+        try:
+            await asyncio.sleep(0.3)
+            for _ in range(60):
+                await resp.write(b"data: {}\n\n")
+                await asyncio.sleep(0.05)
+        except ConnectionResetError:
+            SLOW["stopped"] += 1           # 对方断开了:真的 vLLM 这时就不再生成
+            return resp
+        except asyncio.CancelledError:
+            SLOW["stopped"] += 1
+            raise
+        SLOW["finished"] += 1
+        return resp
+
     app = web.Application()
     app.router.add_post("/v1/chat/completions", chat)
+    app.router.add_post("/v1/slow", slow)
     app.router.add_get("/admin", secret_page)
     return app
 
@@ -612,6 +634,21 @@ async def test_relay_end_to_end() -> None:
                   status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "收到:" + "长" * 60_000)
             status, _ = await phone.request("GET", "/admin", {})
             check("中继上也一样:/v1/ 之外的路径不转发(403)", status == 403)
+
+            # 手机不等了(REQ_CANCEL):电脑停下、断开到上游的连接,模型服务不再接着生成
+            phone.rid += 1
+            rid = phone.rid
+            await phone.stream.send(P.frame_json(P.REQ_HEAD, rid, {"method": "POST", "path": "/v1/slow", "headers": headers}))
+            await phone.stream.send(P.frame(P.REQ_END, rid))
+            await asyncio.sleep(0.6)
+            started = SLOW["started"]
+            await phone.stream.send(P.frame(P.REQ_CANCEL, rid))
+            await asyncio.sleep(1.0)
+            check("REQ_CANCEL:电脑断开了到模型服务的连接,应答没有流完", started == 1 and SLOW["stopped"] == 1
+                  and SLOW["finished"] == 0 and not any(s.running for s in service.relay_sessions))
+            await phone.stream.send(P.frame(P.REQ_CANCEL, 9999))
+            status, _ = await phone.request("POST", "/v1/chat/completions", headers, chat)
+            check("取消一个不存在的请求:什么都不做,这条连接照常能用", status == 200)
 
             second = RelayPhone(code, http)
             await second.connect()

@@ -53,7 +53,7 @@ class RelayLinkTest {
 
     private fun link(invite: String? = INVITE) = RelayLink(code(invite)).also { links += it }
 
-    private enum class Mode { NORMAL, SILENT, CLOSE_ON_REQUEST, GARBAGE_ON_REQUEST }
+    private enum class Mode { NORMAL, SILENT, CLOSE_ON_REQUEST, GARBAGE_ON_REQUEST, HOLD }
 
     /** 假的电脑端。[answer] 拿到请求头(JSON)和请求体,给出应答体 */
     private inner class FakePc(
@@ -64,6 +64,8 @@ class RelayLinkTest {
         /** 线上经过的每一条消息(两个方向),原样 */
         val wire = CopyOnWriteArrayList<ByteArray>()
         val heads = CopyOnWriteArrayList<String>()
+        /** 手机说"不等了"(REQ_CANCEL)的请求号 */
+        val cancels = CopyOnWriteArrayList<Int>()
         val secured = CountDownLatch(1)
         @Volatile var socket: WebSocket? = null
         @Volatile var problem: Throwable? = null
@@ -113,8 +115,10 @@ class RelayLinkTest {
                             DcHttp.REQ_END -> {
                                 val h = head.remove(f.rid) ?: return
                                 heads += h
+                                if (mode == Mode.HOLD) return     // 像排着队的模型服务:一直不应答
                                 respond(webSocket, f.rid, answer(h, body.remove(f.rid)!!.toByteArray()))
                             }
+                            DcHttp.REQ_CANCEL -> cancels += f.rid
                         }
                     }
                 }
@@ -254,6 +258,37 @@ class RelayLinkTest {
         assertTrue(e.message, "握手验证不过" in e.message!!)
         assertFalse(l.isUsable)
         assertThrows(LinkDropped::class.java) { l.request("POST", "/x", emptyMap(), ByteArray(0), 1_000) }
+    }
+
+    @Test
+    fun giving_up_on_a_call_tells_the_computer_to_stop_it() {
+        // 超时:手机不等了,告诉电脑停下(电脑断开到模型服务的连接,模型服务不再接着生成)
+        val pc = serve(FakePc(mode = Mode.HOLD))
+        val l = link()
+        l.connect(5_000)
+        assertThrows(IOException::class.java) { l.request("POST", "/x", emptyMap(), "hi".toByteArray(), 300) }
+        waitUntil("电脑收到了不等了") { pc.cancels.size == 1 }
+
+        // 调用方取消(协程取消会打断等应答的线程):也告诉电脑
+        var caught: Throwable? = null
+        val t = thread { caught = runCatching { l.request("POST", "/x", emptyMap(), "hi".toByteArray(), 20_000) }.exceptionOrNull() }
+        waitUntil("电脑收到了第二个请求") { pc.heads.size == 2 }
+        t.interrupt()
+        t.join(3_000)
+        assertTrue(caught.toString(), caught is InterruptedException)
+        waitUntil("电脑收到了第二个不等了") { pc.cancels.size == 2 }
+        assertEquals(2, pc.cancels.toSet().size)
+        assertTrue("连接照常能用", l.isUsable)
+    }
+
+    @Test
+    fun a_call_that_was_answered_sends_no_cancel() {
+        val pc = serve(FakePc())
+        val l = link()
+        l.connect(5_000)
+        assertEquals("ok", String(l.request("POST", "/x", emptyMap(), "ok".toByteArray(), 5_000).body))
+        Thread.sleep(200)
+        assertTrue(pc.cancels.isEmpty())
     }
 
     @Test

@@ -9,6 +9,8 @@
     手机 -> 电脑   REQ_HEAD   JSON {"method", "path", "headers": {..}}
                    REQ_BODY   原始字节           (0..n 条)
                    REQ_END    空
+                   REQ_CANCEL 空                 (手机不等了:电脑停下这个请求、断开到上游的连接;2026-12-14 起。
+                                                  老的电脑不认识它,照旧忽略;没有应答)
     电脑 -> 手机   RES_HEAD   JSON {"status", "headers": {..}}
                    RES_BODY   原始字节           (0..n 条,收到多少转多少,所以流式应答也行)
                    RES_END    空
@@ -25,7 +27,7 @@ CHUNK = 16 * 1024
 HEADER = 5
 MAX_PAYLOAD = CHUNK - HEADER
 
-REQ_HEAD, REQ_BODY, REQ_END = 0x01, 0x02, 0x03
+REQ_HEAD, REQ_BODY, REQ_END, REQ_CANCEL = 0x01, 0x02, 0x03, 0x04
 RES_HEAD, RES_BODY, RES_END, RES_ERROR = 0x11, 0x12, 0x13, 0x1F
 
 LABEL = "dc-http/1"

@@ -101,10 +101,14 @@ def test_web() -> None:
     from aac_companion.server import create_app
     from aac_companion.web import create_web_app
 
-    def fake_call(self, model, system, user):
-        return json.dumps({"answer": "研发预算五十万 [S1]", "found": True}, ensure_ascii=False), f"pc/{model}"
+    from aac_companion.notewriter import Reply
+    web_paths = []
 
-    notesworker.NotesWorker._call = fake_call
+    def fake_call(self, model, system, user, path, hard, deadline=None):
+        web_paths.append(path)
+        return Reply(json.dumps({"answer": "研发预算五十万 [S1]", "found": True}, ensure_ascii=False), f"pc/{model}")
+
+    notesworker.NotesWorker.ask_call = fake_call
     notesworker.NotesWorker._model_name = lambda self: "fake-model"
     os.environ["AAC_COMPANION_MODEL_UPSTREAM"] = "http://127.0.0.1:9"
     os.environ["AAC_COMPANION_NOTES"] = "0"
@@ -185,6 +189,7 @@ def test_web() -> None:
         # ---- 只看和问 ----
         r = w.post("/api/ask", headers=X, json={"question": "研发预算"})
         check("提问:回答带出处", r.status_code == 200 and r.json()["citations"][0]["text"] == "研发预算五十万")
+        check("网页来问:走网页那一路(上限是手机打字的两倍)", web_paths and set(web_paths) == {"web"})
         day = w.post("/api/days", headers=X, json={"month": "2025-12"}).json()
         check("这个月哪几天有笔记", day["days"] == [{"day": "2025-12-09", "notes": 1, "digest": False}])
         dd = w.post("/api/day", headers=X, json={"day": "2025-12-09"}).json()

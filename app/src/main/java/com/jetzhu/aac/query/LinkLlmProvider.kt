@@ -11,6 +11,11 @@ import com.jetzhu.aac.link.LinkReply
 import com.jetzhu.aac.link.LinkChannel
 import com.jetzhu.aac.link.LinkUnavailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 经**直连**调用自己的模型(见 link 包):不靠 Tailscale,手机和电脑各自在路由器上打洞,直接连上。
@@ -63,6 +68,55 @@ class LinkLlmProvider(
             }
     }
 
+    /**
+     * 提问和对话([QuestionCall]):max_tokens、思考上限按路和档定;经直连等应答的总时限 = 这一次调用的时限,
+     * 流式时另外看着第一块应答:等第一个 token 的时间(含电脑那边模型服务上的排队)内一块都没来就放弃。
+     * 电脑的前门原样转发请求(model_proxy,总时限 330 秒,不小于这里最长的一次调用 + 30 秒)。
+     */
+    override suspend fun askQuestion(
+        systemPrompt: String, userMessage: String, model: String?, reply: ReplyLimits.Call, onSent: NotesSent, onDelta: (String) -> Unit,
+    ): AacResult<String> {
+        Logger.d(TAG, "请求(直连,${reply.tierName}): system=${systemPrompt.length}字, user=${userMessage.length}字")
+        return QuestionCall.ask(WHERE, model ?: this.model, systemPrompt, userMessage, reply, onDelta, onSent = onSent) { body, sink, firstByteMs, callMs ->
+            val ps = postStreaming
+            // 这一次调用的总时限:直连自己的时限(RESPONSE_LIMIT_MS)不比它短,所以在这里卡(取消协程就取消这次请求)
+            val r = withTimeoutOrNull(callMs) {
+                if (ps == null) exchange(body, post)
+                else exchange(body) { path, headers, bytes ->
+                    firstPieceWithin(firstByteMs) { got -> ps(path, headers + ("accept" to "text/event-stream, application/json"), bytes) { piece -> got(); sink.feed(piece) } }
+                }
+            }
+            when (r) {
+                null -> {
+                    Logger.w(TAG, "直连等了 ${callMs / 1000} 秒没有收齐应答(提问)")
+                    QuestionCall.Sent.Failed(AacResult.Failure(AacError.Unknown("直连等了 ${callMs / 1000} 秒没有收齐应答")))
+                }
+                is Exchanged.Failed -> QuestionCall.Sent.Failed(r.failure)
+                is Exchanged.Got -> {
+                    // 不流式的那条路:整段应答收齐了才喂进去;流式的已经一块一块喂过了
+                    if (ps == null && r.status in 200..299) sink.feed(r.bytes)
+                    // 回 400 时只取报错里说的上下文长度(正文不留不记)
+                    QuestionCall.Sent.Answer(r.status, if (r.status == 400) ReplyLimits.contextLimitIn(r.text.take(16_384)) else null)
+                }
+            }
+        }
+    }
+
+    /**
+     * 跑 [block](流式的请求),[firstMs] 内一块应答都没来就取消它、抛 [java.io.IOException](算连上了但模型没应答,
+     * 不算直连没连上)。block 每收到一块调一次 got()。
+     */
+    private suspend fun firstPieceWithin(firstMs: Long, block: suspend (got: () -> Unit) -> LinkReply): LinkReply = coroutineScope {
+        val first = CompletableDeferred<Unit>()
+        val job = async { block { first.complete(Unit) } }
+        val inTime = withTimeoutOrNull(firstMs) { select<Unit> { first.onAwait {}; job.onAwait {} } } != null
+        if (!inTime) {
+            job.cancel()
+            throw java.io.IOException("等了 ${firstMs / 1000} 秒还没有开始应答")
+        }
+        job.await()
+    }
+
     override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> {
         val body = LocalChat.requestBody(model ?: this.model, maxTokens, systemPrompt, userMessage)
         val r = send(body, systemPrompt, userMessage, post)
@@ -79,7 +133,7 @@ class LinkLlmProvider(
     /** 写笔记、日摘要(见 [NotesCall]):经直连,不流式。直连没连上时失败里照旧带着 [LinkUnavailable](调用方据此去试别的路)。 */
     override suspend fun askForNotes(systemPrompt: String, userMessage: String, onSent: NotesSent): AacResult<String> {
         Logger.d(TAG, "请求(直连,写笔记): system=${systemPrompt.length}字, user=${userMessage.length}字")
-        return NotesCall.ask("link", model, systemPrompt, userMessage, onSent) { body ->
+        return NotesCall.ask(WHERE, model, systemPrompt, userMessage, onSent) { body ->
             when (val r = exchange(body, post)) {
                 is Exchanged.Failed -> NotesCall.Sent.Failed(r.failure)
                 is Exchanged.Got -> NotesCall.Sent.Answer(r.status, r.text)
@@ -119,7 +173,9 @@ class LinkLlmProvider(
     }
 
     private sealed class Exchanged {
-        class Got(val status: Int, val text: String, val how: String, val ms: Long) : Exchanged()
+        class Got(val status: Int, val bytes: ByteArray, val how: String, val ms: Long) : Exchanged() {
+            val text: String get() = String(bytes)
+        }
         class Failed(val failure: AacResult.Failure) : Exchanged()
     }
 
@@ -143,11 +199,14 @@ class LinkLlmProvider(
         }
         lastVia = reply.via
         val how = if (reply.via == LinkChannel.Via.RELAY) "中继" else "直连"
-        return Exchanged.Got(reply.response.status, String(reply.response.body), how, System.currentTimeMillis() - t0)
+        return Exchanged.Got(reply.response.status, reply.response.body, how, System.currentTimeMillis() - t0)
     }
 
     companion object {
         private const val TAG = "LinkLlmProvider"
+
+        /** 记"这个模型服务不收 / 不理哪些字段"时直连这条路的名字(写笔记和提问共用) */
+        private const val WHERE = "link"
 
         /** 电脑端的直连服务只转发 `/v1/` 下面的请求 */
         const val PATH = "/v1/chat/completions"

@@ -7,6 +7,7 @@ import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.query.CallTag
 import com.jetzhu.aac.query.LlmRouter
+import com.jetzhu.aac.query.ReplyLimits
 import com.jetzhu.aac.records.RecordStore
 import com.jetzhu.aac.sync.SyncRunner
 import kotlinx.coroutines.CoroutineScope
@@ -69,12 +70,22 @@ object AskRunner {
         var fallbackFrom: List<ApiKeyStore.LlmProviderId> = emptyList()
             private set
 
-        override suspend fun ask(system: String, user: String, tag: CallTag): AacResult<String> = ask(system, user, tag) {}
+        override suspend fun ask(system: String, user: String, tag: CallTag): AacResult<String> = call(system, user, tag, null) {}
 
-        override suspend fun ask(system: String, user: String, tag: CallTag, onDelta: (String) -> Unit): AacResult<String> {
+        override suspend fun ask(system: String, user: String, tag: CallTag, onDelta: (String) -> Unit): AacResult<String> =
+            call(system, user, tag, null, onDelta)
+
+        override suspend fun ask(system: String, user: String, tag: CallTag, reply: ReplyLimits.Call): AacResult<String> =
+            call(system, user, tag, reply) {}
+
+        override suspend fun ask(system: String, user: String, tag: CallTag, reply: ReplyLimits.Call, onDelta: (String) -> Unit): AacResult<String> =
+            call(system, user, tag, reply, onDelta)
+
+        /** @param reply 哪一路哪一档(自己的模型照它定 max_tokens、思考上限、等多久);null = 照旧 */
+        private suspend fun call(system: String, user: String, tag: CallTag, reply: ReplyLimits.Call?, onDelta: (String) -> Unit): AacResult<String> {
             val c = chosen
-            val r = if (c == null) LlmRouter.askPicked(app, system, user, AskModels.pick(app), AskModels.allowed(app), tag, onDelta = onDelta)
-                else LlmRouter.askPicked(app, system, user, c, only = { it == c }, tag = tag, firstOutputMs = 0, onDelta = onDelta)
+            val r = if (c == null) LlmRouter.askPicked(app, system, user, AskModels.pick(app), AskModels.allowed(app), tag, reply = reply, onDelta = onDelta)
+                else LlmRouter.askPicked(app, system, user, c, only = { it == c }, tag = tag, firstOutputMs = 0, reply = reply, onDelta = onDelta)
             return when (r) {
                 is AacResult.Success -> {
                     if (c == null) { chosen = r.value.provider; fallbackFrom = r.value.fallbackFrom }

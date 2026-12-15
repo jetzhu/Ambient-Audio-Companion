@@ -11,6 +11,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 文本 LLM 路由器(翻译 / 问答共用)。
@@ -88,6 +89,7 @@ object LlmRouter {
      * 只有**出任何字之前**的失败才换(连不上、报错、[firstOutputMs] 内没出字);出了字以后失败就是这一轮失败,不半路换。
      * @param only 哪些档可以用(远程开关,QA-3a);[pick] 不在里面就当没选
      * @param onDelta 回答一块一块地交出(可能在任何线程);只会来自最后答的那一档
+     * @param reply 提问和对话:哪一路、哪一档、这次提问还剩多少时间(自己的模型照它定上限,见 [ReplyLimits]);null = 照旧
      */
     suspend fun askPicked(
         context: Context,
@@ -98,6 +100,7 @@ object LlmRouter {
         tag: CallTag = CallTag.UNTAGGED,
         firstOutputMs: Long = FIRST_OUTPUT_MS,
         maxTokens: Int? = null,
+        reply: ReplyLimits.Call? = null,
         onDelta: (String) -> Unit = {},
     ): AacResult<Answered> {
         val chain = ApiKeyStore.getLlmChain(context).filter(only)
@@ -112,6 +115,7 @@ object LlmRouter {
             build = { build(context, it, bulk = false) },
             firstOutputMs = firstOutputMs,
             maxTokens = maxTokens,
+            reply = reply,
             onAttempt = logger(context, tag, systemPrompt, userMessage),
             onDelta = onDelta,
             failed = { id, bad -> if (bad) failedAt[id] = System.currentTimeMillis() else failedAt.remove(id) },
@@ -140,6 +144,7 @@ object LlmRouter {
         build: (ApiKeyStore.LlmProviderId) -> LLMProvider?,
         firstOutputMs: Long = FIRST_OUTPUT_MS,
         maxTokens: Int? = null,
+        reply: ReplyLimits.Call? = null,
         onAttempt: Attempt = { _, _, _, _, _ -> },
         onDelta: (String) -> Unit = {},
         failed: (ApiKeyStore.LlmProviderId, Boolean) -> Unit = { _, _ -> },
@@ -158,13 +163,21 @@ object LlmRouter {
             val started = AtomicBoolean(false)
             val first = CompletableDeferred<Unit>()
             val startedAt = System.currentTimeMillis()
+            // 提问和对话:自己的模型一次可能发两三个请求(去掉不收的字段再问、关了思考重问……),每个都记账(COST-1)
+            val reported = AtomicInteger(0)
+            val sent: NotesSent = { ok, chars, at, ms -> reported.incrementAndGet(); onAttempt(id, ok, chars, at, ms) }
             val r: AacResult<String>? = coroutineScope {
                 val job = async {
                     if (debugNoStream) provider.ask(systemPrompt, userMessage, null).also { r ->
                         if (r is AacResult.Success) { started.set(true); first.complete(Unit); onDelta(r.value) }
-                    } else provider.askStreaming(systemPrompt, userMessage, null, maxTokens) { d ->
-                        if (started.compareAndSet(false, true)) first.complete(Unit)
-                        onDelta(d)
+                    } else {
+                        val delta: (String) -> Unit = { d ->
+                            if (started.compareAndSet(false, true)) first.complete(Unit)
+                            onDelta(d)
+                        }
+                        // 提问和对话:自己的模型按路和档定上限(云端几家的默认实现照旧走 askStreaming)
+                        if (reply != null) provider.askQuestion(systemPrompt, userMessage, null, reply, sent, delta)
+                        else provider.askStreaming(systemPrompt, userMessage, null, maxTokens, delta)
                     }
                 }
                 if (last || !provider.streams || firstOutputMs <= 0) return@coroutineScope job.await()
@@ -173,6 +186,7 @@ object LlmRouter {
             }
             val elapsed = System.currentTimeMillis() - startedAt
             if (r == null) {
+                // 正发着的那一个被取消了:它还没报过,记一行
                 onAttempt(id, false, 0, startedAt, elapsed)
                 Logger.w(TAG, "${id.name} ${firstOutputMs / 1000} 秒没出第一个字,换下一档")
                 lastFailure = AacResult.Failure(AacError.Unknown("${describeShort(id)} 没在 ${firstOutputMs / 1000} 秒内开始回答"))
@@ -180,7 +194,8 @@ object LlmRouter {
                 gaveUp += id
                 continue
             }
-            onAttempt(id, r is AacResult.Success, (r as? AacResult.Success)?.value?.length ?: 0, startedAt, elapsed)
+            // 没有一个个报的(云端几家;还没发就不行了):照以前整个记一次
+            if (reported.get() == 0) onAttempt(id, r is AacResult.Success, (r as? AacResult.Success)?.value?.length ?: 0, startedAt, elapsed)
             when (r) {
                 is AacResult.Success -> {
                     com.jetzhu.aac.core.RateLimiter.onResult(rlKey, success = true, is429 = false)
@@ -194,6 +209,11 @@ object LlmRouter {
                     if (started.get()) {
                         // 已经出了字:不半路换,这一轮就是失败了
                         Logger.w(TAG, "${id.name} 答到一半失败了,不换")
+                        return r
+                    }
+                    if (r.error.cause is QuestionCall.TimeUp) {
+                        // 这次提问的时间用完了:不是这个模型的错,不记成失败过;换下一档也没有时间了
+                        Logger.i(TAG, "${id.name}:这次提问的时间用完了,不换")
                         return r
                     }
                     Logger.w(TAG, "${id.name} 出字之前失败,换下一档: ${r.error.message}")

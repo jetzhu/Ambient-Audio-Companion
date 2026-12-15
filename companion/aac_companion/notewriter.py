@@ -60,12 +60,14 @@ class Reply:
 
     @param finish 模型服务说的 finish_reason("stop"、"length"……);不知道为 None
     @param completion_tokens 这次生成了多少 token(含思考);不知道为 None
-    @param thought_chars 思考有多少字(message.reasoning;只要字数)"""
+    @param thought_chars 思考有多少字(message.reasoning;只要字数)
+    @param reasoning_tokens 思考用了多少 token(usage.completion_tokens_details.reasoning_tokens);模型服务没报为 None"""
     text: str
     source: str
     finish: str | None = None
     completion_tokens: int | None = None
     thought_chars: int = 0
+    reasoning_tokens: int | None = None
 
     @property
     def ran_out(self) -> bool:

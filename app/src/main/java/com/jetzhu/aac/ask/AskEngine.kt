@@ -16,6 +16,10 @@ import java.time.ZoneId
 fun interface AskModel {
     /** @param tag 用途和这一轮发出去的材料的时间范围(记账用,COST-1) */
     suspend fun ask(system: String, user: String, tag: com.jetzhu.aac.query.CallTag): AacResult<String>
+
+    /** 同上,另外带上这一轮是哪一路哪一档(自己的模型照它定上限,[com.jetzhu.aac.query.ReplyLimits]);不管这些的照上面那个 */
+    suspend fun ask(system: String, user: String, tag: com.jetzhu.aac.query.CallTag, reply: com.jetzhu.aac.query.ReplyLimits.Call): AacResult<String> =
+        ask(system, user, tag)
 }
 
 /** 一次对话(可以追问,QA-5)。只在内存里:问答和对话记录不进记录库,也不进检索(QA-4b)。 */
@@ -121,7 +125,7 @@ class AskEngine(
             var added = 0
             for (e in r.excerpts) {
                 if (e.handle in shown) continue
-                if (chars(shown.values) + e.text.length > limits.maxExcerptChars) {
+                if (chars(shown.values) + com.jetzhu.aac.query.ReplyLimits.textChars(e.text) > limits.maxExcerptChars) {
                     notices += "材料已经很多了,$what 的结果没有全部放进来。"
                     break
                 }
@@ -149,6 +153,10 @@ class AskEngine(
             show(tools.listNotes(ledger, range.first, range.second), "这段时间的笔记")
         }
 
+        // 分档(和电脑的 ask.py、ThreadEngine 一样;问答是打字的那一路)
+        val rangeDays = TimeResolver.union(spans)?.let { (f, t) -> (java.time.temporal.ChronoUnit.DAYS.between(f, t) + 1).toInt() }
+        var hardSeen = false
+
         // 2) 和模型来回
         var toolCalls = 0
         var badFormat = 0
@@ -159,7 +167,12 @@ class AskEngine(
             val user = userMessage(session, question, spans, today, zh, shown.values, notices, limits.maxToolCalls - toolCalls, badFormat > 0)
             notices = ArrayList()
             onProgress(Progress(step, null))
-            val reply = when (val r = model.ask(AskPrompts.SYSTEM, user, dataTag(session, shown.values))) {
+            val hard = com.jetzhu.aac.query.ReplyLimits.isHard(question, chars(shown.values), rangeDays)
+            hardSeen = hardSeen || hard
+            val path = com.jetzhu.aac.query.ReplyLimits.Path.TYPED
+            val call = com.jetzhu.aac.query.ReplyLimits.Call(path, hard,
+                t0 + com.jetzhu.aac.query.ReplyLimits.limits(path, hardSeen).questionS * 1000L - now())
+            val reply = when (val r = model.ask(AskPrompts.SYSTEM, user, dataTag(session, shown.values), call)) {
                 is AacResult.Success -> r.value
                 is AacResult.Failure -> {
                     Logger.w(TAG, "模型没答上来(第 $step 轮): ${r.error.message}")
@@ -349,7 +362,8 @@ class AskEngine(
 
         private fun parseDate(s: String): LocalDate? = runCatching { LocalDate.parse(s.trim().take(10)) }.getOrNull()
 
-        private fun chars(es: Collection<Excerpt>) = es.sumOf { it.text.length }
+        /** 材料一共多少字:按码点数,和电脑上的 len() 一样(分档两端要对得上,见 [com.jetzhu.aac.query.ReplyLimits.textChars]) */
+        private fun chars(es: Collection<Excerpt>) = es.sumOf { com.jetzhu.aac.query.ReplyLimits.textChars(it.text) }
 
         fun itemKindName(kind: String?): String = when (kind) {
             "action" -> "待办"

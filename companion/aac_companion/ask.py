@@ -3,6 +3,8 @@
 1. 代码先把问题里的时间说法算成日期(timeresolve.py),再用整句问题在这段时间里检索一次(第一次检索不交给模型)。
 2. 模型看材料,每一轮要么调用一个只读工具(recordtools.py),要么回答。轮数、材料总量的上限在这里卡死(QA-2)。
 3. 回答里的出处编号逐个核对:给过模型的才算出处,没给过的单独列出来提醒(QA-4a)。
+4. 每一轮问模型之前算一下这一轮算不算难题(replylimits.is_hard:问题本身、问的天数、这一轮给的材料有多少字),
+   记在 self.hard;调用的一方(server.py)照它定 max_tokens、思考上限和等多久。
 
 系统提示是两端共用的文件 protocol/prompts/aac-ask-N.txt;下面几段短的提醒(每轮的结尾、格式提醒、时间说明)
 和手机端 AskPrompts.kt 里的一样,改的时候两边一起改。
@@ -19,6 +21,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from . import recordtools as rt
+from . import replylimits as rl
 from . import timeresolve as tr
 from .archive import Archive
 from .notewriter import ModelError, load_prompt
@@ -181,6 +184,9 @@ class AskEngine:
         self.call = call
         self.now = now or (lambda: int(time.time() * 1000))
         self.system = load_prompt(VERSION)
+        # 这一轮算不算难题(replylimits.is_hard):每次调 call 之前更新,call 那一方照它定 max_tokens、思考上限、等多久
+        self.hard = False
+        self.hard_seen = False           # 这次提问里有没有哪一轮算过难题(整个提问的时限照难档)
 
     # ---- 给模型和人看的时间 ----
     def stamp(self, ms: int) -> str:
@@ -261,11 +267,16 @@ class AskEngine:
         if rng and rng[1] - rng[0] <= 8 * DAY_MS:
             show(self._list_notes(led, rng[0], rng[1]), "这段时间的笔记")
 
+        range_days = (u[1] - u[0]).days + 1 if u else None
+        first = rl.signals(question, 0, range_days)
+        log.info("提问分档:%s(%s)", "难" if rl.is_hard(question, 0, range_days) else "普通", "、".join(first) or "没有信号")
         tool_calls = bad_format = over_budget = step = 0
         while True:
             step += 1
             user = self._user_message(session, question, spans, today, zh, shown, notices, MAX_TOOL_CALLS - tool_calls, bad_format > 0)
             notices = []
+            self.hard = rl.is_hard(question, sum(len(e.text) for e in shown.values()), range_days)
+            self.hard_seen = self.hard_seen or self.hard
             try:
                 reply = self.call(self.system, user)
             except ModelError as e:
