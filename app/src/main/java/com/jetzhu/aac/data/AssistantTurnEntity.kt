@@ -70,6 +70,10 @@ interface AssistantTurnDao {
     @Query("SELECT * FROM assistant_turns WHERE endMs >= :fromMs AND startMs <= :toMs ORDER BY startMs")
     fun observeBetween(fromMs: Long, toMs: Long): Flow<List<AssistantTurnEntity>>
 
+    /** 时间线翻页估行数用:开始时刻在 [fromMs, toMs) 里的 AAC 的话的开始时刻(只要时间) */
+    @Query("SELECT startMs FROM assistant_turns WHERE startMs >= :fromMs AND startMs < :toMs")
+    suspend fun startsBetween(fromMs: Long, toMs: Long): List<Long>
+
     @Query("SELECT * FROM assistant_turns ORDER BY startMs")
     suspend fun listAll(): List<AssistantTurnEntity>
 

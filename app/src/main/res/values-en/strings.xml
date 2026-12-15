@@ -859,6 +859,14 @@
     <string name="set_conv_records_text_only">Show answers from records as text only on the loudspeaker</string>
     <string name="set_conv_records_text_only_hint">When on, answers that used your records aren\'t read aloud, so people nearby don\'t hear them; other answers still are.</string>
     <string name="timeline_aac_label">AAC</string>
+    <string name="timeline_today">Today</string>
+    <string name="timeline_yesterday">Yesterday</string>
+    <string name="timeline_day_pattern">EEE, MMM d</string>
+    <string name="timeline_day_pattern_year">EEE, MMM d, yyyy</string>
+    <string name="timeline_day_locale">en</string>
+    <string name="timeline_start">Start of records</string>
+    <string name="timeline_loading_older">Loading earlier records…</string>
+    <string name="timeline_loading_newer">Loading later records…</string>
     <string name="forget_preview_aac">Also removes %1$d things AAC said in conversations (said during this span, answering something said in it, or drawing on it), and notes that mention them.</string>
     <string name="erase_body_aac">The %1$d things AAC said in conversations are removed too.</string>
     <string name="consent_do_5">5. Conversation: on the Conversation page, tap Start conversation (or say \u201cVision Vision\u201d if you turned the wake word on) to talk to AAC; it reads its answers aloud. The timeline keeps recording during a conversation</string>

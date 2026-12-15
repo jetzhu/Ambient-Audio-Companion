@@ -817,6 +817,23 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "timeline_seed", "timeline_bench" -> {
+                // 时间线往回翻(2026-12-14)。日志里只有句数和用时。
+                //   --es aac_action timeline_seed [--ei days 3] [--ei every 60]   在模拟器上造几天的转写(真手机上不做任何事)
+                //   --es aac_action timeline_bench                                量时间线几个查询的用时和查询计划
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val r = if (action == "timeline_seed") {
+                            com.jetzhu.aac.ui.screen.TimelineDebug.seed(applicationContext, intent.getIntExtra("days", 3), intent.getIntExtra("every", 60).coerceAtLeast(1))
+                        } else com.jetzhu.aac.ui.screen.TimelineDebug.bench(applicationContext)
+                        Logger.i(TAG, "$action: $r")
+                    } catch (e: Exception) {
+                        Logger.e(TAG, "$action 失败: ${e.message}", e)
+                    }
+                }
+                return true
+            }
             "ui_smooth" -> {
                 // 时间线定稿过渡的平滑开关(前后对比用;只影响显示):--es v on|off
                 intent.getStringExtra("v")?.let { com.jetzhu.aac.ui.screen.TimelineSmoothing.enabled = it != "off" }

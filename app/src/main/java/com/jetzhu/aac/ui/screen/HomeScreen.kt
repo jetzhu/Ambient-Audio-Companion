@@ -1,6 +1,10 @@
 package com.jetzhu.aac.ui.screen
 
-import android.text.format.DateUtils
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.text.format.DateFormat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -17,18 +21,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,20 +62,35 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.jetzhu.aac.R
 import com.jetzhu.aac.audio.RecordingController
 import com.jetzhu.aac.audio.RecordingState
-import com.jetzhu.aac.R
+import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.TranscriptWithTime
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.TranslationManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 时间线 tab —— 纯转写流。
  * 录音控制(胶囊)+ 开始录音 FAB + 顶栏语言/菜单都在 [MainScaffold];本屏只管显示转写。
- * 旧上新下、最新贴底、录音时自动跟随、上滑看历史;大时间跳跃(>5min)插时间条。
+ * 旧上新下、最新贴底、录音时自动跟随、上滑看历史;大时间跳跃(>5min)插时间条,每天开头插日期条。
+ * 上滑到顶自动往前装一页(一直能翻到第一句),装的时候屏幕上看着的那几行不动(见 [TimelineWindow]、[TimelineRows])。
  */
 @Composable
 fun HomeScreen() {
@@ -71,14 +98,33 @@ fun HomeScreen() {
     val state by RecordingController.state.collectAsState()
 
     val db = remember { AacDatabase.get(context.applicationContext) }
-    val transcripts by db.transcriptDao()
-        .observeRecentWithTime()
-        .collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+    // 时间线装着一段时间窗,往上滑到顶自动往前装,往回翻很远时从最新那头丢(见 TimelinePaging.kt)
+    val window = remember {
+        TimelineWindow(db.transcriptDao(), scope, TimelinePager(db.transcriptDao(), aacStarts = db.assistantTurnDao()::startsBetween))
+    }
+    LaunchedEffect(window) {
+        window.start()
+        window.keepFilled()   // 窗口里的句子全被忘掉时重新装(不返回)
+    }
+    val slice by window.slice.collectAsState()
+    val pageLoading by window.loading.collectAsState()
+    val transcripts = slice?.newestFirst ?: emptyList()
+    val range = slice?.range ?: TimelineRange.ALL
+    val windowLiveLatest by rememberUpdatedState(range.live)
 
-    // AAC 在对话里说的话(CONV-7):从显示的最老一段起(没有转写时看最近一天),按时间插进来
-    val aacFrom = transcripts.lastOrNull()?.absoluteStartMs ?: remember { System.currentTimeMillis() - 24 * 3600_000L }
-    val aacTurns by remember(aacFrom) { db.assistantTurnDao().observeBetween(aacFrom, Long.MAX_VALUE) }
-        .collectAsState(initial = emptyList())
+    // AAC 在对话里说的话(CONV-7):从窗口里最老的一句起(没有转写时看最近一天),到窗口的另一头,按时间插进来。
+    // 不用 remember(aacFrom) 换新的 Flow:那样换的一瞬间 collectAsState 回到空列表,AAC 的行先消失再出来,
+    // 屏幕上正好有一行时列表会跳。这里窗口换了只换查询,新结果到之前一直显示老的
+    val dayAgo = remember { System.currentTimeMillis() - 24 * 3600_000L }
+    val aacFrom = transcripts.lastOrNull()?.absoluteStartMs ?: dayAgo
+    val aacTo = if (range.live) Long.MAX_VALUE else range.highMs
+    val aacSpan = remember { MutableStateFlow(aacFrom to aacTo) }
+    SideEffect { aacSpan.value = aacFrom to aacTo }
+    val aacTurns by remember {
+        @OptIn(ExperimentalCoroutinesApi::class)
+        aacSpan.flatMapLatest { (from, to) -> db.assistantTurnDao().observeBetween(from, to) }
+    }.collectAsState(initial = emptyList())
 
     // 实时行。不直接 collectAsState:要在同一处认出"前面一截定稿出去了",和显示的文字在同一个快照里一起改
     var live by remember { mutableStateOf(RecordingController.interim.value) }
@@ -96,6 +142,9 @@ fun HomeScreen() {
             if (RecordingController.interimDiscards != discards) {
                 // 忘掉一段时作废了在途的话:不是定稿,段不会来,这截话也不该再显示 —— 不留影子,留着的也去掉
                 discards = RecordingController.interimDiscards
+                hold = null
+            } else if (cut != null && cut.isNotBlank() && !windowLiveLatest) {
+                // 往回翻着(窗口没到最新):实时行不显示,新定稿的段也不在窗口里 —— 不留影子
                 hold = null
             } else if (cut != null && cut.isNotBlank()) {
                 // 录音服务已经把这截换走,定稿段还在写库的路上:先留着它(影子),段到了再换。连着定稿两截就接在一起
@@ -162,13 +211,23 @@ fun HomeScreen() {
     }
 
     val listState = rememberLazyListState()
-    val rows = remember(transcripts, aacTurns) { buildTranscriptRows(transcripts, aacTurns) }
-    val scope = rememberCoroutineScope()
+    // 日期条按手机现在的时区分天,"今天/昨天"按现在的日期(见 rememberTimelineClock:过了午夜、睡了一夜醒来、换了时区都会换)
+    val clock by rememberTimelineClock()
+    val today = clock.today
+    val rows = remember(transcripts, aacTurns, range.fromStart, clock) {
+        TimelineRows.build(transcripts, aacTurns, clock.zone, range.fromStart)
+    }
+    // 往回翻着(窗口没到最新)时不显示实时行:它会接在几天前那一句后面
+    val showInterim = interim.isNotBlank() && range.live
+    val itemCount = if (rows.isEmpty() && !showInterim) 1 else rows.size + (if (showInterim) 1 else 0)
     fun lastIndex() = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
 
-    // 首次有内容瞬移到底(从顶部匀速 crawl 到底会很慢)
+    // 首次有内容瞬移到底(从顶部匀速 crawl 到底会很慢)。
+    // 窗口空过(句子全被忘掉,窗口重新装了最新一页,见 TimelineWindow.keepFilled)也算"首次":重新瞬移到底,
+    // 不然列表停在新一页的最上面,还会马上触发往前装
     var didInitialScroll by remember { mutableStateOf(false) }
     LaunchedEffect(rows.size) {
+        if (rows.isEmpty()) didInitialScroll = false
         if (!didInitialScroll && rows.isNotEmpty()) {
             delay(60)
             listState.scrollToItem(lastIndex())
@@ -181,15 +240,10 @@ fun HomeScreen() {
     val transMode by TranslationManager.mode.collectAsState()
     val translating = transEnabled && transMode.translate
     val anchorKey: String = when {
-        translating -> (rows.lastOrNull { it is TranscriptRow.Seg } as? TranscriptRow.Seg)?.let { "s${it.ts.id}" }
-            ?: if (interim.isNotBlank()) "__interim__" else ""
-        interim.isNotBlank() -> "__interim__"
-        else -> when (val r = rows.lastOrNull()) {
-            is TranscriptRow.Seg -> "s${r.ts.id}"
-            is TranscriptRow.Marker -> "m${r.ms}"
-            is TranscriptRow.Aac -> "a${r.turn.id}"
-            null -> ""
-        }
+        translating -> (rows.lastOrNull { it is TranscriptRow.Seg } as? TranscriptRow.Seg)?.key
+            ?: if (showInterim) TimelineProbe.INTERIM_KEY else ""
+        showInterim -> TimelineProbe.INTERIM_KEY
+        else -> rows.lastOrNull()?.key ?: ""
     }
     val anchorKeyLatest by rememberUpdatedState(anchorKey)
     val translatingLatest by rememberUpdatedState(translating)
@@ -234,7 +288,8 @@ fun HomeScreen() {
             }
 
             if (!follow) {
-                if (drift in 0f..1f) follow = true   // 滑回底部 → 自动重开
+                // 滑回底部 → 自动重开。往回翻着(窗口没到最新)时窗口的底不是"现在",不算
+                if (drift in 0f..1f && windowLiveLatest) follow = true
                 else continue
             }
             // 刚定稿的那一下(段比实时行多占的高度):按缓动曲线在 SETTLE_SEC 内滚完 —— 起步和收尾都慢,
@@ -262,6 +317,83 @@ fun HomeScreen() {
         }
     }
 
+    // ---- 往回翻(2026-12-14)----
+    // 窗口从最新那头丢过句子(往回翻得很远)就不再跟着实时:关跟随,右上角出「回到实时」
+    LaunchedEffect(range.live) { if (!range.live) follow = false }
+    val rowsLatest by rememberUpdatedState(rows)
+    val itemCountLatest by rememberUpdatedState(itemCount)
+    val sliceLatest by rememberUpdatedState(slice)
+    // 列表已经按现在的数据排好了(条数对得上)。新的一页刚到、还没排的那一两帧里,firstVisibleItemIndex 还是老数据的,
+    // 拿它判"靠近顶上"会多翻一页
+    fun laidOut(): Boolean = listState.layoutInfo.totalItemsCount == itemCountLatest && listState.layoutInfo.visibleItemsInfo.isNotEmpty()
+    // 点了「回到实时」、正在换回最新一页并滑到底:这期间列表先停在新数据的开头,不能当成"用户滑到了顶"
+    var jumpingLive by remember { mutableStateOf(false) }
+    // 一页分几步换(见 TimelinePaging.MAX_STEP_ROWS),每步等列表按新数据排好了再换下一步:
+    // Compose 每次只在看着的那一行附近找它的 key,一步挪得太远就找不到了
+    val awaitShown: suspend (TimelineRange) -> Unit = remember {
+        { r ->
+            withTimeoutOrNull(3_000) { snapshotFlow { sliceLatest?.range == r && laidOut() }.first { it } }
+            withFrameNanos { }
+        }
+    }
+    // 靠近窗口顶上(还有更早的)→ 往前装一页;窗口没到最新、靠近底下 → 往后装一页。一次只装一页,装完等列表排好再看
+    LaunchedEffect(window) {
+        while (true) {
+            val dir = snapshotFlow {
+                val s = sliceLatest
+                when {
+                    s == null || !didInitialScroll || jumpingLive || rowsLatest.isEmpty() || !laidOut() -> null
+                    !s.range.fromStart && listState.firstVisibleItemIndex < PREFETCH_ROWS -> TimelineWindow.Loading.OLDER
+                    !s.range.live && (listState.layoutInfo.visibleItemsInfo.last().index >=
+                        listState.layoutInfo.totalItemsCount - 1 - PREFETCH_ROWS) -> TimelineWindow.Loading.NEWER
+                    else -> null
+                }
+            }.filterNotNull().first()
+            if (dir == TimelineWindow.Loading.OLDER) window.loadOlder(awaitShown) else window.loadNewer(awaitShown)
+            withFrameNanos { }
+            withFrameNanos { }
+        }
+    }
+    // 跟着实时、停在最底下,窗口却因为一直在录(或刚从很远处回来)长到 TRIM_AT 句以上:换回最新的一页。
+    // 去掉的都是屏幕上面很远的行,分步去掉(每步不超过 MAX_STEP_ROWS 行),看着的最后几行(有固定 key)一点不动 ——
+    // 一步去掉几百行时 Compose 找不到 key 会摆到列表最底,翻译模式下实时行故意露在视口下面一截,那样就往上跳了
+    LaunchedEffect(window) {
+        fun wanted(): Boolean {
+            val s = sliceLatest ?: return false
+            val info = listState.layoutInfo
+            return follow && s.range.live && s.newestFirst.size > TimelinePaging.TRIM_AT && laidOut() &&
+                info.visibleItemsInfo.last().index >= info.totalItemsCount - 1
+        }
+        while (true) {
+            snapshotFlow { wanted() }.first { it }
+            delay(1_000)
+            if (wanted()) window.trimToNewest(awaitShown)
+            withFrameNanos { }
+            withFrameNanos { }
+        }
+    }
+    // 翻页前后屏幕上那一行动了没有(只记像素和句数,给日志)
+    val pageProbe = remember { PageProbe() }
+    SideEffect { pageProbe.beforeLayout(range, listState.layoutInfo) }
+    LaunchedEffect(range) {
+        withFrameNanos { }
+        withFrameNanos { }
+        pageProbe.afterLayout(range, listState.layoutInfo, transcripts.size)
+    }
+
+    val todayWord = stringResource(R.string.timeline_today)
+    val yesterdayWord = stringResource(R.string.timeline_yesterday)
+    val dayPattern = stringResource(R.string.timeline_day_pattern)
+    val dayPatternYear = stringResource(R.string.timeline_day_pattern_year)
+    val dayLocale = stringResource(R.string.timeline_day_locale)
+    val dayLabels = remember(todayWord, yesterdayWord, dayPattern, dayPatternYear, dayLocale) {
+        DayLabels(todayWord, yesterdayWord, dayPattern, dayPatternYear, Locale.forLanguageTag(dayLocale))
+    }
+    // DateFormat 记着建它时的时区和 12/24 小时制:换了时区、改了制式要换一个
+    val timeFormat = remember(context, clock) {
+        DateFormat.getTimeFormat(context).apply { timeZone = TimeZone.getTimeZone(clock.zone) }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -271,45 +403,169 @@ fun HomeScreen() {
                 bottom = if (state is RecordingState.Idle || state is RecordingState.Error) 96.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (rows.isEmpty() && interim.isBlank()) {
+            if (rows.isEmpty() && !showInterim) {
                 item {
-                    Text(
+                    // 窗口没到第一句却空了:马上会重新装(TimelineWindow.keepFilled),这一下不说"还没有转写"。
+                    // 第一页还没查回来(slice 是 null,模拟器上 4600 句时约 1 秒)也不说
+                    if (slice != null && range.fromStart) Text(
                         text = stringResource(R.string.home_empty),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             } else {
-                items(
-                    rows,
-                    key = { row ->
-                        when (row) {
-                            is TranscriptRow.Marker -> "m${row.ms}"
-                            is TranscriptRow.Seg -> "s${row.ts.id}"
-                            is TranscriptRow.Aac -> "a${row.turn.id}"
-                        }
-                    },
-                ) { row ->
+                items(rows, key = { it.key }) { row ->
                     when (row) {
-                        is TranscriptRow.Marker -> TimeMarker(row.ms)
+                        is TranscriptRow.Start -> StartRow()
+                        is TranscriptRow.DayHeader -> DayHeaderRow(dayLabels.label(row.day, today))
+                        is TranscriptRow.Marker -> TimeMarker(timeFormat.format(Date(row.ms)))
                         is TranscriptRow.Seg -> SegmentRow(row.ts, fresh = row.ts.id in freshNow)
                         is TranscriptRow.Aac -> AacRow(row.turn)
                     }
                 }
-                if (interim.isNotBlank()) {
+                if (showInterim) {
                     item(key = TimelineProbe.INTERIM_KEY) { InterimRow(interim, smooth = TimelineSmoothing.enabled) }
+                }
+            }
+        }
+        // 正在往前/往后装一页:左上角一个小提示(不放进列表 —— 列表最上面的行会在装完时挪走,见 TimelineRows.build)
+        val loadingText = when (pageLoading) {
+            TimelineWindow.Loading.OLDER -> stringResource(R.string.timeline_loading_older)
+            TimelineWindow.Loading.NEWER -> stringResource(R.string.timeline_loading_newer)
+            else -> null
+        }
+        if (loadingText != null) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                tonalElevation = 2.dp,
+                modifier = Modifier.align(Alignment.TopStart).padding(top = 8.dp, start = 12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(loadingText, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
         if (!follow) {
             FilledTonalButton(
-                onClick = { follow = true; scope.launch { listState.scrollToItem(lastIndex()) } },
+                onClick = {
+                    scope.launch {
+                        jumpingLive = true
+                        try {
+                            // 往回翻着(窗口不到最新)时先换回最新的一页,等它排好再滑到底
+                            if (sliceLatest?.range?.live != true) {
+                                window.resetToNewest()
+                                withTimeoutOrNull(3_000) { snapshotFlow { sliceLatest?.range?.live == true && laidOut() }.first { it } }
+                            }
+                            follow = true
+                            listState.scrollToItem(lastIndex())
+                            withFrameNanos { }
+                        } finally {
+                            jumpingLive = false
+                        }
+                    }
+                },
                 // 放在右上角:不挡底下正在长的实时行和录音胶囊
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp),
             ) {
                 Text(stringResource(R.string.live_jump))
             }
         }
+    }
+}
+
+/**
+ * 日期条和时间条用的"现在"(见 [TimelineClock])。重读的时候:界面回到前台(手机睡了一夜醒来)、
+ * 日期/时间/时区变了的广播(时区的广播到的时候进程的默认时区可能还没换,过一会儿再读一次)、前台时每 30 秒。
+ */
+@Composable
+private fun rememberTimelineClock(): State<TimelineClock> {
+    val context = LocalContext.current
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    val clock = remember { mutableStateOf(readClock(context)) }
+    val scope = rememberCoroutineScope()
+    DisposableEffect(context, lifecycle) {
+        fun refresh() {
+            val c = readClock(context)
+            if (c != clock.value) clock.value = c
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                refresh()
+                scope.launch { delay(2_000); refresh() }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val registered = try {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            true
+        } catch (e: Exception) {
+            Logger.w("Timeline", "收不到日期/时区变了的广播:${e.javaClass.simpleName}")
+            false
+        }
+        // 回到前台时马上读一次;在前台时每 CHECK_MS 再核一次(delay 在深睡时不走,但前台时手机醒着)
+        val job = scope.launch {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    refresh()
+                    delay(TimelineClock.CHECK_MS)
+                }
+            }
+        }
+        onDispose {
+            job.cancel()
+            if (registered) try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+    }
+    return clock
+}
+
+private fun readClock(context: Context): TimelineClock =
+    TimelineClock.at(System.currentTimeMillis(), ZoneId.systemDefault(), DateFormat.is24HourFormat(context))
+
+/** 离窗口顶(底)还有这么多行时就开始装下一页:一般滑到顶之前新的一页已经到了 */
+private const val PREFETCH_ROWS = 40
+
+/**
+ * 量翻页时屏幕上看着的那一行动了没有:装之前记下第一个有固定 key 的可见行(句子 / AAC 的话)在哪,
+ * 装完排好后再看它在哪。写一行日志,只有句数和像素。
+ */
+private class PageProbe {
+    private var range: TimelineRange? = null
+    private var key: Any? = null
+    private var offset = 0
+    private var fromRange: TimelineRange? = null
+
+    /** 每次组合提交后调用(这时布局还是上一帧的):窗口换了就记下换之前那一行的位置 */
+    fun beforeLayout(r: TimelineRange, info: LazyListLayoutInfo) {
+        if (r == range) return
+        fromRange = range
+        range = r
+        val a = info.visibleItemsInfo.firstOrNull { (it.key as? String)?.let { k -> k.startsWith("s") || k.startsWith("a") } == true }
+        key = a?.key
+        offset = a?.offset ?: 0
+    }
+
+    fun afterLayout(r: TimelineRange, info: LazyListLayoutInfo, sentences: Int) {
+        val k = key ?: return
+        if (r != range || fromRange == null) return
+        key = null
+        val now = info.visibleItemsInfo.firstOrNull { it.key == k }
+        val dir = when {
+            r.lowMs < fromRange!!.lowMs -> "往前"
+            r.highMs > fromRange!!.highMs -> "往后"
+            else -> "换窗口"
+        }
+        Logger.i(
+            "Timeline",
+            "翻页[$dir]后 $sentences 句;看着的那一行" + (if (now == null) "不在屏幕上了" else "移动了 ${now.offset - offset} px"),
+        )
     }
 }
 
@@ -348,32 +604,6 @@ private class FollowFx {
     var released: LiveHold? = null
 }
 
-/** 转写流的显示行:时间条、语音段、AAC 说的话。 */
-private sealed interface TranscriptRow {
-    data class Marker(val ms: Long) : TranscriptRow
-    data class Seg(val ts: TranscriptWithTime) : TranscriptRow
-    data class Aac(val turn: com.jetzhu.aac.data.AssistantTurnEntity) : TranscriptRow
-}
-
-/** newestFirst(DAO 倒序)+ AAC 的话 → 旧到新的显示行,首段及 >5min 跳跃前插时间条。 */
-private fun buildTranscriptRows(
-    newestFirst: List<TranscriptWithTime>,
-    aac: List<com.jetzhu.aac.data.AssistantTurnEntity> = emptyList(),
-): List<TranscriptRow> {
-    val timed = ArrayList<Pair<Long, TranscriptRow>>(newestFirst.size + aac.size)
-    for (ts in newestFirst.asReversed()) timed += ts.absoluteStartMs to TranscriptRow.Seg(ts)
-    for (t in aac) timed += t.startMs to TranscriptRow.Aac(t)
-    timed.sortBy { it.first }   // 稳定排序:同一时刻转写在前
-    val out = ArrayList<TranscriptRow>(timed.size + 8)
-    var prevMs = -1L
-    for ((ms, row) in timed) {
-        if (prevMs < 0L || ms - prevMs > 5 * 60_000L) out.add(TranscriptRow.Marker(ms))
-        out.add(row)
-        prevMs = ms
-    }
-    return out
-}
-
 /** AAC 在对话里说的一段:另一种样式,前面写"AAC",不是有人说的话 */
 @Composable
 private fun AacRow(t: com.jetzhu.aac.data.AssistantTurnEntity) {
@@ -396,14 +626,47 @@ private fun AacRow(t: com.jetzhu.aac.data.AssistantTurnEntity) {
     }
 }
 
-/** 时间条:大时间跳跃处显示一行紧凑时间(居中、淡)。 */
+/**
+ * 时间条:大时间跳跃处(和每天第一句前)显示一行紧凑时间(居中、淡)。
+ * 以前写"5 分钟前 / 昨天 09:12";现在有了日期条,这里只写几点几分(跟系统的 12/24 小时制),也不会放久了就不对。
+ */
 @Composable
-private fun TimeMarker(ms: Long) {
+private fun TimeMarker(text: String) {
     Text(
-        text = relativeTime(ms),
+        text = text,
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        textAlign = TextAlign.Center,
+    )
+}
+
+/** 日期条:一天的开头,两边一条细线,中间"今天 / 昨天 / 12月13日 周六" */
+@Composable
+private fun DayHeaderRow(label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp),
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+/** 最老的一句前面:前面没有记录了 */
+@Composable
+private fun StartRow() {
+    Text(
+        text = stringResource(R.string.timeline_start),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
         textAlign = TextAlign.Center,
     )
 }
@@ -491,15 +754,4 @@ private fun InterimRow(text: String, smooth: Boolean) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
     )
-}
-
-/** "5 分钟前" / "今天 15:43" / "昨天 09:12" — 系统本地化 */
-private fun relativeTime(epochMs: Long): String {
-    return DateUtils.getRelativeDateTimeString(
-        null,
-        epochMs,
-        DateUtils.MINUTE_IN_MILLIS,
-        DateUtils.WEEK_IN_MILLIS,
-        0,
-    ).toString()
 }

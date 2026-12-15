@@ -23,6 +23,12 @@ data class TranscriptWithTime(
     val needsQwen: Boolean? = null,
 )
 
+/** 所有段的绝对时间落在这两个数之间(估的界,见 [TranscriptSegmentDao.timeBounds]);没有段时都是 null。 */
+data class TimeBounds(
+    val earliestMs: Long?,
+    val latestMs: Long?,
+)
+
 /** 写笔记用的转写段:绝对起止时间 + 所属录音的时区。字段名和 [TranscriptSegmentDao.listForNotes] 的列别名一致。 */
 data class SegmentForNotes(
     val id: Long,

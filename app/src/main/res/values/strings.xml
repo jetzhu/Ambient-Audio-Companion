@@ -860,6 +860,15 @@
     <string name="set_conv_records_text_only">来自记录的回答外放时只显示文字</string>
     <string name="set_conv_records_text_only_hint">开着时,查了你记录的回答不念出来,旁边的人听不到;不查记录的照念。</string>
     <string name="timeline_aac_label">AAC</string>
+    <!-- 时间线往回翻和日期条(2026-12-14)。日期格式是 java.time 的写法;timeline_day_locale 定星期几用哪种语言写 -->
+    <string name="timeline_today">今天</string>
+    <string name="timeline_yesterday">昨天</string>
+    <string name="timeline_day_pattern">M月d日 EEE</string>
+    <string name="timeline_day_pattern_year">yyyy年M月d日 EEE</string>
+    <string name="timeline_day_locale">zh-CN</string>
+    <string name="timeline_start">记录从这里开始</string>
+    <string name="timeline_loading_older">正在加载更早的记录…</string>
+    <string name="timeline_loading_newer">正在加载后面的记录…</string>
     <string name="forget_preview_aac">还会连带删掉 AAC 在对话里说的 %1$d 段话(说话的时间、回答的问题或者查过的记录碰到这一段),和写到它们的笔记。</string>
     <string name="erase_body_aac">AAC 在对话里说的 %1$d 段话也一起删掉。</string>
     <string name="consent_do_5">5. 对话:在「对话」页点「开始对话」(或者打开了唤醒词时说「Vision Vision」),可以直接跟 AAC 说话,它把回答念出来。对话时时间线照常录音</string>
