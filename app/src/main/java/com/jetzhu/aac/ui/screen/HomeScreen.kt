@@ -5,6 +5,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -19,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,7 +48,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -328,6 +342,14 @@ fun HomeScreen() {
     fun laidOut(): Boolean = listState.layoutInfo.totalItemsCount == itemCountLatest && listState.layoutInfo.visibleItemsInfo.isNotEmpty()
     // 点了「回到实时」、正在换回最新一页并滑到底:这期间列表先停在新数据的开头,不能当成"用户滑到了顶"
     var jumpingLive by remember { mutableStateOf(false) }
+    // 没在录音时上面的跟随循环不跑,"滑回底部 → 自动重开"也就没人管:拖一下就一直不跟随,
+    // 「回到实时」和顶上的时间(2026-12-15)一直挂着。这里补上:窗口到了最新、滑到了最底、手和惯性都停了 → 重开跟随
+    LaunchedEffect(state) {
+        if (state is RecordingState.Recording) return@LaunchedEffect
+        snapshotFlow {
+            !follow && windowLiveLatest && !jumpingLive && !listState.isScrollInProgress && laidOut() && !listState.canScrollForward
+        }.collect { if (it) follow = true }
+    }
     // 一页分几步换(见 TimelinePaging.MAX_STEP_ROWS),每步等列表按新数据排好了再换下一步:
     // Compose 每次只在看着的那一行附近找它的 key,一步挪得太远就找不到了
     val awaitShown: suspend (TimelineRange) -> Unit = remember {
@@ -394,7 +416,52 @@ fun HomeScreen() {
         DateFormat.getTimeFormat(context).apply { timeZone = TimeZone.getTimeZone(clock.zone) }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // ---- 顶上的时间(2026-12-15)----
+    // 列表最上面那一行是哪天几点。往回翻着(没跟着实时,右上角有「回到实时」)时一直显示 —— 看历史的整段时间都想知道
+    // "这是什么时候说的";回到实时(滑回最底或点了按钮)后再留 TOP_TIME_LINGER_MS 才淡出,别在底部附近来回滑时一闪一闪。
+    // 跟着实时、停在最底下时不显示,不挡最新的字
+    var topTimeShown by remember { mutableStateOf(false) }
+    LaunchedEffect(follow) {
+        if (!follow) topTimeShown = true
+        else { delay(TOP_TIME_LINGER_MS); topTimeShown = false }
+    }
+    val showInterimLatest by rememberUpdatedState(showInterim)
+    val zoneLatest by rememberUpdatedState(clock.zone)
+    val topMemo = remember { TopTimeMemo() }
+    // 标签下边沿离列表顶上多少像素(标签量出来的;它盖住的那一截里的行不算"看得见的最上面一行")
+    var pillBottomPx by remember { mutableIntStateOf(0) }
+    var boxTopPx by remember { mutableIntStateOf(0) }
+    // 只看可见的那几行;同一分钟里换了行还是同一个对象,标签不重组。
+    // 新的一页刚换上、列表还没按它排好的那一帧(条数对不上,或者那个序号上的 key 不是现在的行),序号还是老数据的:
+    // 用上一次的,不闪一下别的时间
+    val topTime = remember(listState) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val info = listState.layoutInfo
+            val items = info.visibleItemsInfo
+            if (info.totalItemsCount != itemCountLatest || items.isEmpty()) return@derivedStateOf topMemo.keep()
+            val covered = pillBottomPx - boxTopPx
+            val k = TimelineTopTime.readableTop(items.size, covered) { items[it].offset + items[it].size - info.viewportStartOffset }
+            val item = items[k]
+            val rs = rowsLatest
+            val interim = showInterimLatest
+            val expected: Any? = when {
+                item.index < rs.size -> rs[item.index].key
+                interim && item.index == rs.size -> TimelineProbe.INTERIM_KEY
+                else -> null   // 空列表那一项("还没有转写"):下面 update 给 null
+            }
+            if (expected != null && item.key != expected) topMemo.keep()
+            else topMemo.update(rs, item.index, interim, System.currentTimeMillis(), zoneLatest)
+        }
+    }
+    val pillMemo = remember { PillMemo() }
+    // 正在往前/往后装一页的提示(合进顶上的标签里,不另放 —— 列表最上面的行会在装完时挪走,见 TimelineRows.build)
+    val loadingText = when (pageLoading) {
+        TimelineWindow.Loading.OLDER -> stringResource(R.string.timeline_loading_older)
+        TimelineWindow.Loading.NEWER -> stringResource(R.string.timeline_loading_newer)
+        else -> null
+    }
+
+    Box(modifier = Modifier.fillMaxSize().onGloballyPositioned { boxTopPx = it.positionInRoot().y.roundToInt() }) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -428,49 +495,78 @@ fun HomeScreen() {
                 }
             }
         }
-        // 正在往前/往后装一页:左上角一个小提示(不放进列表 —— 列表最上面的行会在装完时挪走,见 TimelineRows.build)
-        val loadingText = when (pageLoading) {
-            TimelineWindow.Loading.OLDER -> stringResource(R.string.timeline_loading_older)
-            TimelineWindow.Loading.NEWER -> stringResource(R.string.timeline_loading_newer)
-            else -> null
-        }
-        if (loadingText != null) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                tonalElevation = 2.dp,
-                modifier = Modifier.align(Alignment.TopStart).padding(top = 8.dp, start = 12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(loadingText, style = MaterialTheme.typography.labelMedium)
+        // 顶上一排(浮在列表上,不占列表的地方 —— 列表排法不变,翻页时看着的行照样不动):
+        // 左边是"现在看的是什么时候"的小标签(往前/往后装一页时前面加个转圈,装页的提示合进来了),右边是「回到实时」。
+        // 放在一个 Row 里:标签最多占到按钮左边,字长了截断,两个永远不会叠在一起
+        // 标签和按钮上下居中对齐(按钮的触摸区比它画出来的高,顶对齐时两个看着错开);
+        // 这一排至少按钮那么高:按钮消失时标签不往上跳一下
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth()
+                .padding(top = 8.dp, start = 12.dp, end = 12.dp).heightIn(min = 48.dp),
+        ) {
+            Box(Modifier.weight(1f)) {
+                // 正在淡出(两样都不显示了)时保持最后显示的样子(字和转圈),不在淡出的半路换
+                val pillVisible = topTimeShown || loadingText != null
+                if (pillVisible) {
+                    pillMemo.showedTime = topTimeShown
+                    pillMemo.loadingText = loadingText
                 }
-            }
-        }
-        if (!follow) {
-            FilledTonalButton(
-                onClick = {
-                    scope.launch {
-                        jumpingLive = true
-                        try {
-                            // 往回翻着(窗口不到最新)时先换回最新的一页,等它排好再滑到底
-                            if (sliceLatest?.range?.live != true) {
-                                window.resetToNewest()
-                                withTimeoutOrNull(3_000) { snapshotFlow { sliceLatest?.range?.live == true && laidOut() }.first { it } }
-                            }
-                            follow = true
-                            listState.scrollToItem(lastIndex())
-                            withFrameNanos { }
-                        } finally {
-                            jumpingLive = false
+                val showTime = pillMemo.showedTime
+                val loadingNow = pillMemo.loadingText
+                FadeInOut(visible = pillVisible) {
+                    // 只有标签在显示时才读顶上的时间(读了它,滚动时每帧要核一次;跟着实时时不读、不算)
+                    val top = if (showTime) topTime.value else null
+                    val parts = top?.let { t ->
+                        remember(t, today, clock.zone, dayLabels, timeFormat) {
+                            val time: (Long) -> String = { ms -> timeFormat.format(Date(ms)) }
+                            TimelineTopTime.dayPart(t, clock.zone, today, dayLabels) to TimelineTopTime.timePart(t, time)
                         }
                     }
-                },
-                // 放在右上角:不挡底下正在长的实时行和录音胶囊
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp),
-            ) {
-                Text(stringResource(R.string.live_jump))
+                    val timeText = parts?.let { (d, t) -> if (t == null) d else "$d $t" }
+                    val main = parts?.first ?: loadingNow
+                    if (main != null) {
+                        val description = buildString {
+                            if (timeText != null) append(stringResource(R.string.timeline_top_time_desc, timeText))
+                            if (timeText != null && loadingNow != null) append(stringResource(R.string.timeline_top_time_sep))
+                            if (loadingNow != null) append(loadingNow)
+                        }
+                        TopTimePill(
+                            day = main,
+                            time = parts?.second,
+                            loading = loadingNow != null,
+                            description = description,
+                            modifier = Modifier.onGloballyPositioned { c ->
+                                pillBottomPx = (c.positionInRoot().y + c.size.height).roundToInt()
+                            },
+                        )
+                    }
+                }
+            }
+            if (!follow) {
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = {
+                        scope.launch {
+                            jumpingLive = true
+                            try {
+                                // 往回翻着(窗口不到最新)时先换回最新的一页,等它排好再滑到底
+                                if (sliceLatest?.range?.live != true) {
+                                    window.resetToNewest()
+                                    withTimeoutOrNull(3_000) { snapshotFlow { sliceLatest?.range?.live == true && laidOut() }.first { it } }
+                                }
+                                follow = true
+                                listState.scrollToItem(lastIndex())
+                                withFrameNanos { }
+                            } finally {
+                                jumpingLive = false
+                            }
+                        }
+                    },
+                    // 放在右上角:不挡底下正在长的实时行和录音胶囊
+                ) {
+                    Text(stringResource(R.string.live_jump))
+                }
             }
         }
     }
@@ -528,6 +624,55 @@ private fun rememberTimelineClock(): State<TimelineClock> {
 
 private fun readClock(context: Context): TimelineClock =
     TimelineClock.at(System.currentTimeMillis(), ZoneId.systemDefault(), DateFormat.is24HourFormat(context))
+
+/** 回到实时后顶上的时间再留多久才淡出 */
+private const val TOP_TIME_LINGER_MS = 1_500L
+private const val TOP_TIME_FADE_IN_MS = 150
+private const val TOP_TIME_FADE_OUT_MS = 400
+
+/** 淡入淡出(单独一个函数:在 Row 里直接调 AnimatedVisibility 会被认成 RowScope 的那个) */
+@Composable
+private fun FadeInOut(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(TOP_TIME_FADE_IN_MS)),
+        exit = fadeOut(tween(TOP_TIME_FADE_OUT_MS)),
+    ) { content() }
+}
+
+/** 顶上标签淡出时保持最后的样子(只在组合里读写,不用触发重组) */
+private class PillMemo {
+    var showedTime = true
+    var loadingText: String? = null
+}
+
+/**
+ * 顶上的小标签:"今天 14:32",装页时前面一个转圈。
+ * [day] 是日期那一截(或者只有装页提示时的提示字),[time] 是几点几分:一行放不下时在两截之间折成两行
+ * (见 [TimelineTopTime.pillText]),日期和时间都完整;两行还放不下才截断。
+ * 不用 Surface:不可点的 Surface 会吃掉落在它上面的触摸,这里要让手指照样能拖动底下的列表。
+ * 读屏时整块读一句 [description](不设 liveRegion:滚动时每换一分钟都念一遍太吵)
+ */
+@Composable
+private fun TopTimePill(day: String, time: String?, loading: Boolean, description: String, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.labelLarge
+    val color = MaterialTheme.colorScheme.onSecondaryContainer
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clearAndSetSemantics { contentDescription = description }
+            .shadow(2.dp, MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.small)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        if (loading) {
+            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        val text = remember(day, time) { TimelineTopTime.pillText(day, time) }
+        Text(text, style = style, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 /** 离窗口顶(底)还有这么多行时就开始装下一页:一般滑到顶之前新的一页已经到了 */
 private const val PREFETCH_ROWS = 40

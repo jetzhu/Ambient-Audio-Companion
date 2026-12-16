@@ -867,6 +867,8 @@
     <string name="timeline_start">Start of records</string>
     <string name="timeline_loading_older">Loading earlier records…</string>
     <string name="timeline_loading_newer">Loading later records…</string>
+    <string name="timeline_top_time_desc">Records shown from: %1$s</string>
+    <string name="timeline_top_time_sep">". "</string>
     <string name="forget_preview_aac">Also removes %1$d things AAC said in conversations (said during this span, answering something said in it, or drawing on it), and notes that mention them.</string>
     <string name="erase_body_aac">The %1$d things AAC said in conversations are removed too.</string>
     <string name="consent_do_5">5. Conversation: on the Conversation page, tap Start conversation (or say \u201cVision Vision\u201d if you turned the wake word on) to talk to AAC; it reads its answers aloud. The timeline keeps recording during a conversation</string>

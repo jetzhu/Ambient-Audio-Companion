@@ -869,6 +869,9 @@
     <string name="timeline_start">记录从这里开始</string>
     <string name="timeline_loading_older">正在加载更早的记录…</string>
     <string name="timeline_loading_newer">正在加载后面的记录…</string>
+    <!-- 时间线顶上的时间(2026-12-15):读屏念的话;%1$s 是"今天 14:32"这样的标签。sep 接在后面装页的提示前 -->
+    <string name="timeline_top_time_desc">正在看 %1$s 的记录</string>
+    <string name="timeline_top_time_sep">,</string>
     <string name="forget_preview_aac">还会连带删掉 AAC 在对话里说的 %1$d 段话(说话的时间、回答的问题或者查过的记录碰到这一段),和写到它们的笔记。</string>
     <string name="erase_body_aac">AAC 在对话里说的 %1$d 段话也一起删掉。</string>
     <string name="consent_do_5">5. 对话:在「对话」页点「开始对话」(或者打开了唤醒词时说「Vision Vision」),可以直接跟 AAC 说话,它把回答念出来。对话时时间线照常录音</string>
