@@ -5,6 +5,7 @@ import com.jetzhu.aac.audio.SpeechSegment
 import com.jetzhu.aac.audio.VadSegmenter
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -13,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 云端实时转写(R1)+ 一次调用转写+翻译(R2)+ 屏幕感知分级(R3)。
@@ -53,10 +55,34 @@ class CloudLiveTranscriber(
     // --- fallback 模式(v1,无 scout)---
     private val vad: VadSegmenter? = if (scout == null) VadSegmenter(silenceDurationMs = 700, maxSegmentMs = 15_000L) else null
 
+    // --- 收尾等不及时(见 [finish]):剩下的批留占位,之后回来的结果不再写(免得一段写两次)---
+    private val emitLock = Any()
+    private var gaveUp = false
+    /** 正在发云端的那一批 */
+    private var inFlight: Job0? = null
+
     private val worker: Job = scope.launch {
         for (job in channel) {
-            try { process(job) } catch (e: Throwable) { Logger.w(TAG, "云端转写处理异常", e) }
+            val take = synchronized(emitLock) { if (gaveUp) false else { inFlight = job; true } }
+            if (!take) { writePlaceholder(job); continue }
+            try { process(job) } catch (e: CancellationException) { throw e } catch (e: Throwable) { Logger.w(TAG, "云端转写处理异常", e) }
+            synchronized(emitLock) { if (inFlight === job) inFlight = null }
         }
+    }
+
+    /** 收尾还没放弃时才出段(放弃时已经给这一批留了占位) */
+    private fun emitUnlessGaveUp(seg: LiveTranscriber.Seg) {
+        synchronized(emitLock) { if (!gaveUp) onSegment(seg) }
+    }
+
+    /** 占位段:带着手机自己的转写(没有就是空的),写库标 needsQwen,批量重转补 */
+    private fun writePlaceholder(job: Job0) {
+        onSegment(
+            LiveTranscriber.Seg(
+                job.scoutText, job.startMs, job.endMs, pending = true,
+                engine = if (job.scoutText.isNotBlank()) LiveTranscriber.ENGINE_SHERPA else null,
+            )
+        )
     }
 
     override fun feed(pcm: FloatArray) {
@@ -115,7 +141,7 @@ class CloudLiveTranscriber(
             is AacResult.Success -> {
                 val res = r.value
                 if (res.original.isNotBlank()) {
-                    onSegment(
+                    emitUnlessGaveUp(
                         LiveTranscriber.Seg(
                             text = res.original,
                             startMs = job.startMs,
@@ -132,7 +158,7 @@ class CloudLiveTranscriber(
                 // 留一个占位段让批量重转有东西可补;带上手机自己的转写,这段话不至于什么都没留下。
                 // 没有 scout 文字(纯 VAD 模式)时不留:那种情况原来就不留,保持不变。
                 if (job.scoutText.isNotBlank()) {
-                    onSegment(LiveTranscriber.Seg(job.scoutText, job.startMs, job.endMs, pending = true, engine = LiveTranscriber.ENGINE_SHERPA))
+                    emitUnlessGaveUp(LiveTranscriber.Seg(job.scoutText, job.startMs, job.endMs, pending = true, engine = LiveTranscriber.ENGINE_SHERPA))
                 }
             }
         }
@@ -146,9 +172,26 @@ class CloudLiveTranscriber(
             vad?.flush()?.let { dispatchVad(it) }
         }
         channel.close()
-        worker.join()
+        // 等最后几批的云端调用回来,但有时限(推理模型 / 慢网络一次就要好几秒):
+        // 到点没回来的(正在发的、还排着的)都留占位段,让批量重转补,不能什么都不留
+        if (withTimeoutOrNull(FINISH_WAIT_MS) { worker.join() } == null) {
+            val left = synchronized(emitLock) {
+                gaveUp = true
+                val l = mutableListOf<Job0>()
+                inFlight?.let { l += it }
+                inFlight = null
+                while (true) l += channel.tryReceive().getOrNull() ?: break
+                l
+            }
+            worker.cancel()
+            Logger.w(TAG, "云端收尾 ${FINISH_WAIT_MS}ms 没等完,剩下 ${left.size} 批留占位给批量重转")
+            left.forEach { writePlaceholder(it) }
+        }
         onInterim("")
     }
+
+    /** 自己最多等 [FINISH_WAIT_MS],再留一点写占位的余量 */
+    override val finishTimeoutMs: Long get() = FINISH_WAIT_MS + 5_000L
 
     /** 攒着的这一批不发云端;排着队、正在发的由 [release] 取消。 */
     override fun discard() {
@@ -211,5 +254,7 @@ class CloudLiveTranscriber(
         private const val MIN_CHUNK_MS = 4_000L
         /** 切音频时前后各留的上下文重叠。 */
         private const val OVERLAP_MS = 400L
+        /** 收尾时等最后几批云端调用最多多久;没回来的留占位 */
+        const val FINISH_WAIT_MS = 10_000L
     }
 }

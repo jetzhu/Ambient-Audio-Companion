@@ -224,12 +224,16 @@ class HotWord(
         const val COOLDOWN_MS = 3_000L
 
         /**
-         * 默认的表:"Vision Vision"(jet 2026-12-12 定的,原来是 "EA Vision")。
-         * 换的原因:Pixel 上实测,喇叭放的和 jet 自己说的 "EA Vision",识别器多半认不出 "EA"(写成 "ANY VISION"、"A VISION"
-         * 或者干脆没有),要叫好几次才中;"Vision" 本身认得出来。两个词连说在日常话里很少见,单独一个 "VISION" 不算。
-         * 写法都先归一(不分大小写、去掉空格和标点),"VISION, VISION"、"VISIONVISION" 都算。设置里可以改这张表(比如加回 "EA Vision")。
+         * 默认的表:"xiaojia xiaojia"(jet 2026-12-17 定的)。
+         * 是拼音写的中文唤醒词,按音节比([PinyinMatch]):识别器写成「小佳小佳」「晓家晓家」、带声调的 "xiǎojiā xiǎojiā" 都算
+         * (汉字的写法靠"读音相近也算",那个开关默认开;关掉就只认 "xiaojia xiaojia" 这种写法,要认汉字得把汉字写法加进表)。
+         * 4 个音节一个都不能少,单独一个「小佳」不算。
+         * 只是没改过唤醒词表的人的默认:设置里改过(或在「试一试」里加过写法)的,存下的表照旧用。
+         * 历史:原来是 "EA Vision";2026-12-12 jet 改成 "Vision Vision"(Pixel 上实测,喇叭放的和 jet 自己说的 "EA Vision",
+         * 识别器多半认不出 "EA",写成 "ANY VISION"、"A VISION" 或者干脆没有,要叫好几次才中);2026-12-17 改成现在的。
+         * 写法都先归一(不分大小写、去掉空格和标点)。设置里可以改这张表(比如加回 "Vision Vision")。
          */
-        val DEFAULT: List<String> = listOf("Vision Vision")
+        val DEFAULT: List<String> = listOf("xiaojia xiaojia")
 
         /** 一个词的写法(归一后的) */
         private fun wordOf(text: String, w: SoundKey.Word): String = normalize(text.substring(w.start, w.end)).text

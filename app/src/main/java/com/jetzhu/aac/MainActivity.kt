@@ -208,6 +208,21 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "model_dl_probe" -> {
+                // 只测各下载地址的速度,写日志,不下载(在国内的手机上看各地址的情况):
+                //   bash scripts/dev.sh action model_dl_probe [--es model sherpa|punct|qwen]
+                val id = intent.getStringExtra("model") ?: "sherpa"
+                @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        val rows = com.jetzhu.aac.stt.ModelDownloader.probeOnly(applicationContext, id)
+                        Logger.i(TAG, "model_dl_probe $id: " + rows.joinToString(" | ") { "${it.id} ${it.state} ${it.bps ?: "-"}B/s" })
+                    } catch (e: Exception) {
+                        Logger.w(TAG, "model_dl_probe 出错: ${e.javaClass.simpleName}")
+                    }
+                }
+                return true
+            }
             "qwen_reprocess" -> {
                 @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
                 kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {

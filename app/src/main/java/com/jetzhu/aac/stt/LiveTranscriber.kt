@@ -15,6 +15,12 @@ interface LiveTranscriber {
     fun feed(pcm: FloatArray)
     /** 收尾,flush 残段(同步等回调完成)。 */
     suspend fun finish()
+
+    /**
+     * [finish] 正常最多要多久。录音服务按它等:过了这个时间(再加一点余量)还没收完才算卡住、丢下它。
+     * 各引擎不一样:Google 自己只等 3 秒;云端要等最后一批的网络调用;sherpa 要把剩下的解完。
+     */
+    val finishTimeoutMs: Long get() = DEFAULT_FINISH_TIMEOUT_MS
     /**
      * 丢掉还没出来的东西:缓冲里的音频不再转、不再发出去,不再回调出段。之后仍要调 [release]。
      * 用户忘掉刚才这一段时用(FGT-1),代替 [finish]。
@@ -27,7 +33,14 @@ interface LiveTranscriber {
      */
     fun flush(): Boolean = false
 
-    /** 释放底层资源。 */
+    /**
+     * 这一路会话是不是已经死了(不再读音频 / 不再出结果)。死了返回原因代号(进日志,不含内容),活着返回 null。
+     * 只读状态,任何线程都能调;录音服务据此另起一路或换引擎(见 LiveSupervisor)。
+     * 必须马上返回(不许卡),[feed] 不许阻塞:识别器卡住不能拖住录音和停录。
+     */
+    fun deadReason(nowMs: Long): String? = null
+
+    /** 释放底层资源。必须马上返回(可能从别的线程调,用来丢下一个卡住的会话)。 */
     fun release()
 
     /**
@@ -48,6 +61,9 @@ interface LiveTranscriber {
     )
 
     companion object {
+        /** 没特别说的引擎(sherpa):收尾解完剩下的、加标点,正常几百毫秒,给足 */
+        const val DEFAULT_FINISH_TIMEOUT_MS = 15_000L
+
         const val ENGINE_SHERPA = "sherpa"
         const val ENGINE_GOOGLE = "google-ondevice"
         /** 云端实时(「最高质量」预设):具体是哪家由云端转写的兜底链决定 */

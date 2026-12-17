@@ -17,7 +17,8 @@ import kotlinx.coroutines.launch
  *
  * - **换了网络**(移动数据 ↔ Wi-Fi,或者换了一个 Wi-Fi):关掉留着的直连通道,忘掉"刚才打洞没通"。
  *   原来那条是在旧网络上打的洞,新网络上要重新打(在家里的 Wi-Fi 上常常能走局域网地址直接连)。
- * - **变成不按流量计费的网络**,而且有没交的:排上 [SyncJob] 的一次性任务,系统马上叫它。
+ * - **变成不按流量计费的网络**,而且有没交的:排上 [SyncJob] 的一次性任务,系统马上叫它;
+ *   端侧模型还没下好的,同样排上 [com.jetzhu.aac.stt.download.ModelDownloadJob]。
  *   不在这里直接同步:不录音时 App 在后台,Android 会把后台进程冻住(模拟器上试过:连上 Wi-Fi 后等了 3 分钟,
  *   直到 App 回到前台才交);系统任务跑的时候进程不会被冻。
  */
@@ -68,6 +69,12 @@ object NetworkWatch {
                 if (SyncRunner.hasPending(app)) SyncJob.scheduleWhenUnmetered(app)
             } catch (e: Exception) {
                 Logger.w(TAG, "连上 Wi-Fi 后排同步出错:${e.javaClass.simpleName}")
+            }
+            // 端侧模型还没下好(上次失败 / 在等 Wi-Fi):排上模型下载任务
+            try {
+                com.jetzhu.aac.stt.download.ModelDownloadJob.scheduleIfMissing(app)
+            } catch (e: Exception) {
+                Logger.w(TAG, "连上 Wi-Fi 后排模型下载出错:${e.javaClass.simpleName}")
             }
         }
     }

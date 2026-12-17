@@ -53,19 +53,19 @@ class AacApplication : Application() {
                 Logger.w(TAG, "补清忘掉的时间段失败", e)
             }
         }
-        // 首启自动下 sherpa 模型(仅 Wi-Fi;计费网络等手动)。装完即用,无需 adb push。
+        // 首启自动下模型(仅不计费的网络;计费网络等手动或等 Wi-Fi)。装完即用,无需 adb push。
+        // 按顺序进队:先 sherpa(实时转写),再标点(句子级断句,~281MB);以前两个同时下,抢带宽、测速也测不准
         appScope.launch {
-            com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(this@AacApplication, userInitiated = false)
+            val app = this@AacApplication
+            if (com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(app, userInitiated = false)) {
+                com.jetzhu.aac.stt.ModelDownloader.ensurePunct(app, userInitiated = false)
+            }
         }
         // 翻译默认开:首启在 Wi-Fi 下自动下 ML Kit zh↔en 模型(requireWifi 由 ML Kit 把关,计费网不下)
         appScope.launch {
             if (com.jetzhu.aac.query.ApiKeyStore.isTranslationEnabled(this@AacApplication)) {
                 com.jetzhu.aac.stt.TranslationManager.ensureModel(requireWifi = true)
             }
-        }
-        // 标点模型(句子级断句)首启在 Wi-Fi 下自动下(~281MB;userInitiated=false → 仅非计费网)
-        appScope.launch {
-            com.jetzhu.aac.stt.ModelDownloader.ensurePunct(this@AacApplication, userInitiated = false)
         }
         // Stage D 起:实时转写改由 RecordingService 直连 sherpa-onnx 流式完成。
         // TranscriptionScheduler(Whisper 批量 + RMS gate)已退役,不再启动 —

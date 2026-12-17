@@ -50,6 +50,11 @@ class PinyinMatchTest {
                 assertNotNull("$spelling / $t", hw.match(t))
             }
         }
+        // 默认的唤醒词(jet 2026-12-17):识别器写成汉字也算;读音相近关着时只认拼音写法
+        assertTrue(HotWord(HotWord.DEFAULT).match("嗯,小佳小佳,明天几点开会")!!.bySound)
+        assertNull(HotWord(HotWord.DEFAULT).match("小佳明天几点开会"))
+        assertNull(HotWord(HotWord.DEFAULT, soundAlike = false).match("小佳小佳"))
+        assertNotNull(HotWord(HotWord.DEFAULT, soundAlike = false).match("xiao jia xiao jia"))
         // 写法一样的不算"读音相近"
         assertFalse(HotWord(listOf("xiaojia xiaojia")).match("xiao jia xiao jia")!!.bySound)
         assertTrue(HotWord(listOf("xiaojia xiaojia")).match("晓家晓家")!!.bySound)
@@ -99,11 +104,11 @@ class PinyinMatchTest {
         assertNull(hw.match("POD BAY DOORS"))
         assertNull(hw.match("OPEN THE POD"))
         // "Vision Vision":两个词都要听到,单独一个(哪怕读音相近)不算
-        val vv = HotWord(HotWord.DEFAULT)
+        val vv = HotWord(listOf("Vision Vision"))
         assertNull(vv.match("VISION WHAT TIME IS IT"))
         assertTrue(vv.match("VISIONS VISION")!!.bySound)
         assertNull(vv.match("VISIONSVISION"))
-        assertNotNull(HotWord(HotWord.DEFAULT, legacy = true).match("VISIONSVISION"))
+        assertNotNull(HotWord(listOf("Vision Vision"), legacy = true).match("VISIONSVISION"))
     }
 
     @Test
@@ -181,9 +186,9 @@ class PinyinMatchTest {
 
     @Test
     fun english_hot_words_ignore_han_characters() {
-        val vv = HotWord(HotWord.DEFAULT)
+        val vv = HotWord(listOf("Vision Vision"))
         // 老的把汉字也转成英文读音键:「附近分」= "f"+"xn"+"fn",和 "fxnfxn" 只差一步
-        assertNotNull(HotWord(HotWord.DEFAULT, legacy = true).match("附近分店"))
+        assertNotNull(HotWord(listOf("Vision Vision"), legacy = true).match("附近分店"))
         for (t in listOf("附近分店", "福建分行", "去附近分店看看", "附近 VISION")) assertNull(t, vv.match(t))
         // 英文的照样算,夹在中文里也算
         assertTrue(vv.match("附近 VISIONS VISION 分店")!!.bySound)

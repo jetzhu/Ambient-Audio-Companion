@@ -10,11 +10,24 @@ import org.junit.Test
 class HotWordTest {
     /** 原来的 "EA Vision" 表:拿它测比对的规则(大小写、空格、标点、粘连) */
     private val hw = HotWord(listOf("EA Vision", "E A Vision", "E.A. Vision", "Any Vision"))
-    private val def = HotWord(HotWord.DEFAULT)
+    /** 2026-12-12 到 2026-12-17 的默认 "Vision Vision":改过表、留着它的人照样用,规则照测 */
+    private val def = HotWord(listOf("Vision Vision"))
 
     @Test
-    fun default_is_vision_vision() {
-        assertEquals(listOf("Vision Vision"), HotWord.DEFAULT)
+    fun default_is_xiaojia_xiaojia() {
+        // jet 2026-12-17 定的;汉字写法(「小佳小佳」)按音节比,在 PinyinMatchTest 里测(那里有拼音表)
+        assertEquals(listOf("xiaojia xiaojia"), HotWord.DEFAULT)
+        val d = HotWord(HotWord.DEFAULT)
+        assertTrue(d.find("xiaojia xiaojia 明天几点开会") != null)
+        assertTrue(d.find("XIAO JIA, XIAO JIA. what time is it") != null)
+        assertEquals("what time is it", d.stripLeading("Xiaojia, xiaojia, what time is it"))
+        // 单独一个、"Vision Vision" 都不算
+        assertNull(d.find("xiaojia what time is it"))
+        assertNull(d.find("VISION VISION WHAT TIME IS IT"))
+    }
+
+    @Test
+    fun vision_vision_still_works_when_kept() {
         assertTrue(def.find("Vision, vision. 明天几点开会") != null)
         assertTrue(def.find("VISION VISION WHAT TIME IS IT") != null)
         assertTrue(def.find("嗯 VISIONVISION") != null)

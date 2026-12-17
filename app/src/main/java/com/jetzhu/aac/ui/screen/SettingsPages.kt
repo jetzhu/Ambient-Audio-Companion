@@ -177,18 +177,11 @@ fun TranscriptionSettingsPage(onBack: () -> Unit) {
             }, enabled = !needsQwen && !needsPc)
         }
         val qwenDl by ModelDownloader.qwen.collectAsState()
-        DownloadLine(
-            when (val s = qwenDl) {
-                is ModelDownloader.Status.Ready -> stringResource(R.string.qwen_ready)
-                is ModelDownloader.Status.Downloading -> stringResource(R.string.qwen_downloading, s.pct, s.source)
-                is ModelDownloader.Status.Failed -> stringResource(R.string.qwen_failed, s.msg)
-                else -> stringResource(R.string.qwen_pending)
-            },
-            failed = qwenDl is ModelDownloader.Status.Failed,
-            button = stringResource(R.string.set_dl_qwen).takeIf {
-                qwenDl !is ModelDownloader.Status.Ready && qwenDl !is ModelDownloader.Status.Downloading
-            },
-            onClick = { scope.launch { ModelDownloader.ensureQwen(context) } },
+        ModelDownloadBlock(
+            modelId = "qwen", status = qwenDl,
+            readyText = stringResource(R.string.qwen_ready), pendingText = stringResource(R.string.qwen_pending),
+            buttonText = stringResource(R.string.set_dl_qwen),
+            onDownload = { scope.launch { ModelDownloader.ensureQwen(context) } },
         )
 
         SettingsHeading(stringResource(R.string.repass_trigger_title), stringResource(R.string.repass_trigger_desc))
@@ -219,20 +212,11 @@ fun TranscriptionSettingsPage(onBack: () -> Unit) {
         // ---- 句子级断句 ----
         SettingsHeading(stringResource(R.string.set_punct), stringResource(R.string.set_punct_desc))
         val punctDl by ModelDownloader.punct.collectAsState()
-        DownloadLine(
-            when (val s = punctDl) {
-                is ModelDownloader.Status.Ready -> stringResource(R.string.punct_ready)
-                is ModelDownloader.Status.Downloading -> stringResource(R.string.punct_downloading, s.pct, s.source)
-                is ModelDownloader.Status.Extracting -> stringResource(R.string.punct_extracting)
-                is ModelDownloader.Status.Failed -> stringResource(R.string.punct_failed, s.msg)
-                else -> stringResource(R.string.punct_pending)
-            },
-            failed = punctDl is ModelDownloader.Status.Failed,
-            button = stringResource(R.string.set_dl_punct).takeIf {
-                punctDl !is ModelDownloader.Status.Ready && punctDl !is ModelDownloader.Status.Downloading &&
-                    punctDl !is ModelDownloader.Status.Extracting
-            },
-            onClick = { scope.launch { ModelDownloader.ensurePunct(context) } },
+        ModelDownloadBlock(
+            modelId = "punct", status = punctDl,
+            readyText = stringResource(R.string.punct_ready), pendingText = stringResource(R.string.punct_pending),
+            buttonText = stringResource(R.string.set_dl_punct),
+            onDownload = { scope.launch { ModelDownloader.ensurePunct(context) } },
         )
     }
 }
@@ -256,20 +240,11 @@ private fun LiveEngineCard() {
             Text(deviceSummary, style = MaterialTheme.typography.labelSmall)
             val dl by ModelDownloader.sherpa.collectAsState()
             Spacer(Modifier.height(8.dp))
-            DownloadLine(
-                when (val s = dl) {
-                    is ModelDownloader.Status.Ready -> stringResource(R.string.mdl_ready)
-                    is ModelDownloader.Status.Pending -> stringResource(R.string.mdl_pending)
-                    is ModelDownloader.Status.WaitingWifi -> stringResource(R.string.mdl_waitwifi)
-                    is ModelDownloader.Status.Downloading -> stringResource(R.string.mdl_downloading, s.pct, s.source)
-                    is ModelDownloader.Status.Extracting -> stringResource(R.string.mdl_extracting)
-                    is ModelDownloader.Status.Failed -> stringResource(R.string.mdl_failed, s.msg)
-                },
-                failed = dl is ModelDownloader.Status.Failed,
-                button = stringResource(R.string.set_dl_model).takeIf {
-                    dl is ModelDownloader.Status.Pending || dl is ModelDownloader.Status.WaitingWifi || dl is ModelDownloader.Status.Failed
-                },
-                onClick = { scope.launch { ModelDownloader.ensureSherpa(context, userInitiated = true) } },
+            ModelDownloadBlock(
+                modelId = "sherpa", status = dl,
+                readyText = stringResource(R.string.mdl_ready), pendingText = stringResource(R.string.mdl_pending),
+                buttonText = stringResource(R.string.set_dl_model),
+                onDownload = { scope.launch { ModelDownloader.ensureSherpa(context, userInitiated = true) } },
             )
             Spacer(Modifier.height(8.dp))
             val googleAvail = remember { com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(context) }

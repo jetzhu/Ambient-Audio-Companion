@@ -76,6 +76,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- 端侧模型自动下载没下成 / 等 Wi-Fi:连着不计费的网络时再试(ModelDownloadJob) -->
+        <service
+            android:name=".stt.download.ModelDownloadJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- 录音前台服务 -->
         <service
             android:name=".audio.RecordingService"

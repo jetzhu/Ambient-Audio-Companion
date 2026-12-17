@@ -30,10 +30,13 @@ import com.jetzhu.aac.stt.SherpaOnnxProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -82,11 +85,22 @@ class RecordingService : Service() {
     // ---- 实时转写(Stage D):sherpa-onnx 流式,直连 live PCM ----
     // 录音的加密切片照旧;额外开一路把 PCM 喂 sherpa 流,endpoint 即时出段写库。
     // 解耦:转写走独立 Channel + 协程,慢了只丢转写、绝不拖累录音/编码主路。
-    private var sherpaProvider: SherpaOnnxProvider? = null
+    @Volatile private var sherpaProvider: SherpaOnnxProvider? = null
+    /** 正在加载的那一份(同一时刻只加载一份,见 [getSherpaProvider]) */
+    private var sherpaLoad: Deferred<SherpaOnnxProvider?>? = null
+    private val sherpaLoadLock = Any()
+    /** sherpa 加载失败后的冷却:不在每个切片边界都换过去、重载一遍模型再落回 Google */
+    private val sherpaInitBackoff = SherpaInitBackoff()
+    /** 录音那一路往这里放给识别的帧(trySend,永不等);null = 当前没有接收的会话(停了 / 作废了) */
     private var transcriptChannel: Channel<CapturedFrame>? = null
-    private var transcriptJob: Job? = null
-    /** 当前这一路转写会话的"作废"开关:置位后它不再出段、不再喂音频(忘掉一段时用,见 [discardTranscription]) */
-    private var transcriptDiscard: AtomicBoolean? = null
+    /** 最近开的那一路实时转写会话(作废了还没收尾的也在这儿,下一路先等它,见 [startTranscription]) */
+    @Volatile private var live: LiveSession? = null
+    /** 看着实时转写:卡住 / 死了另起,sherpa 好了换过去(只在 collect 协程上用) */
+    private val liveSupervisor = LiveSupervisor()
+    /** 刚换了一片:下一帧在切片边界上看一眼要不要换引擎(collect 协程独占) */
+    private var liveBoundaryPending = false
+    /** 后台补下 sherpa 的只跑一个(Google 会话每起一路都会想下) */
+    private val sherpaBgDownload = AtomicBoolean(false)
     /** 对话要求"现在定稿":转写协程处理下一帧时执行(会话不是线程安全的),完成后回报识别器支不支持 */
     @Volatile private var flushRequest: CompletableDeferred<Boolean>? = null
 
@@ -328,6 +342,7 @@ class RecordingService : Service() {
 
         sessionStartMs = System.currentTimeMillis()
         completedSlices.set(0)
+        liveSupervisor.onRecordingStarted()
         startForegroundCompat(buildNotification())
 
         // 开第一片
@@ -473,7 +488,7 @@ class RecordingService : Service() {
             return
         }
         serviceScope.launch {
-            val provider = getSherpaProvider()
+            val provider = getSherpaProvider(respectBackoff = false)
             if (provider == null) {
                 Logger.w(TAG, "voicePause: sherpa 未就位,语音不可用")
                 RecordingController.updateVoiceState(RecordingController.VoiceState.Failed(""))
@@ -584,6 +599,7 @@ class RecordingService : Service() {
         }
         resumeJob?.cancel(); resumeJob = null
         pausedResumeAtMs = 0L
+        liveSupervisor.onRecordingStarted()
 
         val now = System.currentTimeMillis()
         try {
@@ -635,6 +651,9 @@ class RecordingService : Service() {
             cutRequest = null
             req.done.complete(cutHere(req.discardLive))
         }
+
+        // 0.5 看一眼实时转写(卡住 / 死了 / sherpa 下好了):要换就在这一帧换,这一帧给新的那一路
+        try { superviseLive(frame.atMs) } catch (e: Throwable) { Logger.w(TAG, "看实时转写时出错", e) }
 
         // 1. 喂 encoder
         currentEncoder?.let { it.encode(pcm); CaptureStats.encoded.incrementAndGet() }
@@ -718,6 +737,7 @@ class RecordingService : Service() {
             // 旧切片继续用
             return@withLock false
         }
+        liveBoundaryPending = true
         // 异步收尾老切片。先记上"有一片在落盘"再放出去:等落盘的一方不会在这个空当里以为已经没有了
         if (oldRecordingId != null) {
             persisting.update { it + 1 }
@@ -930,13 +950,23 @@ class RecordingService : Service() {
         // 满了丢旧帧;丢的记数(C0:对话那一头慢只丢转写这一份,时间线一帧不少)
         val ch = recognitionChannel()
         transcriptChannel = ch
-        val discard = AtomicBoolean(false)
-        transcriptDiscard = discard
-        // 上一路会话还没收尾(刚被作废,见 discardTranscription)时先等它:同一个识别器不同时跑两路。
-        // 等的这会儿新的音频帧在 ch 里排着,不丢
-        val previous = transcriptJob
-        transcriptJob = serviceScope.launch(Dispatchers.Default) {
-            previous?.join()
+        val session = LiveSession(ch)
+        val discard = session.discard
+        // 上一路会话还没收尾(刚被作废 / 换引擎,见 discardTranscription、superviseLive)时先等它:同一个识别器不同时跑两路。
+        // 等的这会儿新的音频帧在 ch 里排着,不丢。慢但在走的照等;卡住了才丢下它(见 LiveSession.stop)
+        val previous = live
+        live = session
+        val job = serviceScope.launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            if (previous != null && !previous.isAbandoned) {
+                try {
+                    val t0 = System.currentTimeMillis()
+                    if (!previous.stop()) {
+                        Logger.w(TAG, "上一路实时转写 ${System.currentTimeMillis() - t0}ms 没收尾(卡在 ${previous.gaveUpBecause}),丢下它")
+                    }
+                } catch (e: CancellationException) {
+                    previous.abandon(); throw e
+                }
+            }
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             // 段回调:从任意线程(sherpa 同步 / Google 主线程回调)都安全地异步写库。
             // 时间基准用这一路会话自己的开始时间(闭包里的 sessionStartMs),不读会变的成员变量:
@@ -974,34 +1004,111 @@ class RecordingService : Service() {
                 Logger.w(TAG, "实时转写跳过 — 无可用引擎(sherpa 下载中 / 无 Google SODA)")
                 return@launch
             }
+            // 选的这会儿这一路已经被丢下了(停录超时):没人会再释放它,自己释放
+            if (!session.attach(transcriber)) {
+                try { transcriber.release() } catch (_: Throwable) {}
+                Logger.i(TAG, "实时转写会话还没开始就被丢下了")
+                return@launch
+            }
             Logger.i(TAG, "实时转写会话启动: ${transcriber.javaClass.simpleName}")
             val voice = ConversationVoice()
-            try {
-                for (f in ch) {
-                    if (discard.get()) continue   // 作废了:排着队的帧不再喂
-                    // 给识别那一份先过回声处理(没有对话时原样);录进时间线的不经过这里
+            // 喂帧循环在 LiveSession.run 里(测试和这里用同一份);这里只给录音服务自己的那几件事
+            session.run(transcriber, object : LiveSession.Hooks {
+                // 给识别那一份先过回声处理(没有对话时原样);录进时间线的不经过这里
+                override fun prepare(f: CapturedFrame): FloatArray {
                     val pcm = if (ConversationFeed.playbackGate?.invoke(f.atMs) == true) { CaptureStats.recognitionGated.incrementAndGet(); FloatArray(f.pcm.size) }
                         else try { ConversationFeed.echoStage.process(f.pcm, f.atMs) } catch (e: Throwable) { f.pcm }
                     CaptureStats.recognitionFed.incrementAndGet()
-                    try { transcriber.feed(pcm) } catch (e: Throwable) { Logger.w(TAG, "feed 异常", e) }
+                    return pcm
+                }
+
+                override fun afterFeed(t: LiveTranscriber, pcm: FloatArray, f: CapturedFrame) {
                     // 有对话在听时:在处理过的这一份上算有没有人声,报给它(CONV-4)
                     ConversationFeed.sink?.let { s -> voice.frame(pcm)?.let { sp -> try { s.onVoice(sp, f.atMs) } catch (_: Throwable) {} } }
                     // 对话要求现在定稿
                     flushRequest?.let { req ->
                         flushRequest = null
-                        val ok = try { transcriber.flush() } catch (e: Throwable) { Logger.w(TAG, "定稿出错", e); false }
+                        val ok = try { t.flush() } catch (e: Throwable) { Logger.w(TAG, "定稿出错", e); false }
                         req.complete(ok)
                     }
                 }
-                flushRequest?.let { flushRequest = null; it.complete(false) }
-                // channel 关闭 → 收尾残段;作废的会话不收尾(缓冲里的不转、不发)
-                if (discard.get()) transcriber.discard() else transcriber.finish()
-            } catch (e: Throwable) {
-                Logger.e(TAG, "实时转写协程异常", e)
-            } finally {
-                transcriber.release()
-            }
+
+                override fun beforeFinish() { flushRequest?.let { flushRequest = null; it.complete(false) } }
+                override fun info(msg: String) = Logger.i(TAG, msg)
+                override fun warn(msg: String, e: Throwable?) = Logger.w(TAG, msg, e)
+            })
             Logger.i(TAG, "实时转写会话结束")
+        }
+        session.job = job
+        job.start()
+    }
+
+    /**
+     * 每帧在 collect 协程上看一眼实时转写这一路(便宜:几个字段;查模型文件只在切片边界 / 会话死了时)。
+     * 卡住了丢下另起;死了另起(或换 sherpa);sherpa 下好了在切片边界换过去。见 [LiveSupervisor]。
+     * @param frameAtMs 这一帧的采集时刻:要另起的话,新的那一路从这一帧开始,时间也从这里算
+     */
+    private fun superviseLive(frameAtMs: Long) {
+        val boundary = liveBoundaryPending
+        liveBoundaryPending = false
+        val s = live ?: return
+        if (transcriptChannel == null || s.channel !== transcriptChannel) return   // 停了 / 作废了:那边会接上
+        val now = System.currentTimeMillis()
+        val t = s.transcriber
+        val engine = when {
+            t is com.jetzhu.aac.stt.GoogleLiveTranscriber -> LiveSupervisor.Engine.GOOGLE
+            t != null -> LiveSupervisor.Engine.OTHER
+            s.job?.isCompleted == true -> LiveSupervisor.Engine.NONE
+            else -> LiveSupervisor.Engine.PENDING
+        }
+        // 协程自己没了(出异常退出)而通道还开着:帧没人喂,也算死了
+        val dead = if (t != null && s.job?.isCompleted == true) "job-ended"
+            else try { t?.deadReason(now) } catch (_: Throwable) { null }
+        val busy = s.feedBusyMs(now)
+        val from = t?.javaClass?.simpleName ?: "无"
+        when (liveSupervisor.decide(now, engine, dead, busy, boundary) { sherpaUsableNow() }) {
+            LiveSupervisor.Decision.KEEP -> return
+            LiveSupervisor.Decision.HOLD_OFF -> {
+                Logger.w(TAG, "实时转写($from)不行了(${dead ?: "feed 卡 ${busy}ms"}),这一小时另起次数已满,先不动,下一片再看;录音照常")
+                return
+            }
+            LiveSupervisor.Decision.RESTART_WEDGED -> {
+                Logger.w(TAG, "实时转写($from)一次 feed 卡了 ${busy}ms → 丢下它,另起一路;录音照常")
+                transcriptChannel = null
+                s.abandon()
+            }
+            LiveSupervisor.Decision.RESTART_DEAD -> {
+                Logger.w(TAG, "实时转写($from)会话死了($dead)→ 收尾它,另起一路")
+                transcriptChannel = null
+                s.channel.close()
+            }
+            LiveSupervisor.Decision.SWITCH_TO_SHERPA -> {
+                Logger.i(TAG, "sherpa 已就位 → 实时转写从 $from 换到 sherpa(${if (boundary) "切片边界" else "原会话死了: $dead"})")
+                transcriptChannel = null
+                s.channel.close()
+            }
+        }
+        startTranscription(frameAtMs)
+    }
+
+    /**
+     * sherpa 模型文件齐了且没在下载 / 解压(解压时文件是一个个写的,不能半截就用),
+     * 而且最近没加载失败过(失败了换过去也是落回 Google,每一片都白白重载一次模型,见 [SherpaInitBackoff])
+     */
+    private fun sherpaUsableNow(): Boolean {
+        val st = com.jetzhu.aac.stt.ModelDownloader.sherpa.value
+        if (st is com.jetzhu.aac.stt.ModelDownloader.Status.Downloading ||
+            st is com.jetzhu.aac.stt.ModelDownloader.Status.Extracting) return false
+        if (!com.jetzhu.aac.stt.ModelDownloader.isSherpaReady(applicationContext)) return false
+        return sherpaInitBackoff.allowed(System.currentTimeMillis(), sherpaModelStamp())
+    }
+
+    /** sherpa 模型文件的"样子"(字节数 + 修改时间):重下了就变,加载失败的冷却随之作废 */
+    private fun sherpaModelStamp(): Long {
+        val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(applicationContext)
+        return com.jetzhu.aac.stt.download.ModelCatalog.SHERPA.files.fold(17L) { h, mf ->
+            val f = File(dir, mf.name)
+            (h * 31 + f.length()) * 31 + f.lastModified()
         }
     }
 
@@ -1030,8 +1137,11 @@ class RecordingService : Service() {
             getSherpaProvider()?.let { return SherpaLiveTranscriber(it, onSeg, onInterim) }
         }
         if (com.jetzhu.aac.stt.GoogleLiveTranscriber.isAvailable(ctx)) {
-            Logger.i(TAG, "sherpa 未就位 → Google SODA bootstrap(后台下 sherpa)")
-            serviceScope.launch { com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx) } // 后台下载
+            Logger.i(TAG, "sherpa 未就位 → Google SODA bootstrap(后台下 sherpa;下好了下一片换过去)")
+            // 后台下载,只跑一个(Google 会话死了另起时不再叠一个)
+            if (sherpaBgDownload.compareAndSet(false, true)) serviceScope.launch {
+                try { com.jetzhu.aac.stt.ModelDownloader.ensureSherpa(ctx) } finally { sherpaBgDownload.set(false) }
+            }
             // 输入语言用户在顶栏 ⋮ 选(仅 Google 时出现),默认 en-US
             val loc = com.jetzhu.aac.query.ApiKeyStore.getSttInputLocale(ctx)
             com.jetzhu.aac.stt.GoogleLiveTranscriber.ensureLanguageModel(ctx, loc)
@@ -1044,25 +1154,65 @@ class RecordingService : Service() {
         return null
     }
 
-    /** 懒加载 sherpa provider(整进程一次,跨 start/stop 复用,避免每次重载 ~几百 MB)。 */
-    private suspend fun getSherpaProvider(): SherpaOnnxProvider? {
+    /**
+     * 懒加载 sherpa provider(整进程一次,跨 start/stop 复用,避免每次重载 ~几百 MB)。
+     * 同一时刻只加载一份:加载在 serviceScope 里跑,后来的调用方等同一个结果。
+     * 调用方被取消(停录时丢下了还在加载的那一路)不会把加载一起取消、也不会让结果丢掉,下一路直接用上。
+     * @param respectBackoff true = 最近加载失败过就先不试(见 [SherpaInitBackoff]);语音设暂停是用户点的,不管冷却
+     */
+    private suspend fun getSherpaProvider(respectBackoff: Boolean = true): SherpaOnnxProvider? {
         sherpaProvider?.let { return it }
+        val load = synchronized(sherpaLoadLock) {
+            sherpaProvider?.let { return it }
+            sherpaLoad?.takeIf { it.isActive } ?: run {
+                if (respectBackoff && !sherpaInitBackoff.allowed(System.currentTimeMillis(), sherpaModelStamp())) {
+                    Logger.i(TAG, "sherpa 刚加载失败过,冷却中,这次不试")
+                    return null
+                }
+                serviceScope.async { loadSherpa() }.also { sherpaLoad = it }
+            }
+        }
+        return load.await()
+    }
+
+    private suspend fun loadSherpa(): SherpaOnnxProvider? {
+        val stamp = sherpaModelStamp()
         val dir = com.jetzhu.aac.stt.ModelDownloader.sherpaDir(applicationContext)
         // 标点模型在 → 句子级重断句;不在 → 退回 endpoint 断句
         val punctPath = com.jetzhu.aac.stt.ModelDownloader.punctModelFile(applicationContext)
         val p = SherpaOnnxProvider(dir.absolutePath, punctModelPath = punctPath)
-        return when (val r = p.initialize()) {
-            is AacResult.Success -> { sherpaProvider = p; p }
-            is AacResult.Failure -> { Logger.e(TAG, "sherpa 初始化失败: ${r.error.message}"); null }
+        val t0 = System.currentTimeMillis()
+        val r = try { p.initialize() } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+            Logger.e(TAG, "sherpa 初始化出错: ${e.javaClass.simpleName}")
+            null
+        }
+        return if (r is AacResult.Success) {
+            sherpaProvider = p
+            sherpaInitBackoff.onLoaded()
+            Logger.i(TAG, "sherpa 加载好了,用时 ${System.currentTimeMillis() - t0}ms")
+            p
+        } else {
+            if (r is AacResult.Failure) Logger.e(TAG, "sherpa 初始化失败: ${r.error.message}")
+            sherpaInitBackoff.onFailed(System.currentTimeMillis(), stamp)
+            null
         }
     }
 
-    /** 关闭转写 channel(协程 drain 完 + flush 残段后自然结束),join。 */
+    /**
+     * 关闭转写 channel(协程 drain 完 + flush 残段后自然结束),等它。
+     * 慢但在走的照等(sherpa 追积压、云端等最后一批);卡住了(一次 feed / 收尾卡太久)才丢下它:
+     * 暂停 / 停录不能被识别器拖住(2026-12-17:等了它 10 小时)。见 [LiveSession.stop]。
+     */
     private suspend fun stopTranscription() {
         transcriptChannel?.close()
         transcriptChannel = null
-        transcriptJob?.join()
-        transcriptJob = null
+        live?.let { s ->
+            val t0 = System.currentTimeMillis()
+            if (!s.stop()) {
+                Logger.w(TAG, "实时转写 ${System.currentTimeMillis() - t0}ms 没收尾(卡在 ${s.gaveUpBecause}),丢下它,接着停")
+            }
+            if (live === s) live = null
+        }
         RecordingController.updateInterim("")  // 停了清实时行
         // 录音停了或暂停了:对话跟着结束(CONV-3)
         ConversationFeed.listener?.let { try { it.onCaptureEnded() } catch (e: Throwable) { Logger.w(TAG, "对话收停录出错", e) } }
@@ -1073,7 +1223,7 @@ class RecordingService : Service() {
      * 不等它收尾(这里在 collect 协程里,不能卡住录音):下一路会话启动时会先等它,见 [startTranscription]。
      */
     private fun discardTranscription() {
-        transcriptDiscard?.set(true)
+        live?.discard?.set(true)
         transcriptChannel?.close()
         transcriptChannel = null
         RecordingController.discardInterim()   // 不是定稿:时间线不留这截话
@@ -1287,7 +1437,7 @@ class RecordingService : Service() {
         try { callListener.stop() } catch (_: Throwable) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
         try { audioEngine.stop() } catch (_: Throwable) {}
-        try { transcriptChannel?.close(); transcriptJob?.cancel() } catch (_: Throwable) {}
+        try { transcriptChannel?.close(); live?.abandon() } catch (_: Throwable) {}
         try { vad.close() } catch (_: Throwable) {}
         currentEncoder?.let {
             try { it.finish() } catch (_: Throwable) {}
@@ -1333,6 +1483,7 @@ class RecordingService : Service() {
 
         /** 忘掉一段时等正在落盘的切片写完,最多等多久 */
         private const val PERSIST_TIMEOUT_MS = 30_000L
+
     }
 }
 
