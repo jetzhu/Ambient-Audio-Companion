@@ -18,6 +18,10 @@
     python -m aac_companion devices revoke <浏览器编号>          网页访问登录过的浏览器也在 devices list 里,一样能作废
     python -m aac_companion people web <成员> [off]              看这个成员的网页访问(只有有没有,没有内容);off 是关掉
                                     (主人只能关,不能开、不能设口令:口令和抄写码只有本人在手机上设)
+    python -m aac_companion people tz <成员> [<时区>|auto]      看这个成员网页上用的时区(笔记按哪天、时间怎么显示);
+                                    给一个 IANA 时区(比如 Asia/Shanghai)就定下来,auto 是回到自动:
+                                    自动 = 最近 30 天录得最多的那台手机的时区(两台手机时区不同时不跟着哪台刚传上来跳)
+                                    只管网页上怎么显示、怎么分组;笔记和日摘要还是按每段录音自己的时区分日子写
     python -m aac_companion usage                               每个成员占多少盘、有多少条(只有数字,没有内容)
     python -m aac_companion mail set [--host H] [--port N] [--security starttls|ssl|none] [--user U] [--sender 地址] [--password-stdin]
                                     配发信账户(网页登录的邮件验证码用)。没给的会一项项问;发信口令只在终端里问(不显示),
@@ -48,7 +52,7 @@ from datetime import datetime
 
 from pathlib import Path
 
-from .archive import Archive, Archives
+from .archive import Archive, Archives, valid_tz
 from .config import DATA_DIR, load
 from .export import default_name, export_archive
 from .household import LEGACY_LINK, LEGACY_TOKEN, Registry
@@ -117,8 +121,45 @@ def people(reg: Registry, argv: list[str]) -> int:
         print(f"「{p.name}」的网页访问:{'开着' if st['enabled'] else '关着'};口令{'已设' if st['password'] else '没设'},"
               f"抄写码还剩 {st['codesLeft']} 个,验证器{'已设' if st['totp'] else '没设'},邮箱{'已设' if st['email'] else '没设'},登录过的浏览器 {len(st['browsers'])} 个")
         return 0
+    if cmd == "tz" and len(argv) >= 2:
+        return _tz(reg, argv[1:])
     print(__doc__)
     return 2
+
+
+def _tz(reg: Registry, args: list[str]) -> int:
+    """people tz <成员> [<时区>|auto]:看、定、回到自动。成员名字可以有空格:整串是成员就是看,不然最后一个词是时区。"""
+    p, zone = reg.find_person(" ".join(args)), None
+    if p is None and len(args) >= 2:
+        p, zone = reg.find_person(" ".join(args[:-1])), args[-1]
+    if p is None:
+        print("没有这个成员(用名字,或者 people list 里的编号)", file=sys.stderr)
+        return 2
+    if zone is not None and zone != "auto" and not valid_tz(zone):
+        print(f"不认识的时区「{zone}」:要 IANA 的名字,比如 Asia/Shanghai、America/Los_Angeles、Europe/London;回到自动用 auto",
+              file=sys.stderr)
+        return 2
+    if not Archives(DATA_DIR).exists(p.id):
+        print(f"「{p.name}」在这台电脑上还没有归档,时区等有了记录再定。", file=sys.stderr)
+        return 2
+    a = Archive(DATA_DIR, p.id)
+    try:
+        if zone is not None:
+            a.set_tz_setting(None if zone == "auto" else zone)
+        tz, source = a.person_tz()
+        pick = a.auto_tz_pick()
+    finally:
+        a.close()
+    dev = reg.devices.get(pick[0] or "") if pick else None
+    auto = (f"{pick[1]}(最近 30 天录得最多的那台:{dev.name if dev else (pick[0] or '?')[:8]})" if pick else "没有(还没有带时区的录音)")
+    head = "定好了。" if zone not in (None, "auto") else ("回到自动了。" if zone == "auto" else "")
+    if source == "set":
+        print(f"{head}「{p.name}」的网页时区:{tz}(主人定的);自动的会是 {auto}。回到自动:people tz {p.name} auto")
+    elif source == "auto":
+        print(f"{head}「{p.name}」的网页时区:{tz}(自动:{auto})。要定一个:people tz {p.name} <时区>")
+    else:
+        print(f"{head}「{p.name}」的网页时区:{tz or '没有记录,用 Asia/Shanghai'}(最新一段录音的;自动的:{auto})")
+    return 0
 
 
 def _positional(args: list[str]) -> str:

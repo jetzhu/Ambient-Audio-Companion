@@ -738,8 +738,253 @@ def test_phones() -> None:
     os.environ.pop("AAC_LINK_MAILBOX", None)
 
 
+def test_around_two_phones() -> None:
+    """同一个人两台手机同时在录(一台在国内、设上海时区,一台在美国、设洛杉矶时区):
+    "前后的原话"只列说这句话的那台手机的话、放那台手机的录音;网页的时区不跟着哪台刚传上来跳。"""
+    print("前后的原话:两台手机同时在录")
+    from fastapi.testclient import TestClient
+
+    from aac_companion.config import load
+    from aac_companion.household import Registry, http_token_of
+    from aac_companion.server import create_app
+    from aac_companion.web import WebSession, create_web_app
+
+    os.environ["AAC_COMPANION_MODEL_UPSTREAM"] = "http://127.0.0.1:9"
+    os.environ["AAC_COMPANION_NOTES"] = "0"
+    os.environ.pop("AAC_COMPANION_MODEL_REMOTE", None)
+
+    class Auth:                                  # 登录另有测试;这里直接给一个登录好的会话
+        def enabled(self, pid): return True
+        def gen(self, pid): return 0
+        def browser_valid(self, pid, bid): return True
+        def load(self, pid): return {"browsers": {"b": {"name": "t"}}, "codes": [], "log": [], "passkeys": {}}
+
+    d = Path(tempfile.mkdtemp(prefix="aac-web-around-"))
+    reg = Registry(d, computer_name="测试电脑")
+    gm = reg.add_person("奶奶")
+    _, ka = reg.add_device(gm.id, "国内的手机")
+    _, kb = reg.add_device(gm.id, "美国的手机")
+    A = {"Authorization": f"Bearer {http_token_of(ka)}"}
+    B = {"Authorization": f"Bearer {http_token_of(kb)}"}
+    S = 210_000                                  # 一片 3.5 分钟
+
+    def cap(cid, start, dur, tz, starts, tag, has_audio=True):
+        segs = [{"startMs": t, "endMs": t + 4_000, "text": f"{tag}{t // 1000}", "language": "zh", "engine": "sherpa"} for t in starts]
+        return {"id": cid, "startTime": start, "endTime": start + dur, "durationMs": dur, "timeZone": tz,
+                "sampleRate": 16000, "bitrateBps": 64000, "hasAudio": has_audio, "segments": segs}
+
+    def upload(h, cid, blob):
+        sha = hashlib.sha256(blob).hexdigest()
+        r = c.post(f"/v1/sync/audio?capture={cid}&offset=0&total={len(blob)}&sha256={sha}", headers=h, content=blob)
+        assert r.status_code == 200, r.text
+
+    every10 = list(range(0, S, 10_000))
+    with TestClient(create_app(load(d), registry=reg)) as c:
+        for h in (A, B):
+            c.post("/v1/sync/hello", headers=h, json={"settings": {"archive": "full"}})
+        # 国内这台:三片首尾相接,都有音频;第二片开头还有一段长度为 0、没有音频的录音(手机上偶尔会有),话往后拖了 30 秒
+        ca = [cap(f"a{k}", T0 + k * S, S, "Asia/Shanghai", every10, f"甲{k}-") for k in range(3)]
+        ca.append(cap("az", T0 + S, 0, "Asia/Shanghai", [0, 15_000, 30_000], "甲零-", has_audio=False))
+        # 美国这台:跟国内这台错开、晚 105 秒开始;第二片的音频还没传上来;最后又录了一小段(最新的一段录音是它的)
+        cb = [cap("b1", T0 + 105_000, S, "America/Los_Angeles", every10, "乙1-"),
+              cap("b2", T0 + 105_000 + S, S, "America/Los_Angeles", every10, "乙2-"),
+              cap("b3", T0 + 3 * S + 60_000, 10_000, "America/Los_Angeles", [0], "乙3-")]
+        assert c.post("/v1/sync/captures", headers=A, json={"captures": ca}).status_code == 200
+        assert c.post("/v1/sync/captures", headers=B, json={"captures": cb}).status_code == 200
+        blobs = {cid: os.urandom(3000) for cid in ("a0", "a1", "a2", "b1", "b3")}
+        for cid, blob in blobs.items():
+            upload(A if cid.startswith("a") else B, cid, blob)
+
+        web = create_web_app(c.app, 8770, auth=Auth())
+        web.state.sessions["sid"] = WebSession(gm.id, "b", 0, False)
+        w = TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid"})
+        X = {"X-AAC": "1"}
+
+        def around(at):
+            return w.post("/api/around", headers=X, json={"atMs": at}).json()
+
+        def who(r):
+            return {s["text"][0] for s in r["sentences"]}
+
+        check("网页时区:录得最多的那台手机的(上海),不是最新一段录音的(洛杉矶)",w.get("/api/me").json()["tz"] == "Asia/Shanghai")
+
+        # 算网页时区要拿归档的锁;别的线程占着锁(建索引、手机大批上传)时,只有这个请求等,事件循环不能跟着卡住
+        import threading
+        arch0 = c.app.state.archives.get(gm.id)
+        with TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid"}) as wl:   # 同一个事件循环
+            for name, call in (("/api/me", lambda: wl.get("/api/me")),
+                               ("/api/days", lambda: wl.post("/api/days", headers=X, json={"month": "2025-12"})),
+                               ("/api/day", lambda: wl.post("/api/day", headers=X, json={"day": "2025-12-09"}))):
+                held, res = threading.Event(), {}
+
+                def hold():
+                    with arch0.lock:
+                        held.set()
+                        time.sleep(1.0)
+                holder = threading.Thread(target=hold)
+                holder.start()
+                held.wait()
+                req = threading.Thread(target=lambda: res.update(r=call()))
+                req.start()
+                time.sleep(0.2)
+                t0 = time.monotonic()
+                page_ok = wl.get("/").status_code == 200
+                dt = time.monotonic() - t0
+                req.join()
+                holder.join()
+                check(f"{name} 等归档的锁时,别的请求照样马上回({dt:.2f} 秒)", page_ok and dt < 0.5 and res["r"].status_code == 200)
+
+        # 日摘要按录音时的时区分日子;主人定了别的时区,这一天就对不上:回摘要用的时区,网页标出来
+        from aac_companion.timeresolve import today
+        dkey = today(T0, "Asia/Shanghai").isoformat()
+        arch0.put_records([], [{"id": "dg1", "kind": "day", "pageKey": dkey, "title": dkey, "body": "摘要", "startMs": T0,
+                                "endMs": T0 + 60_000, "updatedAt": 1}], [])
+        dd = w.post("/api/day", headers=X, json={"day": dkey}).json()
+        check("网页时区和录音的一样:摘要不用标", dd["digest"] == "摘要" and dd["digestTz"] is None)
+        arch0.set_tz_setting("Europe/London")
+        dd = w.post("/api/day", headers=X, json={"day": dkey}).json()
+        check("主人定了别的时区:说出摘要按哪个时区分的日子", dd["digest"] == "摘要" and dd["digestTz"] == "Asia/Shanghai"
+              and w.get("/api/me").json()["tz"] == "Europe/London")
+        arch0.set_tz_setting(None)
+
+        at = T0 + 150_000                        # 国内这台第 0 片里的一句;美国那台第 1 片也盖着这一刻,而且开始得晚
+        r = around(at)
+        check("引国内那台的一句:放国内那台的录音、从那一刻开始",
+              r["audio"] == {"capture": "a0", "offsetS": 150.0} and r["cited"] == f"a0:150000")
+        check("只列国内那台的话,另一台的只给句数", who(r) == {"甲"} and r["otherPhones"] > 0
+              and [s["startMs"] for s in r["sentences"]] == sorted(s["startMs"] for s in r["sentences"]))
+        r = around(T0 + S + 140_000)             # 国内第 1 片;美国第 2 片盖着、开始得晚,但它的音频还没传上来
+        check("另一台手机那段没有音频:照样放这台的", r["audio"] == {"capture": "a1", "offsetS": 140.0} and who(r) == {"甲"})
+        r = around(T0 + S)                       # 正好在接缝上,也是那段长度为 0 的录音的开头
+        check("接缝上、长度为 0 的录音开头:放接着的那片", r["audio"] == {"capture": "a1", "offsetS": 0.0} and who(r) == {"甲"})
+        r = around(T0 + 105_000 + 50_000)        # 美国那台第 1 片里的一句(国内那台最近的一句差 5 秒)
+        check("引美国那台的一句:放它的录音、只列它的话",
+              r["audio"] == {"capture": "b1", "offsetS": 50.0} and who(r) == {"乙"} and r["cited"] == "b1:50000")
+        got = w.get("/api/audio/b1", headers={"Range": "bytes=10-"})
+        check("录音支持分段取(浏览器播放、拖动要用)", got.status_code == 206 and got.content == blobs["b1"][10:]
+              and got.headers["content-range"] == f"bytes 10-2999/3000" and got.headers["content-type"] == "audio/ogg")
+
+        # 放不出来的几种:回 404 / 410(不是 500),日志里一行,只有状态、原因的类名、编号前 8 位
+        import logging
+        lines: list[str] = []
+
+        class Grab(logging.Handler):
+            def emit(self, rec): lines.append(rec.getMessage())
+        grab = Grab(level=logging.WARNING)
+        logging.getLogger("aac.web").addHandler(grab)
+        try:
+            long_ids = ["c0ffee01-aaaa-4bbb-8ccc-000000000001", "c0ffee02-aaaa-4bbb-8ccc-000000000002"]
+            assert c.post("/v1/sync/captures", headers=A, json={"captures": [
+                cap(cid, T0 + 4 * S + k * S, S, "Asia/Shanghai", [0, 10_000], "甲丙-") for k, cid in enumerate(long_ids)]}).status_code == 200
+            for cid in long_ids:
+                upload(A, cid, os.urandom(3000))
+            arch = c.app.state.archives.get(gm.id)
+            path_of = {cid: arch.root / arch.db.execute("SELECT audio_path FROM captures WHERE id=?", (cid,)).fetchone()[0]
+                       for cid in long_ids}
+            path_of[long_ids[0]].unlink()                          # 记着有音频,文件不在了
+            raw = bytearray(path_of[long_ids[1]].read_bytes())     # 文件在,坏了一个字节:解不开
+            raw[40] ^= 0xFF
+            path_of[long_ids[1]].write_bytes(bytes(raw))
+
+            def one(url, client=w, **kw):
+                del lines[:]
+                return client.get(url, **kw).status_code, list(lines)
+
+            st_, got_ = one(f"/api/audio/{long_ids[0]}")
+            check("文件不在了:404,日志一行(状态、类名、编号前 8 位)",
+                  st_ == 404 and got_ == ["听录音失败:404 FileNotFoundError(c0ffee01)"])
+            st_, got_ = one(f"/api/audio/{long_ids[1]}", headers={"Range": "bytes=0-0"})
+            check("解不开:410,日志一行", st_ == 410 and got_ == ["听录音失败:410 InvalidTag(c0ffee02)"])
+            st_, got_ = one("/api/audio/b2")
+            check("还没传上来的:404 NoAudio", st_ == 404 and got_ == ["听录音失败:404 NoAudio(b2)"])
+            st_, got_ = one("/api/audio/" + "x" * 65)
+            check("编号不像样:404,日志里不带它", st_ == 404 and got_ == ["听录音失败:404 BadId(-)"])
+            st_, got_ = one(f"/api/audio/{long_ids[0]}", TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "nope"}))
+            check("没登录:401,不记(谁都能发,记了能拿来刷日志)", st_ == 401 and got_ == [])
+            st_, got_ = one("/api/audio/a0")
+            check("放得出来的:不记", st_ == 200 and got_ == [])
+            check("日志里没有完整编号、路径、话", not any(long_ids[0] in x or long_ids[1] in x or "people" in x or "甲" in x
+                                                    for x in lines))
+        finally:
+            logging.getLogger("aac.web").removeHandler(grab)
+        # 前门里网页那个口按 warning 起 uvicorn:aac.web 的 warning 还得出得去(进 journal)
+        from aac_companion.web import server_config
+        server_config(web, 0)                      # uvicorn.Config 在这里配日志
+        lg, root = logging.getLogger("aac.web"), logging.getLogger()
+        root.addHandler(grab)                      # 前门的 basicConfig 把处理器装在根上
+        try:
+            del lines[:]
+            lg.warning("试一行")
+            check("uvicorn 设成 warning 以后 aac.web 的 warning 照样到根上的处理器(进 journal)",
+                  lines == ["试一行"] and not lg.disabled)
+        finally:
+            root.removeHandler(grab)
+
+
+def test_around_bounds() -> None:
+    """around 找"盖住这一刻的录音"只往回看 LONGEST_CAPTURE_MS(走索引);接缝上、长切片里照样找得到。"""
+    print("前后的原话:找录音只看有限的一段")
+    import hashlib
+
+    from aac_companion.archive import LONGEST_CAPTURE_MS, Archive
+
+    d = Path(tempfile.mkdtemp(prefix="aac-around-"))
+    a = Archive(d, "p")
+
+    def cap(cid, start, dur, starts):
+        return {"id": cid, "startTime": start, "endTime": start + dur, "durationMs": dur, "timeZone": "Asia/Shanghai",
+                "sampleRate": 16000, "bitrateBps": 24000, "hasAudio": True,
+                "segments": [{"startMs": t, "endMs": t + 3_000, "text": f"句{cid}{t}", "language": "zh", "engine": "sherpa"}
+                             for t in starts]}
+    long_ms = LONGEST_CAPTURE_MS - 60_000                       # 差一分钟一小时的长切片
+    caps = [cap("s1", T0, 180_000, [0, 170_000]), cap("s2", T0 + 180_000, 180_000, [0, 90_000]),
+            cap("L", T0 + 3_600_000, long_ms, [0, long_ms - 30_000])]
+    a.put_captures("dev1", caps)
+    for c in caps:
+        blob = os.urandom(500)
+        a.put_audio_chunk(c["id"], 0, len(blob), hashlib.sha256(blob).hexdigest(), blob)
+    r = a.around(T0 + 180_000)
+    check("接缝上:放后一段,从 0 秒", r["audio"] == {"capture": "s2", "offsetS": 0.0} and r["cited"] == "s2:0")
+    r = a.around(T0 + 179_999)
+    check("接缝前 1 毫秒:放前一段", r["audio"]["capture"] == "s1")
+    r = a.around(T0 + 3_600_000 + long_ms - 30_000)
+    check("长切片的末尾(开始在 59 分钟前):照样找到", r["audio"] == {"capture": "L", "offsetS": (long_ms - 30_000) / 1000})
+    r = a.around(T0 + 3_600_000 + long_ms + 600_000)
+    check("录音都过了的时刻:没有音频", r["audio"] is None)
+    # 空白段(留着是为了分段,笔记一段的开头可能就是它)不当"引的那句",也不拿它定是哪台手机
+    TB = T0 + 20 * 3_600_000
+    blank = lambda cid, start, segs: {"id": cid, "startTime": start, "endTime": start + 60_000, "durationMs": 60_000,
+                                      "timeZone": "Asia/Shanghai", "sampleRate": 16000, "bitrateBps": 24000, "hasAudio": True,
+                                      "segments": [{"startMs": t0, "endMs": t1, "text": tx, "language": "zh", "engine": "sherpa"}
+                                                   for t0, t1, tx in segs]}
+    a.put_captures("dev1", [blank("capA", TB, [(0, 400, ""), (600, 3_000, "你好今天开会")])])
+    r = a.around(TB)
+    check("最近的是空白段:引的是它后面那句(列表里有、能加粗)", r["cited"] == "capA:600"
+          and [x["ref"] for x in r["sentences"]] == ["capA:600"])
+    TC = TB + 3_600_000
+    a.put_captures("dev1", [blank("capP", TC - 1_000, [(1_600, 4_000, "预算定了五十万")])])        # 话在 TC+600
+    a.put_captures("dev2", [blank("capQ", TC, [(0, 300, "  "), (20_000, 22_000, "另一台的话")])])  # 空白段正好在 TC
+    for cid in ("capA", "capP", "capQ"):
+        blob = os.urandom(300)
+        a.put_audio_chunk(cid, 0, len(blob), hashlib.sha256(blob).hexdigest(), blob)
+    r = a.around(TC)
+    check("另一台手机的空白段正好在这一刻:还是挑说话的那台", r["cited"] == "capP:1600" and r["audio"]["capture"] == "capP"
+          and [x["text"] for x in r["sentences"]] == ["预算定了五十万"] and r["otherPhones"] == 1)
+    a.put_captures("dev2", [blank("capR", TC + 7_200_000, [(0, 300, ""), (60_000, 61_000, "")])])
+    r = a.around(TC + 7_200_000 + 30_000)
+    check("附近只有空白段:没有引的那句、不列空白", r["cited"] is None and r["sentences"] == []
+          and r["audio"] is None)   # capR 没传音频
+    plan = " ".join(str(x) for x in a.db.execute(
+        "EXPLAIN QUERY PLAN SELECT id, device_id, start_ms, end_ms FROM captures WHERE start_ms BETWEEN ? AND ? AND end_ms>=? "
+        "AND audio_path IS NOT NULL ORDER BY start_ms DESC LIMIT 64", (1, 2, 2)).fetchall())
+    check("找盖住这一刻的录音走 captures_start 索引(不扫整张表)", "SEARCH" in plan and "captures_start" in plan)
+    a.close()
+
+
 def main() -> None:
     test_units()
+    test_around_two_phones()
+    test_around_bounds()
     test_web()
     test_email()
     test_passkey()

@@ -34,8 +34,8 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -923,13 +923,14 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
 
     # ---------------------------------------------------------------- 登录以后
     def tz_of(pid: str) -> str:
+        # 主人定的(aac people tz),没定就是录得最多的那台手机的,再没有就是最新一段录音的(archive.person_tz);
+        # 两台手机时区不同也不跟着哪台刚传上来来回跳。
+        # 它要拿归档的锁(建索引、手机大批上传时会占好几秒):只在 asyncio.to_thread 里调,别在事件循环上直接调,
+        # 不然前门(手机同步、直连、别的成员)跟着一起卡住
         if archives.exists(pid):
-            tz = archives.get(pid).latest_tz()
-            try:
-                ZoneInfo(tz or "")
+            tz, _ = archives.get(pid).person_tz()
+            if tz:
                 return tz
-            except Exception:  # noqa: BLE001
-                pass
         return "Asia/Shanghai"
 
     @app.get("/api/me")
@@ -937,10 +938,10 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         s = current(request)
         if s is None:
             return err(401, "signed_out")
-        d = await asyncio.to_thread(auth.load, s.pid)
+        d, tz = await asyncio.to_thread(lambda: (auth.load(s.pid), tz_of(s.pid)))
         return {"name": registry.people[s.pid].name, "computer": st.computer_name,
                 "browser": d["browsers"][s.bid]["name"], "codesLeft": len(d["codes"]),
-                "hasArchive": archives.exists(s.pid), "tz": tz_of(s.pid), "idleS": IDLE_S,
+                "hasArchive": archives.exists(s.pid), "tz": tz, "idleS": IDLE_S,
                 "passkeys": len(d.get("passkeys") or {}),
                 "log": [e for e in d["log"] if e["event"].startswith(("signin", "code", "paused", "signout", "passkey", "phone", "stepup", "speech"))][-20:]}
 
@@ -956,7 +957,8 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         conv = str(o.get("conversation") or "") or uuid.uuid4().hex
         if not conv.replace("-", "").isalnum() or len(conv) > 64:
             return err(400, "bad_conversation")
-        status, r = await st.run_ask(registry.people[s.pid], q, f"web-{s.bid}-{conv}"[:64], tz_of(s.pid), PATH_WEB)
+        tz = await asyncio.to_thread(tz_of, s.pid)
+        status, r = await st.run_ask(registry.people[s.pid], q, f"web-{s.bid}-{conv}"[:64], tz, PATH_WEB)
         if status != 200:
             return err(status, r["error"])
         r["conversation"] = conv
@@ -971,7 +973,7 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
         if not archives.exists(s.pid):
             return {"days": []}
         o = await body(request)
-        tz = tz_of(s.pid)
+        tz = await asyncio.to_thread(tz_of, s.pid)
         try:
             first = date.fromisoformat(str(o.get("month") or "")[:7] + "-01")
         except ValueError:
@@ -1005,14 +1007,18 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
             d = date.fromisoformat(str(o.get("day") or "")[:10])
         except ValueError:
             return err(400, "bad_day")
-        tz = tz_of(s.pid)
         a = archives.get(s.pid)
 
         def work():
+            tz = tz_of(s.pid)
             f, t = tr.to_millis(d, d, tz)
             notes = [n for n in a.notes_overlapping(f, t) if f <= n["startMs"] < t]
             page = a.page("day", d.isoformat())
-            return {"day": d.isoformat(), "digest": (page or {}).get("body"), "notes": [
+            # 日摘要是按录音时手机的时区分的日子写的(notewriter 按每句录音自己的时区分天);笔记这里按网页的时区分。
+            # 主人用 people tz 定了别的时区时两边的"这一天"对不上:把摘要那天用的时区给网页,让它标出来
+            ptz = a.tz_at(int(page["startMs"])) if page and isinstance(page.get("startMs"), int) else None
+            return {"day": d.isoformat(), "digest": (page or {}).get("body"),
+                    "digestTz": ptz if ptz and ptz != tz else None, "notes": [
                 {"id": n["id"], "title": n.get("title") or "", "summary": n.get("summary") or "", "startMs": n["startMs"],
                  "endMs": n["endMs"], "items": [{"kind": i.get("kind"), "text": i.get("text") or "", "atMs": i.get("atMs"),
                                                  "owner": i.get("owner"), "due": i.get("due"), "done": bool(i.get("done"))}
@@ -1035,23 +1041,35 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
             return err(400, "bad_time")
         a = archives.get(s.pid)
 
-        def work():
-            sentences = a.sentences_between(at - 3 * 60_000, at + 3 * 60_000)
-            cap = a.capture_at(at)
-            audio = {"capture": cap["id"], "offsetS": max(0, (at - cap["startMs"]) / 1000)} if cap and cap["hasAudio"] else None
-            return {"sentences": sentences, "audio": audio}
-        return await asyncio.to_thread(work)
+        # 只给说这句话的那台手机的话和录音(同一个人两台手机同时录时不掺在一起;archive.around)
+        return await asyncio.to_thread(a.around, at, 3 * 60_000)
 
     @app.get("/api/audio/{capture_id}")
     async def audio(capture_id: str, request: Request):
+        ok_id = capture_id.replace("-", "").isalnum() and len(capture_id) <= 64
+
+        def failed(status: int, why: str) -> Response:
+            # 放不出来时日志里留一行(网页上只看到放不了):只有状态、原因的类名和录音编号的前 8 位,没有内容、没有路径。
+            # 只有登录了的人走得到这里
+            log.warning("听录音失败:%d %s(%s)", status, why, capture_id[:8] if ok_id else "-")
+            return Response(status_code=status)
+
         s = current(request)
         if s is None:
+            # 没登录的不记:不是录音的毛病(网页自己会回登录页),而且谁都能发,记了就能拿它刷日志、把真的警告挤掉
             return err(401, "signed_out")
-        if not archives.exists(s.pid) or not capture_id.replace("-", "").isalnum() or len(capture_id) > 64:
-            return Response(status_code=404)
-        blob = await asyncio.to_thread(archives.get(s.pid).audio, capture_id)
+        if not ok_id:
+            return failed(404, "BadId")
+        if not archives.exists(s.pid):
+            return failed(404, "NoArchive")
+        try:
+            blob = await asyncio.to_thread(archives.get(s.pid).audio, capture_id)
+        except OSError as e:                 # 记着有音频、文件却不在了(或者读不了)
+            return failed(404, type(e).__name__)
+        except (InvalidTag, ValueError) as e:     # 文件在、解不开(坏了,或者不是这把钥匙加密的):不会再好了
+            return failed(410, type(e).__name__)
         if blob is None:
-            return Response(status_code=404)
+            return failed(404, "NoAudio")
         total = len(blob)
         rng = request.headers.get("range") or ""
         if rng.startswith("bytes="):

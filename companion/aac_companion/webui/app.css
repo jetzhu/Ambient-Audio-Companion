@@ -31,6 +31,7 @@ sup.bad { color: var(--warn); }
 .item { margin: 2px 0; } .item .t { color: var(--accent); cursor: pointer; font-variant-numeric: tabular-nums; }
 .digest { white-space: pre-wrap; }
 .sent { margin: 2px 0; } .sent.hit { font-weight: 700; }
+.sents { position: relative; max-height: 50vh; overflow-y: auto; }
 .sent .t { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
 dialog { max-width: 720px; width: calc(100% - 32px); border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); }
 dialog::backdrop { background: rgba(0,0,0,.35); }

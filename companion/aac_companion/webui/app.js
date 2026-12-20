@@ -25,8 +25,9 @@ const T = ZH ? {
   askHint: "问你的记录,比如:上周二和王经理说的预算是多少?", send: "问", thinking: "正在查、正在想…",
   notFound: "没找到", newConv: "新对话", unknownCite: "这个编号没有给过模型,可能是编的",
   uncited: "这个回答没写出处,不一定可靠。", noArchive: "这台电脑上没有你的归档。",
-  sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "这段录音已经不在了(过期删掉了),文字还在。",
-  digest: "这天的摘要", noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
+  sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "电脑上没有这一刻的录音(手机还没传上来,或者已经删了),文字还在。",
+  audioFailed: "录音放不出来,关上再点一次试试。", otherPhones: n => `同一时间另一台手机还录到 ${n} 句,这里没列出。`,
+  digest: "这天的摘要", digestTz: z => `摘要按录音时的时区(${z})分日子,和下面的笔记差几个小时。`, noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
   kinds: { action: "待办", decision: "决定", person: "人物", fact: "事实" },
   events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了确认码", phone_added: "加了手机", codes_set: "手机上换了一套抄写码", stepup: "再确认了一次", speech_policy_set: "网页上改了语音设置", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
   methods: { "password+totp": "口令 + 验证器", "password+email": "口令 + 邮件验证码", code: "抄写码", passkey: "通行密钥", password: "口令", totp: "验证器", web: "网页", phone: "手机" },
@@ -102,8 +103,9 @@ const T = ZH ? {
   askHint: "Ask about your records, e.g. what budget did we agree with Wang last Tuesday?", send: "Ask", thinking: "Searching and thinking…",
   notFound: "Not found", newConv: "New conversation", unknownCite: "This number was never given to the model; it may be made up",
   uncited: "This answer cites no source and may not be reliable.", noArchive: "This computer keeps no archive for you.",
-  sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "The audio of this moment is gone (expired); the text remains.",
-  digest: "Digest of the day", noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
+  sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "This computer has no audio of this moment (the phone has not uploaded it yet, or it was deleted); the text remains.",
+  audioFailed: "The audio could not be played. Close this and try again.", otherPhones: n => `Another phone of yours recorded ${n} more lines at the same time; they are not listed here.`,
+  digest: "Digest of the day", digestTz: z => `The digest counts days in the time zone of the recordings (${z}), so its day is a few hours off from the notes below.`, noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
   kinds: { action: "To-do", decision: "Decision", person: "Person", fact: "Fact" },
   events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a confirmation code", phone_added: "Phone added", codes_set: "New written-down codes set on the phone", stepup: "Confirmed once more", speech_policy_set: "Changed speech settings on the web", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
   methods: { "password+totp": "password + authenticator", "password+email": "password + email code", code: "written-down code", passkey: "passkey", password: "password", totp: "authenticator", web: "web", phone: "phone" },
@@ -249,12 +251,12 @@ async function passkeyRegister(code) {
     publicKey: b64url(r.getPublicKey()), alg: r.getPublicKeyAlgorithm(), prf: !!(ext.prf && ext.prf.enabled) });
 }
 
-// 时间按记录的时区显示(和回答里、手机上一致),不按这台浏览器的时区
-function fmtTime(ms, withDay) {
+// 时间按记录的时区显示(和回答里、手机上一致),不按这台浏览器的时区;withSec:带秒(前后原话里一句接一句,只到分钟分不出先后)
+function fmtTime(ms, withDay, withSec) {
   const parts = {};
   for (const x of new Intl.DateTimeFormat("en-GB", { timeZone: (me && me.tz) || undefined, month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms))) parts[x.type] = x.value;
-  return (withDay ? `${parts.month}-${parts.day} ` : "") + `${parts.hour}:${parts.minute}`;
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms))) parts[x.type] = x.value;
+  return (withDay ? `${parts.month}-${parts.day} ` : "") + `${parts.hour}:${parts.minute}` + (withSec ? `:${parts.second}` : "");
 }
 
 // ------------------------------------------------------------------ 登录
@@ -466,7 +468,8 @@ async function showDay(box, day) {
   const r = await api("/api/day", { day });
   const d = r.body;
   box.replaceChildren(...el("div", {}, el("h2", {}, day),
-    d.digest ? el("div", { class: "card" }, el("h3", {}, T.digest), el("div", { class: "digest" }, d.digest)) : "",
+    d.digest ? el("div", { class: "card" }, el("h3", {}, T.digest),
+      d.digestTz ? el("p", { class: "muted" }, T.digestTz(d.digestTz)) : "", el("div", { class: "digest" }, d.digest)) : "",
     d.notes.length ? d.notes.map(n => el("div", { class: "card" },
       el("h3", {}, el("span", { class: "muted" }, `${fmtTime(n.startMs)}–${fmtTime(n.endMs)} `), n.title),
       el("p", {}, n.summary),
@@ -479,15 +482,40 @@ async function showDay(box, day) {
 async function openAround(atMs, hint) {
   const r = await api("/api/around", { atMs });
   const dlg = el("dialog");
-  const player = r.body.audio ? el("audio", { controls: true, preload: "none", src: `/api/audio/${encodeURIComponent(r.body.audio.capture)}` }) : null;
-  if (player) player.addEventListener("loadedmetadata", () => { player.currentTime = Math.max(0, r.body.audio.offsetS - 3); }, { once: true });
+  const src = r.body.audio ? `/api/audio/${encodeURIComponent(r.body.audio.capture)}` : "";
+  // preload metadata:一打开就读出长度并跳到那一刻(none 时按播放前一直是 0:00)
+  const player = src ? el("audio", { controls: true, preload: "metadata", src }) : null;
+  const failed = el("p", { class: "muted", hidden: true }, T.audioFailed);
+  let closed = false;
+  if (player) {
+    player.addEventListener("loadedmetadata", () => { player.currentTime = Math.max(0, r.body.audio.offsetS - 3); }, { once: true });
+    // 放不出来要说出来:登出了(401)就回登录页,别的情况在框里说一句(原来什么都不显示,看着就是 0:00)
+    player.addEventListener("error", async () => {
+      if (closed) return;
+      failed.hidden = false;
+      try {
+        const g = await fetch(src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
+        if (g.status === 401) { dlg.close(); me = null; showLogin(T.signedOut); }
+      } catch (_) { /* 网络断了:就是上面那句 */ }
+    }, { once: true });
+  }
+  // 电脑说引的是哪句就加粗那句;列表里没有那句(老的电脑、或者没给)就按时间差 1.5 秒内、或者文字一样来认
+  const sents = r.body.sentences || [];
+  const cited = r.body.cited && sents.some(s => s.ref === r.body.cited) ? r.body.cited : null;
+  const rows = sents.map(s => el("div", { class: "sent" + ((cited ? s.ref === cited : Math.abs(s.startMs - atMs) < 1500 || (hint && s.text === hint)) ? " hit" : "") },
+    el("span", { class: "t" }, fmtTime(s.startMs, false, true)), s.text));
   dlg.append(...el("div", {}, el("h2", {}, `${T.around} · ${fmtTime(atMs, true)}`),
-    player ? el("div", {}, el("div", { class: "muted" }, T.listen), player) : el("p", { class: "muted" }, T.noAudio),
-    (r.body.sentences || []).map(s => el("div", { class: "sent" + (Math.abs(s.startMs - atMs) < 1500 || (hint && s.text === hint) ? " hit" : "") },
-      el("span", { class: "t" }, fmtTime(s.startMs)), s.text)),
-    el("div", { class: "row" }, el("span", { class: "spacer" }), el("button", { on: { click: () => { if (player) player.pause(); dlg.close(); dlg.remove(); } } }, T.close))).childNodes);
+    player ? el("div", {}, el("div", { class: "muted" }, T.listen), player, failed) : el("p", { class: "muted" }, T.noAudio),
+    r.body.otherPhones ? el("p", { class: "muted" }, T.otherPhones(r.body.otherPhones)) : "",
+    el("div", { class: "sents" }, rows),
+    el("div", { class: "row" }, el("span", { class: "spacer" }), el("button", { on: { click: () => dlg.close() } }, T.close))).childNodes);
+  // 不管怎么关(按钮、Esc):停掉录音、拿掉对话框,免得关了还在后台响、越叠越多
+  dlg.addEventListener("close", () => { closed = true; if (player) { player.pause(); player.removeAttribute("src"); player.load(); } dlg.remove(); });
   document.body.append(dlg);
   dlg.showModal();
+  // 引的那句滚到列表中间;只滚列表,上面的播放器一直看得到
+  const hit = rows.find(x => x.classList.contains("hit"));
+  if (hit) hit.parentNode.scrollTop = hit.offsetTop - (hit.parentNode.clientHeight - hit.offsetHeight) / 2;
 }
 
 function showSignins(body) {

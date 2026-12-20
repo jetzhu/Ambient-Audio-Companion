@@ -202,11 +202,23 @@ The owner's controls:
 ```bash
 bash companion/link-service/install.sh admin people web <person>        # what is set (yes/no only, no secrets)
 bash companion/link-service/install.sh admin people web <person> off    # switch the person's web access off
+bash companion/link-service/install.sh admin people tz <person>         # the time zone the page uses for this person, and where it comes from
+bash companion/link-service/install.sh admin people tz <person> Asia/Shanghai   # fix it (an IANA name; checked against the system's zone list)
+bash companion/link-service/install.sh admin people tz <person> auto    # back to automatic
 ```
+
+The page shows times and groups notes into days in one time zone per person. Unless the owner fixes one, it is the zone of the
+phone that recorded the most over the last 30 days (counted back from that person's newest recording), so a person with two
+phones set to different zones doesn't see the page jump between them each time the other phone uploads. A fixed zone is kept
+in the person's archive on the PC. The setting changes only how the page shows and groups things: notes and daily digests are
+still written per day in each recording's own zone, and the calendar's digest mark follows those days. When the page's zone
+differs from the zone a digest's day was counted in, the day view says so above the digest.
 
 ### 4.1 Using the page
 
 - **Ask:** answers cite numbered sources. Click a source to see what was said around that moment, and listen while the audio is still kept.
+  "Around this moment" shows only the phone that recorded the cited line, and plays only that phone's audio; lines another phone of
+  the same person recorded at the same time are counted, not listed.
 - **Notes:** browse notes and daily digests by day.
 - **Phones:** your phones, and adding another one (§3.4).
 - **Sign-ins:** recent sign-ins, and the card for adding a passkey.
@@ -452,6 +464,8 @@ aac speech repass align --sample 20                 # checks that phone sentence
 | Email not arriving | `admin mail test <address>` prints the reason: connect, auth, refused or tls | Check host and port; use an app password; check the spam folder. |
 | "用通行密钥登录" is missing | Are you at `127.0.0.1`? | Open `http://localhost:8770`. |
 | Passkey not accepted | On the phone, is it still listed under 通行密钥, and was it added on this same address? | Add a new one (§4.3). |
+| "Around this moment" says the audio can't be played | `logs 100 frontdoor` for a "听录音失败" line: status, reason class and the first 8 characters of the recording's id | 404 `FileNotFoundError`/`NoAudio`: the PC has no audio file for it (not uploaded yet, or deleted). 410 `InvalidTag`: the file is there but can't be decrypted (damaged, or restored from a backup with another key). No line at all: the session had ended (signed-out requests are not logged); the page goes back to sign-in. |
+| The web page shows the wrong time zone | `admin people tz <person>` says which zone and where it comes from | `admin people tz <person> <zone>` to fix it; `auto` to go back. |
 | Phones' PC transcription does nothing; front door log shows `/v1/transcribe … → 503` | `aac speech status` | See the `reason` table in §6a. |
 | Services don't come back after a reboot | `status`: is "不登录也启动" yes? | `loginctl enable-linger "$USER"`. |
 

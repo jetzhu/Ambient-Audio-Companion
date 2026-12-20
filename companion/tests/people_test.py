@@ -217,6 +217,86 @@ def test_admin() -> None:
     check("没东西的也能去掉", rc == 0 and not (d / "people" / dad.id).exists())
 
 
+def test_tz() -> None:
+    """网页用的时区:主人能定(people tz),没定就是最近 30 天录得最多的那台手机的;另一台传上来一段翻不过来。"""
+    print("网页时区:主人定的、自动的")
+    from aac_companion.archive import valid_tz
+
+    d = Path(tempfile.mkdtemp(prefix="aac-people-tz-"))
+    reg = Registry(d, computer_name="测试电脑")
+    gm = reg.add_person("奶奶")
+    reg.add_person("没归档的")
+    home, _ = reg.add_device(gm.id, "国内的手机")
+    trip, _ = reg.add_device(gm.id, "美国的手机")
+    DAY = 86_400_000
+
+    def cap(cid, start, dur, tz):
+        return {"id": cid, "startTime": start, "endTime": start + dur, "durationMs": dur, "timeZone": tz, "hasAudio": False,
+                "segments": [{"startMs": 0, "endMs": 3_000, "text": "嗯", "language": "zh", "engine": "sherpa"}]}
+
+    a = Archive(d, gm.id)
+    check("没有录音:自动的没有", a.auto_tz_pick() is None and a.person_tz() == (None, "none"))
+    # 国内这台:前 20 天每天 2 小时;美国这台:最近 3 天每天 3 小时(总的少),最新一段录音是它的
+    a.put_captures(home.id, [cap(f"h{k}", T0 + k * DAY, 2 * 3_600_000, "Asia/Shanghai") for k in range(20)])
+    a.put_captures(trip.id, [cap(f"t{k}", T0 + (20 + k) * DAY, 3 * 3_600_000, "America/Los_Angeles") for k in range(3)])
+    check("自动:录得最多的那台(国内),不是最新一段的(美国)",
+          a.auto_tz_pick() == (home.id, "Asia/Shanghai") and a.person_tz() == ("Asia/Shanghai", "auto"))
+    a.put_captures(trip.id, [cap("t-new", T0 + 23 * DAY, 4 * 3_600_000, "America/Los_Angeles")])
+    check("美国那台又传上来一段:不翻", a.auto_tz() == "Asia/Shanghai")
+    # 国内那台换了时区(人搬了):用这台最新一段的时区
+    a.put_captures(home.id, [cap("h-moved", T0 + 23 * DAY + 5 * 3_600_000, 600_000, "Asia/Tokyo")])
+    check("录得最多的那台换了时区:跟着它最新一段", a.auto_tz() == "Asia/Tokyo")
+    # 30 天以前录的不算:再过 40 天,只有美国那台在录
+    a.put_captures(trip.id, [cap("t-later", T0 + 60 * DAY, 600_000, "America/New_York")])
+    check("30 天以前录的不算:只看最近 30 天", a.auto_tz_pick() == (trip.id, "America/New_York"))
+    a.close()
+
+    b = Archive(d, "tie")
+    b.put_captures("dev-b", [cap("b1", T0, 3_600_000, "Europe/London")])
+    b.put_captures("dev-a", [cap("a1", T0 + 3_600_000, 1_800_000, "Europe/Paris"), cap("a2", T0 + 5_400_000, 1_800_000, "Europe/Paris")])
+    check("一样久:总的段数多的那台", b.auto_tz_pick() == ("dev-a", "Europe/Paris"))
+    b.put_captures("dev-c", [cap("c1", T0 + 7_200_000, 1_800_000, "Europe/Berlin"), cap("c2", T0 + 9_000_000, 1_800_000, "Europe/Berlin")])
+    check("段数也一样:按设备编号", b.auto_tz_pick() == ("dev-a", "Europe/Paris"))
+    b.set_tz_setting("Asia/Kolkata")
+    check("主人定的:先用它", b.person_tz() == ("Asia/Kolkata", "set"))
+    try:
+        b.set_tz_setting("Mars/Base")
+        bad = False
+    except ValueError:
+        bad = True
+    check("不认识的时区不收,原来的不动", bad and b.tz_setting() == "Asia/Kolkata")
+    b.set_tz_setting(None)
+    check("回到自动", b.tz_setting() is None and b.person_tz() == ("Europe/Paris", "auto"))
+    b.close()
+    check("时区名:IANA 的才认", valid_tz("America/Los_Angeles") and valid_tz("UTC") and not valid_tz("localtime")
+          and not valid_tz("../etc/passwd") and not valid_tz("") and not valid_tz(None) and not valid_tz("asia/shanghai"))
+
+    env = {**os.environ, "AAC_COMPANION_DATA_DIR": str(d), "PYTHONIOENCODING": "utf-8"}
+
+    def run(*args: str) -> tuple[int, str]:
+        p = subprocess.run([sys.executable, "-m", "aac_companion", *args], cwd=ROOT, env=env, capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout + p.stderr
+
+    rc, out = run("people", "tz", "奶奶")
+    check("people tz:看,说是自动的、哪台手机", rc == 0 and "America/New_York" in out and "自动" in out and "美国的手机" in out)
+    rc, out = run("people", "tz", "奶奶", "Asia/Shanghai")
+    check("people tz <时区>:定下来", rc == 0 and "定好了" in out and "Asia/Shanghai(主人定的)" in out)
+    a = Archive(d, gm.id)
+    check("……存在这个人的归档里", a.tz_setting() == "Asia/Shanghai" and a.person_tz() == ("Asia/Shanghai", "set"))
+    a.close()
+    rc, out = run("people", "tz", "奶奶", "Asia/Shanghia")
+    check("拼错的时区:不收,原来的不动", rc == 2 and "不认识的时区" in out and Archive(d, gm.id).tz_setting() == "Asia/Shanghai")
+    rc, out = run("people", "tz", "奶奶", "auto")
+    check("people tz auto:回到自动", rc == 0 and "回到自动" in out and Archive(d, gm.id).tz_setting() is None)
+    rc, out = run("people", "tz", "谁")
+    check("没有这个成员", rc == 2 and "没有这个成员" in out)
+    rc, out = run("people", "tz", "没归档的", "UTC")
+    check("没有归档的:不建", rc == 2 and "还没有归档" in out and not Archives(d).exists(reg.find_person("没归档的").id))
+    rc, out = run("help")
+    check("帮助里有 people tz", "people tz <成员>" in out)
+
+
 def test_prune() -> None:
     print("前门:名单上没有了就关掉那份归档")
     d = Path(tempfile.mkdtemp(prefix="aac-people-"))
@@ -233,5 +313,6 @@ if __name__ == "__main__":
     test_erase()
     test_endpoints()
     test_admin()
+    test_tz()
     test_prune()
     print(f"✅ 成员离开测试全部通过({passed} 项)")

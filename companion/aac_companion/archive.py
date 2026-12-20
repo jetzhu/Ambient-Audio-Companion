@@ -39,6 +39,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -50,7 +51,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -150,6 +151,30 @@ FAIL_MAX = 6                                # 失败 6 次 → failed
 BACKOFF_MIN_MS, BACKOFF_MAX_MS = 60_000, 2 * 3_600_000
 TODO = ("pending", "running")
 PENDING_CACHE_S = 60.0                      # pending_speech_ms 的数留多久
+# 一段录音最长多久(around 找"盖住这一刻的录音"时只往回看这么远,不扫整张表)。手机切片最长 15 分钟 + 30 秒硬上限,留足余量
+LONGEST_CAPTURE_MS = 3_600_000
+AUTO_TZ_SPAN_MS = 30 * 86_400_000           # 自动时区:看最近 30 天哪台设备录得最久
+TZ_SETTING_KEY = "time_zone"                # meta 里主人定的时区
+
+
+@functools.lru_cache(maxsize=1)
+def _tz_names() -> frozenset:
+    # 要扫一遍时区目录,只扫一次。有的系统把 localtime(本机的设置)也算进去:它不是时区名,跟着这台电脑变
+    return frozenset(available_timezones()) - {"localtime", "posixrules"}
+
+
+def valid_tz(tz: str | None) -> bool:
+    """IANA 时区名(Asia/Shanghai 这种)。系统有时区表就只认表里的(不认 localtime、文件路径这些)。"""
+    if not tz or not isinstance(tz, str):
+        return False
+    try:
+        names = _tz_names()
+        if names:
+            return tz in names
+        ZoneInfo(tz)
+        return tz not in ("localtime", "posixrules")
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class ArchiveClosed(RuntimeError):
@@ -730,13 +755,6 @@ class Archive:
     def _drop_upload(self, cid: str):
         _unlink(self._part(cid))
         self.db.execute("DELETE FROM uploads WHERE capture_id=?", (cid,))
-
-    def capture_at(self, ms: int) -> dict | None:
-        """[ms] 那一刻落在哪段录音里(网页上听出处用):{id, startMs, endMs, hasAudio}。"""
-        with self.lock:
-            row = self.db.execute("SELECT id, start_ms, end_ms, audio_path FROM captures WHERE start_ms<=? AND end_ms>=? "
-                                  "ORDER BY start_ms DESC LIMIT 1", (ms, ms)).fetchone()
-        return None if not row else {"id": row[0], "startMs": row[1], "endMs": row[2], "hasAudio": bool(row[3])}
 
     def audio(self, capture_id: str) -> bytes | None:
         with self.lock:
@@ -1640,6 +1658,62 @@ class Archive:
         """最近一段录音的时区(问答"今天"按它算;请求里没带时区时用)。"""
         return self._tz_at(2**62)
 
+    def tz_at(self, ms: int) -> str | None:
+        """[ms] 那一刻(往前最近的一段录音)的时区。"""
+        with self.lock:
+            return self._tz_at(ms)
+
+    def tz_setting(self) -> str | None:
+        """主人给这个人定的时区(aac people tz <成员> <时区>);没定(自动)是 None。存在归档的 meta 里,跟着人走。"""
+        return self.meta(TZ_SETTING_KEY) or None
+
+    def set_tz_setting(self, tz: str | None) -> None:
+        """定时区;None 是回到自动。不认识的时区不收(ValueError)。"""
+        if tz is None:
+            with self.lock:
+                self.db.execute("DELETE FROM meta WHERE k=?", (TZ_SETTING_KEY,))
+            return
+        if not valid_tz(tz):
+            raise ValueError(f"不认识的时区:{tz}(要 IANA 的名字,比如 Asia/Shanghai、America/Los_Angeles)")
+        self.set_meta(TZ_SETTING_KEY, tz)
+
+    def auto_tz_pick(self, span_ms: int = AUTO_TZ_SPAN_MS) -> tuple[str | None, str] | None:
+        """没定时区时自动用的:(设备编号, 时区)。哪台设备:最近 [span_ms](从最新一段带时区的录音往回算)里
+        录得最久的那台(各段录音的长度加起来);一样久的,总共录的段数多的那台;再一样按设备编号。
+        时区用这台设备最新一段录音的。不用"最新一段录音的时区":同一个人两台手机设了不同时区时,
+        它跟着哪台刚传上来来回跳(差十几个小时);按设备 30 天的总量算,另一台传上来一段也翻不过来。"""
+        with self.lock:
+            last = self.db.execute("SELECT MAX(start_ms) FROM captures WHERE time_zone IS NOT NULL").fetchone()[0]
+            if last is None:
+                return None
+            rows = self.db.execute(
+                "SELECT device_id, SUM(MAX(end_ms - start_ms, 0)) FROM captures WHERE start_ms >= ? AND time_zone IS NOT NULL "
+                "GROUP BY device_id", (last - span_ms,)).fetchall()
+            if not rows:
+                return None
+            most = max(r[1] for r in rows)
+            tied = [r[0] for r in rows if r[1] == most]
+            if len(tied) > 1:        # 一样久(少见):看总共的段数,只数这几台
+                counts = {d: self.db.execute("SELECT COUNT(*) FROM captures WHERE device_id IS ?", (d,)).fetchone()[0] for d in tied}
+                tied.sort(key=lambda d: (-counts[d], d or ""))
+            dev = tied[0]
+            row = self.db.execute("SELECT time_zone FROM captures WHERE device_id IS ? AND time_zone IS NOT NULL "
+                                  "ORDER BY start_ms DESC LIMIT 1", (dev,)).fetchone()
+        return (dev, row[0]) if row else None
+
+    def auto_tz(self) -> str | None:
+        pick = self.auto_tz_pick()
+        return pick[1] if pick else None
+
+    def person_tz(self) -> tuple[str | None, str]:
+        """网页显示和"哪一天"按哪个时区算:(时区, 从哪来)。先看主人定的("set"),
+        再看自动的("auto",auto_tz_pick),再看最新一段录音的("latest");都没有是 (None, "none")。认不得的跳过。"""
+        for get, source in ((self.tz_setting, "set"), (self.auto_tz, "auto"), (self.latest_tz, "latest")):
+            tz = get()
+            if valid_tz(tz):
+                return tz, source
+        return None, "none"
+
     def _tz_at(self, ms: int) -> str | None:
         row = self.db.execute("SELECT time_zone FROM captures WHERE start_ms<=? ORDER BY start_ms DESC LIMIT 1", (ms,)).fetchone()
         return row[0] if row else None
@@ -1710,6 +1784,55 @@ class Archive:
                 if text:
                     out.append({"ref": f"{cid}:{a}", "startMs": abs0, "endMs": abs1, "text": text})
             return out
+
+    def around(self, ms: int, window_ms: int = 3 * 60_000, limit: int = 2000) -> dict:
+        """网页"前后的原话":[ms] 前后 [window_ms] 的话和能听的那段录音,只取说这句话的那台手机。
+        同一个人两台手机同时在录时,两边的话不掺在一起,录音也不拿另一台手机的(那是另一个地方的声音)。
+        哪台手机:离 [ms] 最近的那句话(不算空白段)所在的录音的手机(笔记、回答引用的就是一句话的开头,正好落在它上面);
+        一样近的,有音频的录音优先。附近没有话就看盖住 [ms] 的录音(有音频的优先)。
+        录音:这台手机盖住 [ms]、有音频的录音,接缝上取后一段;没有就是 None。
+        回 {sentences, audio: {capture, offsetS} | None, cited: 那句的 ref | None, otherPhones: 别的手机同一时间的句数}。"""
+        lo, hi = ms - window_ms, ms + window_ms
+        near_sql = ("SELECT c.device_id, s.capture_id, s.start_ms, s.body FROM segments s JOIN captures c ON c.id=s.capture_id "
+                    "WHERE s.abs_start_ms BETWEEN ? AND ? ORDER BY ABS(s.abs_start_ms-?), c.audio_path IS NULL, c.start_ms DESC")
+
+        def nearest_spoken(a: int, b: int):
+            # 按远近一句句看,跳过空白段:空白段留在表里是为了分段(笔记一段的开头可能就是它),网页上不列,
+            # 不能拿它定是哪台手机、当"引的那句"(不然加粗不到任何一行,两台手机时还可能挑错手机)
+            for row in self.db.execute(near_sql, (a, b, ms)):
+                if _best(self._dec(row[3], f"seg/{row[1]}/{row[2]}")).strip():
+                    return row
+            return None
+
+        with self.lock:
+            near = nearest_spoken(ms - 1500, ms + 1500)
+            # 盖住这一刻的录音:开始时刻只往回看一段录音最长的长度(走 captures_start 索引,不扫整张表);
+            # 同一刻盖住的只有几台手机各一段,LIMIT 只防万一。哪台手机在下面按设备挑
+            covering = self.db.execute(
+                "SELECT id, device_id, start_ms, end_ms FROM captures WHERE start_ms BETWEEN ? AND ? AND end_ms>=? "
+                "AND audio_path IS NOT NULL ORDER BY start_ms DESC LIMIT 64", (ms - LONGEST_CAPTURE_MS, ms, ms)).fetchall()
+            if near is not None:
+                dev = near[0]
+            elif covering:      # 1.5 秒内没有话:看盖住它的录音,再不行就看窗口里最近的一句
+                dev = covering[0][1]
+            else:
+                row = nearest_spoken(lo, hi)
+                dev = row[0] if row else None
+            cap = next((c for c in covering if c[1] == dev), None)
+            rows = self.db.execute(
+                "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.abs_end_ms, s.body, c.device_id IS ? FROM segments s "
+                "JOIN captures c ON c.id=s.capture_id WHERE s.abs_start_ms BETWEEN ? AND ? ORDER BY s.abs_start_ms, s.capture_id LIMIT ?",
+                (dev, lo, hi, limit)).fetchall()
+            out, others = [], 0
+            for cid, a, abs0, abs1, body, mine in rows:
+                text = _best(self._dec(body, f"seg/{cid}/{a}")).strip()
+                if text and mine:
+                    out.append({"ref": f"{cid}:{a}", "startMs": abs0, "endMs": abs1, "text": text})
+                elif text:
+                    others += 1
+        audio = {"capture": cap[0], "offsetS": (ms - cap[2]) / 1000} if cap else None
+        cited = f"{near[1]}:{near[2]}" if near is not None else None
+        return {"sentences": out, "audio": audio, "cited": cited, "otherPhones": others}
 
     def sentence(self, ref: str) -> dict | None:
         cid, _, a = ref.rpartition(":")
