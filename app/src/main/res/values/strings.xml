@@ -845,7 +845,7 @@
     <string name="conv_state_speaking">在说</string>
     <string name="conv_timeline_note">时间线照常在录。</string>
     <string name="conv_heard_by_sound">听到:%1$s(读音相近)</string>
-    <string name="conv_ended_no_speech">对话结束了:10 秒没人说话。</string>
+    <string name="conv_ended_no_speech">对话结束了:没人接着说话。要再问,叫一声唤醒词或点「开始对话」。</string>
     <string name="conv_ended_user">对话结束了。</string>
     <string name="conv_ended_recording">对话结束了:录音停了或暂停了。</string>
     <string name="conv_ended_forgotten">对话结束了:刚忘掉了一段。</string>

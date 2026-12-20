@@ -845,7 +845,7 @@
     <string name="conv_state_speaking">Speaking</string>
     <string name="conv_timeline_note">The timeline keeps recording.</string>
     <string name="conv_heard_by_sound">Heard: %1$s (sounds alike)</string>
-    <string name="conv_ended_no_speech">Conversation ended: nobody spoke for 10 seconds.</string>
+    <string name="conv_ended_no_speech">Conversation ended: nobody spoke. To ask again, say the wake word or tap Start conversation.</string>
     <string name="conv_ended_user">Conversation ended.</string>
     <string name="conv_ended_recording">Conversation ended: recording stopped or paused.</string>
     <string name="conv_ended_forgotten">Conversation ended: a span was just forgotten.</string>

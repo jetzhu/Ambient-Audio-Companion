@@ -37,8 +37,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 @OptIn(ExperimentalCoroutinesApi::class)
 object ConversationController {
     private const val TAG = "Conversation"
-    /** 开始以后、或者回答完以后,这么久没人说话就结束(jet 定的) */
+    /** 开始以后这么久没人说话就结束(jet 定的) */
     const val IDLE_END_MS = 10_000L
+    /** AAC 回答完以后这么久没人接着说就结束(jet 2026-12-20 从 10 秒改成 1 秒:要再问就再叫唤醒词) */
+    const val IDLE_AFTER_REPLY_MS = 1_000L
     /** 熄屏时一次对话最长(jet 定的) */
     const val SCREEN_OFF_MAX_MS = 10 * 60_000L
     /** 识别器这么久还没开始听,就不等了 */
@@ -183,6 +185,8 @@ object ConversationController {
         var ignoreSentences = !byHotWord
         val startedAt = System.currentTimeMillis()
         var idleSince = startedAt
+        // 没人说话多久就结束:刚开始 10 秒,回答完以后 1 秒
+        var idleLimit = IDLE_END_MS
         var screenOffMs = 0L
         var lastTick = startedAt
 
@@ -225,9 +229,10 @@ object ConversationController {
                     is Event.Speaking -> {
                         if (e.on && (thinking || answering)) _state.value = State.Speaking
                         if (!e.on && answering && !thinking) {
-                            // 这一轮念完了:10 秒的钟从最后一个样本播完起算
+                            // 这一轮念完了:结束的钟(回答完以后 1 秒)从最后一个样本播完起算
                             answering = false
                             idleSince = maxOf(SpeechOut.lastEndMs(), heardUpTo)
+                            idleLimit = IDLE_AFTER_REPLY_MS
                             backToListening()
                         }
                     }
@@ -354,6 +359,7 @@ object ConversationController {
                             _state.value = State.Speaking
                         } else {
                             idleSince = maxOf(heardUpTo, System.currentTimeMillis() - IDLE_LAG_GRACE_MS)
+                            idleLimit = IDLE_AFTER_REPLY_MS
                             backToListening()
                         }
                     }
@@ -366,8 +372,8 @@ object ConversationController {
                             if (now - startedAt >= RECOGNISER_WAIT_MS) { finishNow(sink, ticker, EndReason.NOT_RECORDING); return }
                             continue
                         }
-                        // 没人在说、不在想:识别器听到的 10 秒里没人说话,就结束
-                        if (!thinking && !answering && !collecting && !detector.started && heardUpTo - idleSince >= IDLE_END_MS) {
+                        // 没人在说、不在想:识别器听到的这段时间(开始后 10 秒、回答完 1 秒)里没人说话,就结束
+                        if (!thinking && !answering && !collecting && !detector.started && heardUpTo - idleSince >= idleLimit) {
                             finishNow(sink, ticker, EndReason.NO_SPEECH); return
                         }
                         // 识别器 30 秒没出一帧(卡住了):按墙钟结束
