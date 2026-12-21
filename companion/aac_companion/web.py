@@ -39,6 +39,7 @@ from cryptography.exceptions import InvalidTag
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from . import oggfix
 from . import recordtools as rt
 from . import timeresolve as tr
 from . import passkey as pk
@@ -101,6 +102,75 @@ class Challenge:
     source: str
     sid: str | None = None               # register:发起的那个会话
     at: float = field(default_factory=time.monotonic)
+
+
+class AudioCache:
+    """最近听的几段录音(解密并改好页时间以后的,oggfix.py),只在内存里、只放几分钟。
+    浏览器打开一段录音要发好几个分段请求(先探头、再取后面、拖动),每个都解密、改一遍太费;放一会儿就扔。
+    钥匙是 (成员, 录音编号, 存着的音频的 sha256):换了音频、忘掉了(sha256 没了)就对不上,旧的跟着扔掉。
+    "几分钟"不靠下一次有人听录音:放进去以后事件循环上有个定时器隔一会儿扫一遍,到点的扔掉,扔空了定时器就停。
+    忘掉一段、抹掉归档、成员没了时前门(server.py)叫 drop() 马上扔这个人的,不等到点。
+    事件循环里用(不跨线程),不用锁。"""
+
+    def __init__(self, entries: int = 4, ttl_s: float = 300.0, max_bytes: int = 64 << 20):
+        self.entries, self.ttl_s, self.max_bytes = entries, ttl_s, max_bytes
+        self.clock = time.monotonic
+        self.items: dict[tuple[str, str, str], tuple[float, bytes]] = {}   # 按放进去(用到)的先后
+        self.hits = self.misses = 0
+        self._timer: asyncio.TimerHandle | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _expire(self) -> None:
+        now = self.clock()
+        for k in [k for k, (at, _) in self.items.items() if now - at > self.ttl_s]:
+            del self.items[k]
+
+    def _arm(self) -> None:
+        """缓存里还有东西、又没有定时器:定一个(扫的间隔是放的时长的 1/5,最多多放一分钟)。不在事件循环里就不定。"""
+        if not self.items:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._timer is not None and self._loop is loop:
+            return                                  # 这个循环上已经定了(换了循环——只在测试里——旧的那个不会再响)
+        self._loop = loop
+        self._timer = loop.call_later(max(1.0, self.ttl_s / 5), self._tick)
+
+    def _tick(self) -> None:
+        self._timer = None
+        self._expire()
+        self._arm()
+
+    def drop(self, pid: str, cid: str | None = None) -> int:
+        """扔掉这个成员缓存着的录音(给了 cid 只扔那一段)。回扔了几段。"""
+        gone = [k for k in self.items if k[0] == pid and (cid is None or k[1] == cid)]
+        for k in gone:
+            del self.items[k]
+        return len(gone)
+
+    def get(self, pid: str, cid: str, sha: str | None) -> bytes | None:
+        self._expire()
+        for k in [k for k in self.items if k[0] == pid and k[1] == cid and k[2] != sha]:
+            del self.items[k]                       # 音频换了 / 忘掉了:旧的不留
+        got = self.items.pop((pid, cid, sha), None) if sha else None
+        if got is None:
+            self.misses += 1
+            return None
+        self.hits += 1
+        self.items[(pid, cid, sha)] = (self.clock(), got[1])   # 用到了:挪到最后、重新计时
+        return got[1]
+
+    def put(self, pid: str, cid: str, sha: str | None, blob: bytes) -> None:
+        self._expire()
+        if not sha or len(blob) > self.max_bytes:
+            return
+        self.items.pop((pid, cid, sha), None)
+        self.items[(pid, cid, sha)] = (self.clock(), blob)
+        while len(self.items) > self.entries or sum(len(b) for _, b in self.items.values()) > self.max_bytes:
+            del self.items[next(iter(self.items))]
+        self._arm()
 
 
 def server_config(app, port: int):
@@ -341,6 +411,8 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessions = sessions
     app.state.auth = auth
+    # 前门(server.py)忘掉 / 抹掉时要马上扔缓存着的录音:挂在前门的 state 上
+    audio_cache = app.state.audio_cache = st.audio_cache = AudioCache()
 
     def err(status: int, code: str, extra: dict | None = None) -> JSONResponse:
         return JSONResponse({"error": code, **(extra or {})}, status_code=status)
@@ -1028,13 +1100,38 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
 
     @app.post("/api/around")
     async def around(request: Request):
-        """出处那一刻前后 3 分钟的原话,和能不能听。"""
+        """出处那一刻前后 3 分钟的原话,和能不能听。
+        带 dir("prev" | "next")时是框里的"前一段 / 后一段":{captureId, dir} 或 {atMs, phone, dir},
+        回同一台手机紧挨着的那段录音(样子一样;archive.step)。只在登录的这个人自己的归档里找。"""
         s = current(request)
         if s is None:
             return err(401, "signed_out")
         if not archives.exists(s.pid):
             return err(404, "no_archive")
         o = await body(request)
+        direction = o.get("dir")
+        if direction is not None:
+            if direction not in ("prev", "next"):
+                return err(400, "bad_dir")
+            cid, at, phone = o.get("captureId"), None, None
+            if cid is not None:
+                if not isinstance(cid, str) or not (1 <= len(cid) <= 64 and all(c.isalnum() or c in "-_" for c in cid)):
+                    return err(400, "bad_capture")
+            else:
+                phone = o.get("phone")
+                if not isinstance(phone, str) or not (1 <= len(phone) <= 16 and phone.isalnum()):
+                    return err(400, "bad_phone")
+                try:
+                    at = int(o.get("atMs"))
+                except (TypeError, ValueError):
+                    return err(400, "bad_time")
+                if not -2**53 <= at <= 2**53:     # 太大的数 SQLite 放不下(会成 500)
+                    return err(400, "bad_time")
+            a = archives.get(s.pid)
+            try:
+                return await asyncio.to_thread(a.step, direction, cid, at, phone)
+            except LookupError as e:          # no_capture | no_phone | no_more
+                return err(404, str(e.args[0]))
         try:
             at = int(o.get("atMs"))
         except (TypeError, ValueError):
@@ -1062,14 +1159,24 @@ def create_web_app(main_app: FastAPI, port: int, auth: WebAuth | None = None) ->
             return failed(404, "BadId")
         if not archives.exists(s.pid):
             return failed(404, "NoArchive")
-        try:
-            blob = await asyncio.to_thread(archives.get(s.pid).audio, capture_id)
-        except OSError as e:                 # 记着有音频、文件却不在了(或者读不了)
-            return failed(404, type(e).__name__)
-        except (InvalidTag, ValueError) as e:     # 文件在、解不开(坏了,或者不是这把钥匙加密的):不会再好了
-            return failed(410, type(e).__name__)
+        a = archives.get(s.pid)
+        sha = await asyncio.to_thread(a.audio_sha256, capture_id)
+        blob = audio_cache.get(s.pid, capture_id, sha)
         if blob is None:
-            return failed(404, "NoAudio")
+            def load() -> bytes | None:
+                raw = a.audio(capture_id)
+                # 手机写的 Ogg 页时间是"包开始",Firefox 不认、一点都不放:给浏览器的这份改成"包结束"(oggfix.py)。
+                # 只改给出去的这份;存着的文件和它的 sha256 不动(手机同步要比对)。长度不变,分段取照旧
+                return None if raw is None else oggfix.fix_granules(raw)
+            try:
+                blob = await asyncio.to_thread(load)
+            except OSError as e:                 # 记着有音频、文件却不在了(或者读不了)
+                return failed(404, type(e).__name__)
+            except (InvalidTag, ValueError) as e:     # 文件在、解不开(坏了,或者不是这把钥匙加密的):不会再好了
+                return failed(410, type(e).__name__)
+            if blob is None:
+                return failed(404, "NoAudio")
+            audio_cache.put(s.pid, capture_id, sha, blob)
         total = len(blob)
         rng = request.headers.get("range") or ""
         if rng.startswith("bytes="):

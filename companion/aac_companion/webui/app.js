@@ -27,6 +27,9 @@ const T = ZH ? {
   uncited: "这个回答没写出处,不一定可靠。", noArchive: "这台电脑上没有你的归档。",
   sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "电脑上没有这一刻的录音(手机还没传上来,或者已经删了),文字还在。",
   audioFailed: "录音放不出来,关上再点一次试试。", otherPhones: n => `同一时间另一台手机还录到 ${n} 句,这里没列出。`,
+  earlier: "◀ 前一段", later: "后一段 ▶", recording: "录音", recSpan: s => `这段录音:${s}`, noEarlier: "这台手机前面没有录音了", noLater: "这台手机后面没有录音了",
+  gapBefore: g => `前面隔了 ${g}`, gapAfter: g => `后面隔了 ${g}`, gapMin: m => `${m} 分钟`, gapHour: (h, m) => m ? `${h} 小时 ${m} 分钟` : `${h} 小时`, gapDay: d => `${d} 天`,
+  navFailed: "没拿到那一段,稍后再试。", noAudioRec: "电脑上没有这段录音的声音(手机还没传上来,或者已经删了),文字还在。", noLines: "这段录音里没有转写出来的话。",
   digest: "这天的摘要", digestTz: z => `摘要按录音时的时区(${z})分日子,和下面的笔记差几个小时。`, noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
   kinds: { action: "待办", decision: "决定", person: "人物", fact: "事实" },
   events: { signin: "登录", signin_new_browser: "登录(新浏览器)", email_code_sent: "发了邮件验证码", passkey_added: "加了通行密钥", passkey_removed: "删了通行密钥", passkey_code: "手机给了确认码", phone_added: "加了手机", codes_set: "手机上换了一套抄写码", stepup: "再确认了一次", speech_policy_set: "网页上改了语音设置", signin_failed: "登录失败", code_used: "用了抄写码", paused: "试错太多,停了一会儿", signout_all: "所有浏览器登出" },
@@ -105,6 +108,9 @@ const T = ZH ? {
   uncited: "This answer cites no source and may not be reliable.", noArchive: "This computer keeps no archive for you.",
   sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "This computer has no audio of this moment (the phone has not uploaded it yet, or it was deleted); the text remains.",
   audioFailed: "The audio could not be played. Close this and try again.", otherPhones: n => `Another phone of yours recorded ${n} more lines at the same time; they are not listed here.`,
+  earlier: "◀ Earlier", later: "Later ▶", recording: "Recording", recSpan: s => `This recording: ${s}`, noEarlier: "No earlier recording from this phone", noLater: "No later recording from this phone",
+  gapBefore: g => `${g} gap before`, gapAfter: g => `${g} gap after`, gapMin: m => `${m} min`, gapHour: (h, m) => m ? `${h} h ${m} min` : `${h} h`, gapDay: d => d === 1 ? "1 day" : `${d} days`,
+  navFailed: "Could not load that recording; try again later.", noAudioRec: "This computer has no audio of this recording (the phone has not uploaded it yet, or it was deleted); the text remains.", noLines: "No transcribed lines in this recording.",
   digest: "Digest of the day", digestTz: z => `The digest counts days in the time zone of the recordings (${z}), so its day is a few hours off from the notes below.`, noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
   kinds: { action: "To-do", decision: "Decision", person: "Person", fact: "Fact" },
   events: { signin: "Signed in", signin_new_browser: "Signed in (new browser)", email_code_sent: "Email code sent", passkey_added: "Passkey added", passkey_removed: "Passkey removed", passkey_code: "Phone issued a confirmation code", phone_added: "Phone added", codes_set: "New written-down codes set on the phone", stepup: "Confirmed once more", speech_policy_set: "Changed speech settings on the web", signin_failed: "Failed sign-in", code_used: "Used a code", paused: "Paused after failures", signout_all: "Signed out everywhere" },
@@ -479,38 +485,124 @@ async function showDay(box, day) {
         i.owner ? el("span", { class: "muted" }, ` · ${i.owner}`) : "", i.due ? el("span", { class: "muted" }, ` · ${i.due}`) : "")))) : el("p", { class: "muted" }, T.noNotes)).childNodes);
 }
 
+// 录音的起止:同一天只写一次日期;长度为 0 的只写开头
+function fmtSpan(a, b) {
+  const x = fmtTime(a, true, true), y = fmtTime(b, true, true);
+  return b <= a ? x : x + "–" + (y.slice(0, 5) === x.slice(0, 5) ? y.slice(6) : y);
+}
+
+function fmtGap(ms) {
+  const m = Math.round(ms / 60_000);
+  if (m < 120) return T.gapMin(m);
+  if (m < 48 * 60) return T.gapHour(Math.floor(m / 60), m % 60);
+  return T.gapDay(Math.round(m / 1440));
+}
+
+// 出处框:那一刻前后的原话和录音。"前一段 / 后一段"在同一个框里换成同一台手机紧挨着的录音(不叠新框),
+// 点一句(在开着的这段录音里的)就从那句开始放
 async function openAround(atMs, hint) {
   const r = await api("/api/around", { atMs });
   const dlg = el("dialog");
-  const src = r.body.audio ? `/api/audio/${encodeURIComponent(r.body.audio.capture)}` : "";
-  // preload metadata:一打开就读出长度并跳到那一刻(none 时按播放前一直是 0:00)
-  const player = src ? el("audio", { controls: true, preload: "metadata", src }) : null;
-  const failed = el("p", { class: "muted", hidden: true }, T.audioFailed);
-  let closed = false;
-  if (player) {
-    player.addEventListener("loadedmetadata", () => { player.currentTime = Math.max(0, r.body.audio.offsetS - 3); }, { once: true });
-    // 放不出来要说出来:登出了(401)就回登录页,别的情况在框里说一句(原来什么都不显示,看着就是 0:00)
-    player.addEventListener("error", async () => {
-      if (closed) return;
-      failed.hidden = false;
-      try {
-        const g = await fetch(src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
-        if (g.status === 401) { dlg.close(); me = null; showLogin(T.signedOut); }
-      } catch (_) { /* 网络断了:就是上面那句 */ }
-    }, { once: true });
+  let view = null, player = null, closed = false, busy = false, first = true;
+  // 停掉现在的录音、拿掉来源(不然关了、换了还在后台下、在响)
+  const stop = () => { if (player) { const p = player; player = null; p.pause(); p.removeAttribute("src"); p.load(); } };
+  const top = el("div"), bottom = el("div");    // 按钮那一行不跟着换(换了焦点会丢,键盘用的人接不着按)
+  const earlier = el("button", { class: "plain", on: { click: () => go("prev") } }, T.earlier);
+  const later = el("button", { class: "plain", on: { click: () => go("next") } }, T.later);
+  const gapBefore = el("span", { class: "muted gap" }), gapAfter = el("span", { class: "muted gap" });
+  const navFailed = el("p", { class: "warn", hidden: true }, T.navFailed);
+  const closeBtn = el("button", { on: { click: () => dlg.close() } }, T.close);
+  const navRow = el("div", { class: "row aroundnav" }, earlier, gapBefore, el("span", { class: "spacer" }), gapAfter, later);
+
+  function render(v) {
+    stop();
+    view = v;
+    const a = v.audio, cap = v.capture;
+    const src = a ? `/api/audio/${encodeURIComponent(a.capture)}` : "";
+    // preload metadata:一打开就读出长度并跳到那一刻(none 时按播放前一直是 0:00)
+    const p = src ? el("audio", { controls: true, preload: "metadata", src }) : null;
+    const failed = el("p", { class: "muted", hidden: true }, T.audioFailed);
+    let wanted = null;                         // 还没读出长度时点了一句:读出来以后跳过去
+    const startAt = first && a ? Math.max(0, a.offsetS - 3) : 0;
+    if (p) {
+      player = p;
+      p.addEventListener("loadedmetadata", () => { p.currentTime = wanted !== null ? wanted : startAt; }, { once: true });
+      // 放不出来要说出来:登出了(401)就回登录页,别的情况在框里说一句(原来什么都不显示,看着就是 0:00)。
+      // 换过的、关了的那个播放器的错不算
+      p.addEventListener("error", async () => {
+        if (closed || player !== p) return;
+        failed.hidden = false;
+        try {
+          const g = await fetch(src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
+          if (g.status === 401) { dlg.close(); me = null; showLogin(T.signedOut); }
+        } catch (_) { /* 网络断了:就是上面那句 */ }
+      }, { once: true });
+    }
+    const seek = s => {
+      const t = Math.max(0, (s.startMs - cap.startMs) / 1000 - 1);
+      if (p.readyState >= 1) p.currentTime = t; else wanted = t;
+      p.play().catch(() => { /* 放不了:上面的 error 会说 */ });
+    };
+    // 电脑说引的是哪句就加粗那句;列表里没有那句(老的电脑、或者没给)就按时间差 1.5 秒内、或者文字一样来认(只在刚打开时)
+    const sents = v.sentences || [];
+    const cited = v.cited && sents.some(s => s.ref === v.cited) ? v.cited : null;
+    const rows = sents.map(s => {
+      const hit = cited ? s.ref === cited : first && (Math.abs(s.startMs - atMs) < 1500 || (hint && s.text === hint));
+      // 在开着的这段录音里的话点了能从那句放;前后多列的(别的录音里的)淡一点
+      const inRec = !!(p && cap && s.ref.slice(0, s.ref.lastIndexOf(":")) === a.capture);
+      const cls = "sent" + (hit ? " hit" : "") + (p && cap ? (inRec ? " seek" : " ctx") : "");
+      const attrs = { class: cls };
+      if (inRec) Object.assign(attrs, { tabindex: "0", role: "button", on: {
+        click: () => seek(s), keydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); seek(s); } } } });
+      return el("div", attrs, el("span", { class: "t" }, fmtTime(s.startMs, false, true)), s.text);
+    });
+    const title = first ? `${T.around} · ${fmtTime(atMs, true)}` : cap ? `${T.recording} · ${fmtSpan(cap.startMs, cap.endMs)}` : T.recording;
+    const box = el("div", { class: "sents" }, rows.length || first ? rows : el("p", { class: "muted" }, T.noLines));
+    top.replaceChildren(el("h2", {}, title),
+      first && cap ? el("p", { class: "muted" }, T.recSpan(fmtSpan(cap.startMs, cap.endMs))) : "",
+      p ? el("div", {}, el("div", { class: "muted" }, T.listen), p, failed) : el("p", { class: "muted" }, first ? T.noAudio : T.noAudioRec));
+    bottom.replaceChildren(v.otherPhones ? el("p", { class: "muted" }, T.otherPhones(v.otherPhones)) : "", box);
+    // 前一段 / 后一段:没有就灰掉;中间隔了一分钟以上就说隔了多久
+    earlier.disabled = !v.prev; later.disabled = !v.next;
+    earlier.title = v.prev ? fmtSpan(v.prev.startMs, v.prev.endMs) : T.noEarlier;
+    later.title = v.next ? fmtSpan(v.next.startMs, v.next.endMs) : T.noLater;
+    const gb = v.prev && cap ? cap.startMs - v.prev.endMs : 0, ga = v.next && cap ? v.next.startMs - cap.endMs : 0;
+    gapBefore.textContent = gb >= 60_000 ? T.gapBefore(fmtGap(gb)) : "";
+    gapAfter.textContent = ga >= 60_000 ? T.gapAfter(fmtGap(ga)) : "";
+    return rows;
   }
-  // 电脑说引的是哪句就加粗那句;列表里没有那句(老的电脑、或者没给)就按时间差 1.5 秒内、或者文字一样来认
-  const sents = r.body.sentences || [];
-  const cited = r.body.cited && sents.some(s => s.ref === r.body.cited) ? r.body.cited : null;
-  const rows = sents.map(s => el("div", { class: "sent" + ((cited ? s.ref === cited : Math.abs(s.startMs - atMs) < 1500 || (hint && s.text === hint)) ? " hit" : "") },
-    el("span", { class: "t" }, fmtTime(s.startMs, false, true)), s.text));
-  dlg.append(...el("div", {}, el("h2", {}, `${T.around} · ${fmtTime(atMs, true)}`),
-    player ? el("div", {}, el("div", { class: "muted" }, T.listen), player, failed) : el("p", { class: "muted" }, T.noAudio),
-    r.body.otherPhones ? el("p", { class: "muted" }, T.otherPhones(r.body.otherPhones)) : "",
-    el("div", { class: "sents" }, rows),
-    el("div", { class: "row" }, el("span", { class: "spacer" }), el("button", { on: { click: () => dlg.close() } }, T.close))).childNodes);
+
+  async function go(dir) {
+    if (busy || closed || !view || !(dir === "prev" ? view.prev : view.next)) return;
+    busy = true; navFailed.hidden = true;
+    if (player) player.pause();                // 先停住旧的;换成新的时再拿掉
+    let g;
+    try {
+      g = await api("/api/around", view.capture ? { captureId: view.capture.id, dir } : { atMs, phone: view.phone, dir });
+    } catch (e) {
+      busy = false;
+      // 登出了:已经回到登录页,关掉对话框。别的(断网、前门在重启,fetch 自己抛的):这段留着(停在原处),
+      // 说一声没拿到,前一段 / 后一段还能再点
+      if (e && e.message === "signed_out") { dlg.close(); return; }
+      if (!closed) navFailed.hidden = false;
+      return;
+    }
+    busy = false;
+    if (closed) return;
+    if (g.status === 200 && g.body && Array.isArray(g.body.sentences)) {
+      first = false;
+      render(g.body);
+    } else {
+      navFailed.hidden = false;
+    }
+    // 点的那个按钮灰掉了(到头了):焦点挪到另一个、或者"关上",键盘还能接着用
+    if ((dir === "prev" ? earlier : later).disabled) (!earlier.disabled ? earlier : !later.disabled ? later : closeBtn).focus();
+  }
+
+  const rows = render(r.body || {});
+  dlg.append(top, navRow, navFailed, bottom, el("div", { class: "row" }, el("span", { class: "spacer" }), closeBtn));
   // 不管怎么关(按钮、Esc):停掉录音、拿掉对话框,免得关了还在后台响、越叠越多
-  dlg.addEventListener("close", () => { closed = true; if (player) { player.pause(); player.removeAttribute("src"); player.load(); } dlg.remove(); });
+  dlg.addEventListener("close", () => { closed = true; stop(); dlg.remove(); });
   document.body.append(dlg);
   dlg.showModal();
   // 引的那句滚到列表中间;只滚列表,上面的播放器一直看得到

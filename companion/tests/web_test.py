@@ -921,6 +921,177 @@ def test_around_two_phones() -> None:
             root.removeHandler(grab)
 
 
+def test_audio_ogg_fix() -> None:
+    """手机写的 Ogg 页时间是"包开始"(Firefox 不放):/api/audio 给出去的是改成"包结束"的(oggfix.py),
+    分段取跟改好的那份对得上;存着的文件和 sha256 不动;最近听的几段在内存里放一会儿,分段请求不再解密、改一遍。"""
+    print("听录音:Ogg 页时间改对、分段取、缓存")
+    import hashlib
+
+    from fastapi.testclient import TestClient
+
+    from aac_companion import oggfix
+    from aac_companion.config import load
+    from aac_companion.household import Registry, http_token_of
+    from aac_companion.server import create_app
+    from aac_companion.web import WebSession, create_web_app
+    from tests.oggfix_test import pages_of, phone_file
+
+    os.environ["AAC_COMPANION_MODEL_UPSTREAM"] = "http://127.0.0.1:9"
+    os.environ["AAC_COMPANION_NOTES"] = "0"
+    os.environ.pop("AAC_COMPANION_MODEL_REMOTE", None)
+
+    class Auth:
+        def enabled(self, pid): return True
+        def gen(self, pid): return 0
+        def browser_valid(self, pid, bid): return True
+        def load(self, pid): return {"browsers": {"b": {"name": "t"}}, "codes": [], "log": [], "passkeys": {}}
+
+    d = Path(tempfile.mkdtemp(prefix="aac-web-ogg-"))
+    reg = Registry(d, computer_name="测试电脑")
+    gm = reg.add_person("奶奶")
+    _, k = reg.add_device(gm.id, "手机")
+    H = {"Authorization": f"Bearer {http_token_of(k)}"}
+    S = 60_000
+    phone = phone_file(3000, start_stamped=True, seed=11)        # 60 秒,手机那样"包开始"
+    good = phone_file(3000, start_stamped=False, seed=12)        # 本来就对的
+    junk = os.urandom(4000)                                      # 不是 Ogg 的
+    blobs = {"p1": phone, "p2": good, "p3": junk, "p4": phone_file(500, start_stamped=True, seed=13)}
+
+    with TestClient(create_app(load(d), registry=reg)) as c:
+        c.post("/v1/sync/hello", headers=H, json={"settings": {"archive": "full"}})
+        caps = [{"id": cid, "startTime": T0 + i * S, "endTime": T0 + (i + 1) * S, "durationMs": S, "timeZone": "Asia/Shanghai",
+                 "sampleRate": 16000, "bitrateBps": 64000, "hasAudio": True,
+                 "segments": [{"startMs": 0, "endMs": 4_000, "text": "一句", "language": "zh", "engine": "sherpa"}]}
+                for i, cid in enumerate(blobs)]
+        assert c.post("/v1/sync/captures", headers=H, json={"captures": caps}).status_code == 200
+        for cid, blob in blobs.items():
+            sha = hashlib.sha256(blob).hexdigest()
+            r = c.post(f"/v1/sync/audio?capture={cid}&offset=0&total={len(blob)}&sha256={sha}", headers=H, content=blob)
+            assert r.status_code == 200, r.text
+        arch = c.app.state.archives.get(gm.id)
+        web = create_web_app(c.app, 8770, auth=Auth())
+        web.state.sessions["sid"] = WebSession(gm.id, "b", 0, False)
+        w = TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid"})
+        cache = web.state.audio_cache
+
+        loads: list[str] = []
+        real_audio = arch.audio
+
+        def counted(cid):
+            loads.append(cid)
+            return real_audio(cid)
+        arch.audio = counted
+
+        fixed = oggfix.fix_granules(phone)
+        got = w.get("/api/audio/p1")
+        check("手机那样的文件:给出去的是改好的(长度不变、每页 CRC 都对、第一个音频页 granule 960)",
+              got.status_code == 200 and got.content == fixed and got.content != phone and len(got.content) == len(phone)
+              and all(p["crc_ok"] for p in pages_of(got.content)) and pages_of(got.content)[2]["gran"] == 960
+              and got.headers["content-type"] == "audio/ogg")
+        check("存着的那份没动:解出来还是手机传的,sha256 还是手机的",
+              real_audio("p1") == phone and arch.audio_sha256("p1") == hashlib.sha256(phone).hexdigest())
+        n = len(fixed)
+        for rng, (a_, b_) in (("bytes=100-4999", (100, 4999)), ("bytes=5000-", (5000, n - 1)), ("bytes=-500", (n - 500, n - 1)),
+                              (f"bytes=0-{n + 100}", (0, n - 1))):
+            r = w.get("/api/audio/p1", headers={"Range": rng})
+            check(f"分段取 {rng}:就是改好的那份的这一段", r.status_code == 206 and r.content == fixed[a_:b_ + 1]
+                  and r.headers["content-range"] == f"bytes {a_}-{b_}/{n}")
+        r = w.get("/api/audio/p1", headers={"Range": f"bytes={n}-"})
+        check("分段取超出末尾:416,总长是改好的那份的", r.status_code == 416 and r.headers["content-range"] == f"bytes */{n}")
+        check("一次打开好几个分段请求:只解密、改了一次(其余从缓存拿)", loads == ["p1"] and cache.misses == 1 and cache.hits == 5)
+
+        g = w.get("/api/audio/p2")
+        check("本来就对的文件:原样给", g.content == good)
+        j = w.get("/api/audio/p3", headers={"Range": "bytes=10-19"})
+        check("不是 Ogg 的:原样给(分段也是)", j.status_code == 206 and j.content == junk[10:20])
+        w.get("/api/audio/p4")
+        check("缓存最多 4 段:还都在", len(cache.items) == 4)
+        loads.clear()
+        w.get("/api/audio/p1", headers={"Range": "bytes=0-9"})
+        check("缓存里有的:不再解密", loads == [])
+
+        t = [time.monotonic()]
+        cache.clock = lambda: t[0]
+        cache.items = {key: (t[0], blob) for key, (_, blob) in cache.items.items()}
+        t[0] += cache.ttl_s + 1
+        r = w.get("/api/audio/p1", headers={"Range": "bytes=0-9"})
+        check("放了 5 分钟以上的:扔掉,重新解密、改", loads == ["p1"] and r.content == fixed[:10] and len(cache.items) == 1)
+
+        # 第五段:最早用的那段挤出去
+        loads.clear()
+        for cid in ("p2", "p3", "p4"):
+            w.get(f"/api/audio/{cid}")
+        caps5 = [{"id": "p5", "startTime": T0 + 10 * S, "endTime": T0 + 11 * S, "durationMs": S, "timeZone": "Asia/Shanghai",
+                  "sampleRate": 16000, "bitrateBps": 64000, "hasAudio": True, "segments": []}]
+        assert c.post("/v1/sync/captures", headers=H, json={"captures": caps5}).status_code == 200
+        b5 = phone_file(100, start_stamped=True, seed=14)
+        c.post(f"/v1/sync/audio?capture=p5&offset=0&total={len(b5)}&sha256={hashlib.sha256(b5).hexdigest()}", headers=H, content=b5)
+        w.get("/api/audio/p5")
+        check("满 4 段再来一段:最早用的(p1)挤出去", len(cache.items) == 4 and not any(k_[1] == "p1" for k_ in cache.items))
+
+        # 忘掉了:sha256 没了,缓存里那份跟着扔,回 404(不能再从内存里放出来)
+        res = arch.forget([{"id": "fg-p5", "startMs": T0 + 10 * S, "endMs": T0 + 11 * S, "createdAt": 1}])
+        r = w.get("/api/audio/p5", headers={"Range": "bytes=0-9"})
+        check("忘掉的那段:404,缓存里的也扔了", res == ["fg-p5"] and r.status_code == 404
+              and not any(k_[1] == "p5" for k_ in cache.items))
+
+        # 忘掉经前门(手机同步):不等下一次有人听,这个人缓存着的录音马上全扔
+        check("前门的 state 上挂着同一个缓存", c.app.state.audio_cache is cache)
+        w.get("/api/audio/p2")
+        w.get("/api/audio/p3")
+        n_before = sum(1 for k_ in cache.items if k_[0] == gm.id)
+        r = c.post("/v1/sync/forget", headers=H,
+                   json={"spans": [{"id": "fg-p4", "startMs": T0 + 3 * S, "endMs": T0 + 4 * S, "createdAt": 2}]})
+        check("经前门忘掉一段:没有人再听,缓存里这个人的录音也马上没了",
+              r.status_code == 200 and n_before >= 2 and not any(k_[0] == gm.id for k_ in cache.items))
+        w.get("/api/audio/p2")
+        check("没忘掉的照样能听(重新解密、放进缓存)", any(k_[1] == "p2" for k_ in cache.items))
+
+        before = cache.hits
+        w2 = TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "nope"})
+        check("没登录:401,碰不到缓存", w2.get("/api/audio/p2").status_code == 401 and cache.hits == before)
+        # 另一个成员问同一个录音编号:缓存按成员分开,拿不到奶奶的
+        gp = reg.add_person("爷爷")
+        _, kg = reg.add_device(gp.id, "爷爷的手机")
+        c.post("/v1/sync/hello", headers={"Authorization": f"Bearer {http_token_of(kg)}"}, json={"settings": {"archive": "full"}})
+        web.state.sessions["sid2"] = WebSession(gp.id, "b", 0, False)
+        w3 = TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid2"})
+        check("另一个成员问奶奶缓存着的录音编号:404,拿不到", w3.get("/api/audio/p2").status_code == 404 and cache.hits == before)
+        arch.audio = real_audio
+
+        # 抹掉归档经前门:缓存里这个人的马上扔,别人的不动
+        cache.put(gp.id, "x1", "s" * 64, b"grandpa")
+        w.get("/api/audio/p2")
+        r = c.post("/v1/archive/erase", headers=H, json={"confirm": "erase-my-archive"})
+        check("抹掉归档:这个人缓存着的录音马上没了,别的成员的还在",
+              r.status_code == 200 and not any(k_[0] == gm.id for k_ in cache.items)
+              and any(k_[0] == gp.id for k_ in cache.items))
+
+    # 到点的不靠下一次请求:事件循环上的定时器扫掉
+    import asyncio
+
+    from aac_companion.web import AudioCache
+
+    async def timed() -> tuple[bool, bool, bool, int]:
+        ac = AudioCache(ttl_s=0.5)
+        ac.put("p", "c", "s" * 64, b"x" * 10)
+        armed = ac._timer is not None
+        await asyncio.sleep(1.3)                          # 定时器 1 秒一扫;放的时长 0.5 秒
+        gone = not ac.items
+        idle = ac._timer is None                          # 扔空了:定时器停了,不空转
+        ac.put("p", "c", "s" * 64, b"y")
+        ac.put("p", "d", "t" * 64, b"z")
+        ac.put("q", "c", "u" * 64, b"w")
+        n = ac.drop("p")
+        return armed, gone, idle, n * 10 + len(ac.items)
+    armed, gone, idle, n = asyncio.run(timed())
+    check("放进去就定了扫的定时器;到点没人听也扔掉;扔空了定时器停", armed and gone and idle)
+    check("drop(成员):只扔这个人的", n == 21)
+    ac = AudioCache()
+    ac.put("p", "c", "s" * 64, b"x")
+    check("不在事件循环里(比如命令行):照样能放,不定定时器", ac._timer is None and len(ac.items) == 1)
+
+
 def test_around_bounds() -> None:
     """around 找"盖住这一刻的录音"只往回看 LONGEST_CAPTURE_MS(走索引);接缝上、长切片里照样找得到。"""
     print("前后的原话:找录音只看有限的一段")
@@ -981,10 +1152,220 @@ def test_around_bounds() -> None:
     a.close()
 
 
+def test_around_nav() -> None:
+    """出处框的"前一段 / 后一段":同一台手机紧挨着的录音(两台手机同时在录也不串),中间隔了多久、到头了、
+    长度为 0 / 没话没声音的跳过、只能看自己的归档。"""
+    print("前后的原话:前一段 / 后一段")
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from aac_companion.config import load
+    from aac_companion.household import Registry, http_token_of
+    from aac_companion.server import create_app
+    from aac_companion.web import WebSession, create_web_app
+
+    os.environ["AAC_COMPANION_MODEL_UPSTREAM"] = "http://127.0.0.1:9"
+    os.environ["AAC_COMPANION_NOTES"] = "0"
+    os.environ.pop("AAC_COMPANION_MODEL_REMOTE", None)
+
+    class Auth:
+        def enabled(self, pid): return True
+        def gen(self, pid): return 0
+        def browser_valid(self, pid, bid): return True
+        def load(self, pid): return {"browsers": {"b": {"name": "t"}}, "codes": [], "log": [], "passkeys": {}}
+
+    d = Path(tempfile.mkdtemp(prefix="aac-web-nav-"))
+    reg = Registry(d, computer_name="测试电脑")
+    gm = reg.add_person("奶奶")
+    da, ka = reg.add_device(gm.id, "国内的手机")
+    db_, kb = reg.add_device(gm.id, "美国的手机")
+    A = {"Authorization": f"Bearer {http_token_of(ka)}"}
+    B = {"Authorization": f"Bearer {http_token_of(kb)}"}
+    S = 210_000
+    GAP = 25 * 60_000
+
+    def cap(cid, start, dur, starts, tag, has_audio=True, text=None):
+        segs = [{"startMs": t, "endMs": t + 4_000, "text": text if text is not None else f"{tag}{t // 1000}", "language": "zh",
+                 "engine": "sherpa"} for t in starts]
+        return {"id": cid, "startTime": start, "endTime": start + dur, "durationMs": dur, "timeZone": "Asia/Shanghai",
+                "sampleRate": 16000, "bitrateBps": 64000, "hasAudio": has_audio, "segments": segs}
+
+    every10 = list(range(0, S, 10_000))
+    # 国内这台:a0、a1 首尾相接;a1 开头一段长度为 0、没音频的 az(话在 a1 里,翻页跳过);
+    # a1 后面一段没话没音频的 ae、一段只有空白段的 ab(都跳过);隔 25 分钟 a2;几小时后 a3(音频没传上来,文字在:要停);
+    # 再过几小时 an(没音频、一句话,前后都没别的录音盖着)
+    A2 = T0 + 2 * S + GAP
+    A3 = T0 + 5 * 3_600_000
+    AN = T0 + 10 * 3_600_000
+    ca = [cap("a0", T0, S, every10, "甲0-"), cap("a1", T0 + S, S, every10, "甲1-"),
+          cap("az", T0 + S, 0, [0, 15_000, 30_000], "甲零-", has_audio=False),
+          cap("ae", T0 + 2 * S + 60_000, 60_000, [], "", has_audio=False),
+          cap("ab", T0 + 2 * S + 130_000, 60_000, [0, 20_000], "", has_audio=False, text="  "),
+          cap("a2", A2, S, every10, "甲2-"), cap("a3", A3, 60_000, [0, 30_000], "甲3-", has_audio=False),
+          cap("an", AN, 60_000, [0], "甲n-", has_audio=False)]
+    # 美国这台:和国内这台错开 105 秒、同时在录
+    cb = [cap("b1", T0 + 105_000, S, every10, "乙1-"), cap("b2", T0 + 105_000 + S, S, every10, "乙2-")]
+    with TestClient(create_app(load(d), registry=reg)) as c:
+        for h in (A, B):
+            c.post("/v1/sync/hello", headers=h, json={"settings": {"archive": "full"}})
+        assert c.post("/v1/sync/captures", headers=A, json={"captures": ca}).status_code == 200
+        assert c.post("/v1/sync/captures", headers=B, json={"captures": cb}).status_code == 200
+        for cid in ("a0", "a1", "a2", "b1", "b2"):
+            blob = os.urandom(2000)
+            sha = hashlib.sha256(blob).hexdigest()
+            r = c.post(f"/v1/sync/audio?capture={cid}&offset=0&total={len(blob)}&sha256={sha}",
+                       headers=A if cid.startswith("a") else B, content=blob)
+            assert r.status_code == 200, r.text
+
+        web = create_web_app(c.app, 8770, auth=Auth())
+        web.state.sessions["sid"] = WebSession(gm.id, "b", 0, False)
+        w = TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid"})
+        X = {"X-AAC": "1"}
+
+        def post(o):
+            return w.post("/api/around", headers=X, json=o)
+
+        def step(cid, dr):
+            return post({"captureId": cid, "dir": dr}).json()
+
+        def who(r):
+            return {s["text"][0] for s in r["sentences"]}
+
+        def span(cid):
+            x = next(x for x in ca + cb if x["id"] == cid)
+            return {"id": cid, "startMs": x["startTime"], "endMs": x["endTime"], "hasAudio": cid in ("a0", "a1", "a2", "b1", "b2")}
+
+        r = post({"atMs": T0 + 150_000}).json()
+        check("打开:现在这段是 a0(起止、有音频),前面没有(第一段),后面是 a1",
+              r["capture"] == span("a0") and r["prev"] is None and r["next"] == span("a1") and r["cited"] == "a0:150000")
+        pa = r["phone"]
+        check("认手机用的是 8 位哈希,不是设备编号", isinstance(pa, str) and len(pa) == 8 and pa not in da.id
+              and da.id[:8] != pa and all(ch in "0123456789abcdef" for ch in pa))
+        r1 = step("a0", "next")
+        sm = [s["startMs"] for s in r1["sentences"]]
+        check("后一段:a1,从 0 秒放,没有引的那句", r1["capture"] == span("a1") and r1["audio"] == {"capture": "a1", "offsetS": 0.0}
+              and r1["cited"] is None and r1["phone"] == pa)
+        check("后一段的话:只有这台手机的,a1 前后各 30 秒(含 a0 末尾、长度为 0 那段的话),按时间",
+              who(r1) == {"甲"} and min(sm) >= T0 + S - 30_000 and max(sm) <= T0 + 2 * S + 30_000 and sm == sorted(sm)
+              and any(s["text"].startswith("甲0-") for s in r1["sentences"]) and any(s["text"].startswith("甲零-") for s in r1["sentences"])
+              and sum(s["ref"].startswith("a1:") for s in r1["sentences"]) == len(every10))
+        check("另一台手机同一段时间的只给句数", r1["otherPhones"] > 0)
+        check("a1 的前一段是 a0;后一段跳过没话没音频的、只有空白段的,是隔了 25 分钟的 a2",
+              r1["prev"] == span("a0") and r1["next"] == span("a2") and r1["next"]["startMs"] - r1["capture"]["endMs"] == GAP)
+        r2 = step("a1", "next")
+        check("再往后:a2,前一段 a1(跳过 ab、ae),后一段 a3(没音频但有话:停)",
+              r2["capture"] == span("a2") and r2["prev"] == span("a1") and r2["next"] == span("a3") and who(r2) == {"甲"}
+              and r2["otherPhones"] == 0)
+        r3 = step("a2", "next")
+        check("a3 没音频:audio 为空,文字照列", r3["capture"] == span("a3") and r3["audio"] is None
+              and [s["text"] for s in r3["sentences"]] == ["甲3-0", "甲3-30"] and r3["next"] == {**span("an"), "hasAudio": False})
+        rn = step("a3", "next")
+        check("最后一段:后面没有了", rn["capture"]["id"] == "an" and rn["next"] is None and rn["prev"]["id"] == "a3")
+        e = post({"captureId": "an", "dir": "next"})
+        check("最后一段再往后:404 no_more", e.status_code == 404 and e.json()["error"] == "no_more")
+        e = post({"captureId": "a0", "dir": "prev"})
+        check("第一段再往前:404 no_more", e.status_code == 404 and e.json()["error"] == "no_more")
+        check("往前:a2 → a1(跳过 ab、ae、az),a1 → a0", step("a2", "prev")["capture"] == span("a1")
+              and step("a1", "prev")["capture"] == span("a0"))
+        check("从长度为 0 的 az 往前、往后:a0 / a2(和 a1 一样排在同一时刻、编号在后)",
+              step("az", "prev")["capture"]["id"] == "a1" and step("az", "next")["capture"]["id"] == "a2")
+
+        # 另一台手机:自己一条链,不串到国内这台
+        rb = post({"atMs": T0 + 105_000 + 50_000}).json()
+        check("引美国那台:现在这段 b1,后一段 b2,前面没有;phone 和国内那台不一样",
+              rb["capture"] == span("b1") and rb["next"] == span("b2") and rb["prev"] is None and rb["phone"] != pa)
+        rb2 = step("b1", "next")
+        check("美国那台的后一段:b2,只列它的话", rb2["capture"] == span("b2") and who(rb2) == {"乙"} and rb2["otherPhones"] > 0
+              and rb2["next"] is None)
+        check("美国那台最后一段:不会翻到国内那台", post({"captureId": "b2", "dir": "next"}).status_code == 404)
+
+        # 这一刻没有录音盖着:按时刻 + phone 翻
+        rg = post({"atMs": AN + 20_000}).json()
+        check("这一刻没有录音盖着(离最近一句 20 秒):现在这段为空,前一段是 an,后面没有",
+              rg["capture"] is None and rg["audio"] is None and rg["phone"] == pa and rg["prev"]["id"] == "an" and rg["next"] is None)
+        rp = post({"atMs": AN + 20_000, "phone": pa, "dir": "prev"}).json()
+        check("按时刻 + phone 往前:an", rp["capture"]["id"] == "an" and rp["audio"] is None)
+        mid = T0 + 2 * S + 110_000                   # a1 和 a2 中间(ae 在它前面,ab 在它后面)
+        check("按时刻 + phone:往后 a2、往前 a1(没话没音频的跳过)",
+              post({"atMs": mid, "phone": pa, "dir": "next"}).json()["capture"]["id"] == "a2"
+              and post({"atMs": mid, "phone": pa, "dir": "prev"}).json()["capture"]["id"] == "a1")
+        rq = post({"atMs": T0 + 60 * 3_600_000}).json()
+        check("附近一句话都没有:没有 phone、没有前后", rq["phone"] is None and rq["prev"] is None and rq["next"] is None
+              and rq["capture"] is None and rq["sentences"] == [])
+
+        # 不对的请求
+        bad = {"dir 不对": ({"captureId": "a0", "dir": "up"}, 400, "bad_dir"),
+               "录音编号有怪字": ({"captureId": "a0/../x", "dir": "next"}, 400, "bad_capture"),
+               "录音编号太长": ({"captureId": "a" * 65, "dir": "next"}, 400, "bad_capture"),
+               "没有 phone": ({"atMs": T0, "dir": "next"}, 400, "bad_phone"),
+               "时刻不是数": ({"atMs": "x", "phone": pa, "dir": "next"}, 400, "bad_time"),
+               "时刻太大": ({"atMs": 10 ** 30, "phone": pa, "dir": "next"}, 400, "bad_time"),
+               "没有这段录音": ({"captureId": "nope", "dir": "next"}, 404, "no_capture"),
+               "没有这台手机": ({"atMs": T0, "phone": "00000000", "dir": "next"}, 404, "no_phone")}
+        for what, (o, code, why) in bad.items():
+            e = post(o)
+            check(f"{what}:{code} {why}", e.status_code == code and e.json().get("error") == why)
+
+        # 只能看自己的归档
+        w0 = TestClient(web, base_url=f"http://{HOST}")
+        check("没登录:401", w0.post("/api/around", headers=X, json={"captureId": "a0", "dir": "next"}).status_code == 401)
+        gp = reg.add_person("爷爷")
+        _, kg = reg.add_device(gp.id, "爷爷的手机")
+        c.post("/v1/sync/hello", headers={"Authorization": f"Bearer {http_token_of(kg)}"}, json={"settings": {"archive": "full"}})
+        web.state.sessions["sid2"] = WebSession(gp.id, "b", 0, False)
+        w3 = TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid2"})
+        e1 = w3.post("/api/around", headers=X, json={"captureId": "a0", "dir": "next"})
+        e2 = w3.post("/api/around", headers=X, json={"atMs": T0, "phone": pa, "dir": "next"})
+        check("另一个成员拿奶奶的录音编号、手机:404,看不到", e1.status_code == 404 and e1.json()["error"] == "no_capture"
+              and e2.status_code == 404 and e2.json()["error"] == "no_phone")
+
+        # 翻页在线程里做:归档的锁被占着时,别的请求照样马上回
+        arch = c.app.state.archives.get(gm.id)
+        with TestClient(web, base_url=f"http://{HOST}", cookies={"aac_s": "sid"}) as wl:
+            held, res = threading.Event(), {}
+
+            def hold():
+                with arch.lock:
+                    held.set()
+                    time.sleep(1.0)
+            holder = threading.Thread(target=hold)
+            holder.start()
+            held.wait()
+            req = threading.Thread(target=lambda: res.update(r=wl.post("/api/around", headers=X, json={"captureId": "a0", "dir": "next"})))
+            req.start()
+            time.sleep(0.2)
+            t0 = time.monotonic()
+            page_ok = wl.get("/").status_code == 200
+            dt = time.monotonic() - t0
+            req.join()
+            holder.join()
+            check(f"翻页等归档的锁时,别的请求照样马上回({dt:.2f} 秒)", page_ok and dt < 0.5 and res["r"].status_code == 200)
+
+        plans = []
+        for q, args in (("SELECT id, start_ms, end_ms, audio_path IS NOT NULL FROM captures WHERE device_id IS ? AND start_ms <= ? "
+                         "AND (start_ms < ? OR id < ?) ORDER BY start_ms DESC, id DESC LIMIT ?", ("d", 1, 1, "x", 64)),
+                        ("SELECT id, start_ms, end_ms, audio_path IS NOT NULL FROM captures WHERE device_id IS ? AND start_ms >= ? "
+                         "ORDER BY start_ms, id LIMIT ?", ("d", 1, 64)),
+                        ("SELECT MIN(device_id) FROM captures WHERE device_id > ?", ("d",))):
+            plans.append(" ".join(str(x) for x in arch.db.execute("EXPLAIN QUERY PLAN " + q, args).fetchall()))
+        check("找前一段 / 后一段、认手机都走 captures_dev_start 索引(不扫表、不另外排序)",
+              all("captures_dev_start" in p and "SEARCH" in p and "TEMP B-TREE" not in p for p in plans))
+
+        # 连着一大串空的(没话没音频)也找得到后面那段,只是不会无限地找
+        from aac_companion import archive as archmod
+        filler = [cap(f"f{k:04d}", A3 + 120_000 + k * 1_000, 500, [], "", has_audio=False) for k in range(archmod.AROUND_SCAN_BATCH * 2 + 5)]
+        arch.put_captures(da.id, filler)
+        check("a3 后面隔着 130 多段空的:后一段还是 an", step("a3", "next")["capture"]["id"] == "an"
+              and step("an", "prev")["capture"]["id"] == "a3")
+
+
 def main() -> None:
     test_units()
     test_around_two_phones()
+    test_audio_ogg_fix()
     test_around_bounds()
+    test_around_nav()
     test_web()
     test_email()
     test_passkey()

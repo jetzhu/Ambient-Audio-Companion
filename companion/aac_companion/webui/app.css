@@ -63,3 +63,11 @@ table.engines tr.ref td { font-style: italic; }
 .zone-all-t { color: #2f9e44; } .zone-partial-t { color: #e8590c; }
 tr.rtfline td { color: var(--accent); font-size: .82rem; font-weight: 600; text-align: center; border-bottom: 2px dashed var(--accent); padding: 6px; }
 button.small { padding: 2px 8px; font-size: .82rem; margin-top: 4px; }
+
+/* 出处框:前一段 / 后一段,点一句从那句放 */
+.aroundnav { margin-top: 4px; }
+.aroundnav .gap { font-size: .82rem; }
+.sent.ctx { color: var(--muted); }
+.sent.seek { cursor: pointer; border-radius: 4px; }
+.sent.seek:hover .t { color: var(--accent); }
+.sent.seek:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

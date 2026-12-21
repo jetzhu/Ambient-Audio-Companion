@@ -140,6 +140,14 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
     ask_sessions = AskSessions()
     webauth = WebAuth(cfg.data_dir)
     phone_pairs = pp.PairBook()
+
+    def _drop_audio(pid: str) -> None:
+        """网页那边缓存着的这个人的录音(解密了的,web.AudioCache)马上扔掉:忘掉、抹掉、人没了以后不能还留在内存里。
+        网页没开(没有缓存)就什么都不做。"""
+        cache = getattr(app.state, "audio_cache", None)
+        if cache is not None:
+            cache.drop(pid)
+
     # 前门重启前开的门票:申请簿在内存里,已经没了,门票跟着作废
     for d in list(registry.devices.values()):
         if d.kind == KIND_TICKET and d.revoked is None:
@@ -209,6 +217,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
                         await repass.drop_person(pid)       # 先停重转,再关归档(C5)
                     for pid in await asyncio.to_thread(archives.prune, set(registry.people)):
                         ask_sessions.drop(pid)
+                        _drop_audio(pid)
                         webauth.forget_person(pid)
                         log.info("名单上没有了的成员:关掉了 ta 的归档(编号 %s)", pid[:8])
                 except Exception as e:  # noqa: BLE001
@@ -453,6 +462,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
         finally:
             repass.unblock(who[1].id)
         ask_sessions.drop(who[1].id)
+        _drop_audio(who[1].id)
         if stats is None:
             log.info("抹掉归档:「%s」在这台电脑上没有归档(%s)", who[1].name, who[0].name)
             return {"erased": False, "existed": False}
@@ -468,6 +478,7 @@ def create_app(cfg: Config, force_pair_window: bool = False, pair_person: str | 
             return {"applied": [_span_id(sp) for sp in spans]}
         done = await asyncio.to_thread(archives.get(who[1].id).forget, spans)
         ask_sessions.drop(who[1].id)
+        _drop_audio(who[1].id)
         log.info("同步:忘掉 %d 段(%s)", len(done), who[0].name)
         notes_worker.kick()
         return {"applied": done}

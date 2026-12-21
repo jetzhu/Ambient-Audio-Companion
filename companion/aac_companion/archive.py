@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS captures (
   text_received_at INTEGER, audio_received_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS captures_start ON captures(start_ms);
+CREATE INDEX IF NOT EXISTS captures_dev_start ON captures(device_id, start_ms, id);   -- 网页"前一段 / 后一段":同一台手机按时间找
 CREATE TABLE IF NOT EXISTS segments (
   capture_id TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
   abs_start_ms INTEGER NOT NULL, abs_end_ms INTEGER NOT NULL,
@@ -153,6 +154,9 @@ TODO = ("pending", "running")
 PENDING_CACHE_S = 60.0                      # pending_speech_ms 的数留多久
 # 一段录音最长多久(around 找"盖住这一刻的录音"时只往回看这么远,不扫整张表)。手机切片最长 15 分钟 + 30 秒硬上限,留足余量
 LONGEST_CAPTURE_MS = 3_600_000
+AROUND_PAD_MS = 30_000                      # 网页翻到前一段 / 后一段录音时,列表在这段录音前后再多列多久(同一台手机的)
+AROUND_SCAN_BATCH = 64                      # 找前一段 / 后一段时一次看几段录音(没声音、没话的跳过)
+AROUND_SCAN_MAX = 16                        # 最多看几批(连着 1000 来段都是空的就当没有了)
 AUTO_TZ_SPAN_MS = 30 * 86_400_000           # 自动时区:看最近 30 天哪台设备录得最久
 TZ_SETTING_KEY = "time_zone"                # meta 里主人定的时区
 
@@ -762,6 +766,12 @@ class Archive:
         if not row or not row[0]:
             return None
         return _open(self.key, (self.root / row[0]).read_bytes(), f"audio/{capture_id}")
+
+    def audio_sha256(self, capture_id: str) -> str | None:
+        """这段录音现在存着的音频的 sha256(没有音频、忘掉了的:None)。网页拿它当缓存的钥匙,换了音频就不会放旧的。"""
+        with self.lock:
+            row = self.db.execute("SELECT audio_path, audio_sha256 FROM captures WHERE id=?", (capture_id,)).fetchone()
+        return row[1] if row and row[0] and row[1] else None
 
     # ---- 笔记、页面、链接 ----
 
@@ -1791,7 +1801,9 @@ class Archive:
         哪台手机:离 [ms] 最近的那句话(不算空白段)所在的录音的手机(笔记、回答引用的就是一句话的开头,正好落在它上面);
         一样近的,有音频的录音优先。附近没有话就看盖住 [ms] 的录音(有音频的优先)。
         录音:这台手机盖住 [ms]、有音频的录音,接缝上取后一段;没有就是 None。
-        回 {sentences, audio: {capture, offsetS} | None, cited: 那句的 ref | None, otherPhones: 别的手机同一时间的句数}。"""
+        回 {sentences, audio: {capture, offsetS} | None, cited: 那句的 ref | None, otherPhones: 别的手机同一时间的句数,
+            capture: 现在这段录音 {id, startMs, endMs, hasAudio} | None, phone: 认这台手机用的(设备编号的哈希前 8 位,不是设备编号),
+            prev / next: 同一台手机紧挨着的前一段 / 后一段录音(同 capture 的样子;没有就是 None;见 step)}。"""
         lo, hi = ms - window_ms, ms + window_ms
         near_sql = ("SELECT c.device_id, s.capture_id, s.start_ms, s.body FROM segments s JOIN captures c ON c.id=s.capture_id "
                     "WHERE s.abs_start_ms BETWEEN ? AND ? ORDER BY ABS(s.abs_start_ms-?), c.audio_path IS NULL, c.start_ms DESC")
@@ -1811,28 +1823,145 @@ class Archive:
             covering = self.db.execute(
                 "SELECT id, device_id, start_ms, end_ms FROM captures WHERE start_ms BETWEEN ? AND ? AND end_ms>=? "
                 "AND audio_path IS NOT NULL ORDER BY start_ms DESC LIMIT 64", (ms - LONGEST_CAPTURE_MS, ms, ms)).fetchall()
+            found = True                 # 认出了是哪台手机(设备编号本身可以是 NULL,不能拿 dev is None 当"没认出")
             if near is not None:
                 dev = near[0]
             elif covering:      # 1.5 秒内没有话:看盖住它的录音,再不行就看窗口里最近的一句
                 dev = covering[0][1]
             else:
                 row = nearest_spoken(lo, hi)
+                found = row is not None
                 dev = row[0] if row else None
-            cap = next((c for c in covering if c[1] == dev), None)
-            rows = self.db.execute(
-                "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.abs_end_ms, s.body, c.device_id IS ? FROM segments s "
-                "JOIN captures c ON c.id=s.capture_id WHERE s.abs_start_ms BETWEEN ? AND ? ORDER BY s.abs_start_ms, s.capture_id LIMIT ?",
-                (dev, lo, hi, limit)).fetchall()
-            out, others = [], 0
-            for cid, a, abs0, abs1, body, mine in rows:
-                text = _best(self._dec(body, f"seg/{cid}/{a}")).strip()
-                if text and mine:
-                    out.append({"ref": f"{cid}:{a}", "startMs": abs0, "endMs": abs1, "text": text})
-                elif text:
-                    others += 1
+            cap = next((c for c in covering if c[1] == dev), None) if found else None
+            out, others = self._around_lines(dev, lo, hi, limit)
+            # 现在这段录音:有音频的那段;没有就是引的那句所在的那段(音频还没传上来、或者删了,文字还在)
+            cur = None
+            if cap:
+                cur = (cap[0], cap[2], cap[3], 1)
+            elif near is not None:
+                cur = self.db.execute("SELECT id, start_ms, end_ms, audio_path IS NOT NULL FROM captures WHERE id=?",
+                                      (near[1],)).fetchone()
+            nav = self._around_nav(dev, cur, ms) if found else {"capture": None, "phone": None, "prev": None, "next": None}
         audio = {"capture": cap[0], "offsetS": (ms - cap[2]) / 1000} if cap else None
         cited = f"{near[1]}:{near[2]}" if near is not None else None
-        return {"sentences": out, "audio": audio, "cited": cited, "otherPhones": others}
+        return {"sentences": out, "audio": audio, "cited": cited, "otherPhones": others, **nav}
+
+    def step(self, direction: str, capture_id: str | None = None, at_ms: int | None = None, phone: str | None = None,
+             limit: int = 2000) -> dict:
+        """网页"前一段 / 后一段":同一台手机紧挨着的前一段(direction="prev")/ 后一段("next")录音,回的样子和 around 一样:
+        列表是那段录音的话加前后各 AROUND_PAD_MS(只有这台手机的),audio 从 0 秒开始,cited 为 None,
+        otherPhones 是这一段时间里别的手机的句数。从哪段算:capture_id(网页上现在开着的那段);
+        网页上没有现在这段(这一刻没有录音盖着)时用 at_ms + phone(around 回的 phone)。
+        找不到:LookupError("no_capture" | "no_phone" | "no_more")。只在这个人自己的归档里找。"""
+        back = direction == "prev"
+        with self.lock:
+            if capture_id is not None:
+                row = self.db.execute("SELECT id, device_id, start_ms FROM captures WHERE id=?", (capture_id,)).fetchone()
+                if row is None:
+                    raise LookupError("no_capture")
+                dev = row[1]
+                nb = self._around_neighbour(dev, row[2], row[0], back)
+            else:
+                devs = [d for d in self._devices() if self._phone_key(d) == phone]
+                if not devs:
+                    raise LookupError("no_phone")
+                dev = devs[0]
+                nb = self._around_neighbour(dev, int(at_ms), None, back)
+            if nb is None:
+                raise LookupError("no_more")
+            cid, start, end, has_audio = nb
+            last = self.db.execute("SELECT MAX(abs_start_ms) FROM segments WHERE capture_id=?", (cid,)).fetchone()[0]
+            # 话可能拖到录音结束以后(长度为 0 的录音、切片后补进来的话):按最晚的一句再往后多列
+            lo, hi = start - AROUND_PAD_MS, max(end, last if last is not None else end) + AROUND_PAD_MS
+            out, others = self._around_lines(dev, lo, hi, limit)
+            nav = self._around_nav(dev, nb, start)
+        audio = {"capture": cid, "offsetS": 0.0} if has_audio else None
+        return {"sentences": out, "audio": audio, "cited": None, "otherPhones": others, **nav}
+
+    # ---- around / step 用的(调用时已经拿着锁) ----
+
+    def _around_lines(self, dev, lo: int, hi: int, limit: int) -> tuple[list[dict], int]:
+        """[lo, hi] 里这台手机的话(不要空白段),和别的手机同一段时间的句数。"""
+        rows = self.db.execute(
+            "SELECT s.capture_id, s.start_ms, s.abs_start_ms, s.abs_end_ms, s.body, c.device_id IS ? FROM segments s "
+            "JOIN captures c ON c.id=s.capture_id WHERE s.abs_start_ms BETWEEN ? AND ? ORDER BY s.abs_start_ms, s.capture_id LIMIT ?",
+            (dev, lo, hi, limit)).fetchall()
+        out, others = [], 0
+        for cid, a, abs0, abs1, body, mine in rows:
+            text = _best(self._dec(body, f"seg/{cid}/{a}")).strip()
+            if text and mine:
+                out.append({"ref": f"{cid}:{a}", "startMs": abs0, "endMs": abs1, "text": text})
+            elif text:
+                others += 1
+        return out, others
+
+    def _around_nav(self, dev, cur, ms: int) -> dict:
+        """现在这段录音、认手机用的 phone、前一段 / 后一段。cur:(id, start, end, 有没有音频) 或 None(按时刻 ms 找)。"""
+        if cur is not None:
+            prev = self._around_neighbour(dev, cur[1], cur[0], True)
+            nxt = self._around_neighbour(dev, cur[1], cur[0], False)
+        else:
+            prev = self._around_neighbour(dev, ms, None, True)
+            nxt = self._around_neighbour(dev, ms, None, False)
+        info = lambda r: {"id": r[0], "startMs": r[1], "endMs": r[2], "hasAudio": bool(r[3])} if r else None
+        return {"capture": info(cur), "phone": self._phone_key(dev), "prev": info(prev), "next": info(nxt)}
+
+    def _around_neighbour(self, dev, start: int, cid: str | None, back: bool):
+        """同一台手机按 (开始时刻, 编号) 排、紧挨着 (start, cid) 的前一段 / 后一段值得看的录音 (id, start, end, 有没有音频)。
+        cid 为 None:按时刻找(前一段 = 开始在 start 以前的,后一段 = 开始在 start 或以后的)。
+        走 captures_dev_start 索引,一次看 AROUND_SCAN_BATCH 段,最多看 AROUND_SCAN_MAX 批。"""
+        for _ in range(AROUND_SCAN_MAX):
+            if cid is None:
+                cond, args = ("start_ms < ?" if back else "start_ms >= ?"), (start,)
+            elif back:
+                cond, args = "start_ms <= ? AND (start_ms < ? OR id < ?)", (start, start, cid)
+            else:
+                cond, args = "start_ms >= ? AND (start_ms > ? OR id > ?)", (start, start, cid)
+            order = "start_ms DESC, id DESC" if back else "start_ms, id"
+            rows = self.db.execute(
+                f"SELECT id, start_ms, end_ms, audio_path IS NOT NULL FROM captures WHERE device_id IS ? AND {cond} "
+                f"ORDER BY {order} LIMIT ?", (dev, *args, AROUND_SCAN_BATCH)).fetchall()
+            for r in rows:
+                if self._worth_showing(dev, r):
+                    return r
+            if len(rows) < AROUND_SCAN_BATCH:
+                return None
+            start, cid = rows[-1][1], rows[-1][0]
+        return None
+
+    def _worth_showing(self, dev, row) -> bool:
+        """翻页时这段录音值不值得停:有音频的都停。没音频的,要有话(不算空白段),而且这些话不是全落在
+        同一台手机另一段有音频的录音里(长度为 0 的录音常见这样:它的话在接着的那片的列表里本来就有,停下来只多一页没声音的)。"""
+        cid, start, end, has_audio = row
+        if has_audio:
+            return True
+        last = None
+        for a, body in self.db.execute("SELECT start_ms, body FROM segments WHERE capture_id=? ORDER BY start_ms DESC", (cid,)):
+            if _best(self._dec(body, f"seg/{cid}/{a}")).strip():
+                last = start + a
+                break
+        if last is None:
+            return False
+        upto = max(end, last)
+        covered = self.db.execute(
+            "SELECT 1 FROM captures WHERE device_id IS ? AND start_ms BETWEEN ? AND ? AND end_ms>=? AND audio_path IS NOT NULL "
+            "AND id<>? LIMIT 1", (dev, upto - LONGEST_CAPTURE_MS, start, upto, cid)).fetchone()
+        return covered is None
+
+    def _devices(self) -> list:
+        """这个归档里有录音的设备编号(NULL 也算一个)。按索引一台台跳着找,不扫整张表;最多 256 台。"""
+        out: list = []
+        if self.db.execute("SELECT 1 FROM captures WHERE device_id IS NULL LIMIT 1").fetchone():
+            out.append(None)
+        d = self.db.execute("SELECT MIN(device_id) FROM captures WHERE device_id IS NOT NULL").fetchone()[0]
+        while d is not None and len(out) < 256:
+            out.append(d)
+            d = self.db.execute("SELECT MIN(device_id) FROM captures WHERE device_id > ?", (d,)).fetchone()[0]
+        return out
+
+    def _phone_key(self, dev) -> str:
+        # 网页上认手机用的:设备编号的哈希前 8 位(带上成员编号;网页拿不到原样的设备编号)
+        return hashlib.sha256(f"aac-web-phone/{self.person_id}/{'-' if dev is None else '=' + dev}".encode()).hexdigest()[:8]
 
     def sentence(self, ref: str) -> dict | None:
         cid, _, a = ref.rpartition(":")
