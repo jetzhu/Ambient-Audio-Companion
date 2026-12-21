@@ -19,6 +19,9 @@ import java.nio.ByteOrder
  * 整数倍。我们 [AudioRecorderEngine] 出 100ms 一帧,这里内部 re-buffer
  * 到 20ms(320 samples @ 16kHz)再喂 codec。
  *
+ * 时间戳:喂编码器的还是每帧开头(0、20 ms、40 ms…);写进 muxer 时挪到包结尾,
+ * 让 Ogg 页的 granule 合 RFC 7845(否则 Firefox 不肯放)。细节见 [OpusPacketTiming]。
+ *
  * 用法:
  * ```
  * OpusEncoder(outputFile).use { enc ->
@@ -128,6 +131,14 @@ class OpusEncoder(
                 outIdx >= 0 -> {
                     val outBuf = codec.getOutputBuffer(outIdx)!!
                     if (info.size > 0 && muxerStarted) {
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            // 编码器给的是包开头;Ogg granule 要的是包结尾(见 OpusPacketTiming)。
+                            // 只读 TOC(+ code 3 的帧数字节),不动 outBuf 的 position。
+                            val head = ByteArray(minOf(info.size, 2)) { outBuf.get(info.offset + it) }
+                            info.presentationTimeUs = OpusPacketTiming.endUs(
+                                info.presentationTimeUs, head, fallbackUs = OPUS_FRAME_MS * 1000L,
+                            )
+                        }
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
                         muxer.writeSampleData(trackIdx, outBuf, info)
