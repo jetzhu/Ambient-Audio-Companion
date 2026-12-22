@@ -511,6 +511,33 @@ function setKeepPlaying(on) { try { localStorage.setItem(KEEP_KEY, on ? "1" : "0
 const KEEP_IDLE_MS = 60 * 60_000;    // 框里一个小时没人动(点、按键、摸、滚),放完这段就不再自动接(免得一屋子放一整天)
 const KEEP_SKIP_MAX = 3;             // 自动接时连着跳过几段没声音的录音,再多就停下说一声
 
+// 预取后一段(勾着"接着放下一段"时,这段在放的时候在后台把后一段整段拿进这个框的内存,放完马上接上)。
+// 什么时候开始拿按这个浏览器到电脑的线路量出来的快慢定,不写死哪里的线路。尽量晚拿(剩下的放的时间刚够下完、再留余量):
+// 用的人听一会儿就关的话(用手机流量的人常这样)后一段不白下
+const PRE_SAFETY = 2, PRE_MARGIN_S = 10;   // needed:估的下载时间乘 2 再加 10 秒;剩下的放的时间不到 needed 就开始拿
+const PRE_FORCE_AHEAD_S = 10;        // 这段还没整段下完时提前拿:这段前面至少还要缓冲着 10 秒(不能把正在放的饿断)
+const PRE_SHARE_RATIO = 2.5;         // 线路比录音的码率快 2.5 倍以上才跟这段的下载一起下(各分一半还比码率快);不然等这段整段下完
+const PRE_FIT = 1.2;                 // 开始时估的下载时间乘 1.2 还放得进剩下的时间才下整段录音,下不完就只拿样子(不白下)
+const PRE_WAIT_MS = 1500;            // 放完时后一段只差这么点就等它下完(否则不等,边下边放)
+const PRE_SLOW_RATIO = 1.5;          // 线路比录音的码率快不到 1.5 倍:保证不了连着放(记下来;一放起来就只拿后一段的样子,不下录音)
+const TYPICAL_MEDIA_BPS = 9000;      // 不知道录音多大时按每秒 9 KB 估(手机的 Opus 录音大约这么大;只是录音的大小,不是线路)
+// 线路:来回一趟多久(latMs)、每秒下多少字节(bps)。第一回从这个页面第一次听录音时量(Resource Timing,
+// 量不到就看浏览器缓冲涨得多快),之后每次预取都拿自己下载的快慢再更新(EWMA)。只在这个标签页的内存里。
+// 一次都没量到才用这个保守的默认值。from:最近一次的数是怎么来的;last:最近一次为什么开始预取(只是数,没有内容)
+const LINK = { latMs: 500, bps: 50_000, from: "default", n: 0, mediaBps: 0, tooSlow: false, first: null, last: null };
+// low:这个数只是线路的下限(跟这段的下载抢着线路时量的,只拿到一部分):只用来往上调,不往下拉
+function linkSample(latMs, bps, from, low = false) {
+  if (!(bps > 0) || !isFinite(bps)) return;
+  if (low && LINK.n && bps <= LINK.bps) return;
+  const a = LINK.n ? 0.5 : 1;          // 第一回直接用量到的,以后新旧各一半
+  if (latMs > 0 && isFinite(latMs)) LINK.latMs = Math.round(a * latMs + (1 - a) * LINK.latMs);
+  LINK.bps = Math.round(a * bps + (1 - a) * LINK.bps);
+  LINK.from = from; LINK.n++;
+  if (LINK.n === 1) LINK.first = { latMs: LINK.latMs, bps: LINK.bps, from };
+}
+// 量到的线路(一份拷贝;只有数,没有录音的内容):给自动测试读
+function linkInfo() { return JSON.parse(JSON.stringify(LINK)); }
+
 // 出处框:那一刻前后的原话和录音。"前一段 / 后一段"在同一个框里换成同一台手机紧挨着的录音(不叠新框),
 // 点一句(在开着的这段录音里的)就从那句开始放;勾着"接着放下一段"时,这段放完自己换成后一段、从头放
 async function openAround(atMs, hint) {
@@ -520,14 +547,38 @@ async function openAround(atMs, hint) {
   // 在路上的那次换段:"click"(点的)/ "auto"(放完自动接的)/ "";seq 认最新的那次,晚回来的旧回答扔掉
   let pending = "", seq = 0;
   let lastTouch = performance.now();           // 框里最后一次有人动的时候
+  // 线路还没量过:清掉旧的 Resource Timing 记录,让第一次听录音的那几条放得下(这个页面别处不用它)
+  if (!LINK.n && performance.clearResourceTimings) performance.clearResourceTimings();
   // 整个框只用这一个播放器,换段只换来源:iPhone / iPad(WebKit)只让点过播放的那个播放器以后自己接着放,
   // 每段新建一个的话自动接的每次都会被拦下。rec:现在装着的那段(没声音的时候是 null)
   const p = el("audio", { controls: true, preload: "metadata" });
   const failed = el("p", { class: "muted", hidden: true }, T.audioFailed);
   const playerBox = el("div", {}, el("div", { class: "muted" }, T.listen), p, failed);
   const noAudioP = el("p", { class: "muted" });
-  // 停掉现在的录音、拿掉来源(不然关了、换了还在后台下、在响)
-  const stop = () => { rec = null; p.pause(); if (p.hasAttribute("src")) { p.removeAttribute("src"); p.load(); } };
+  // 停掉现在的录音、拿掉来源(不然关了、换了还在后台下、在响);这段是内存里的整段(blob:)就一起放掉
+  const stop = () => {
+    const old = rec;
+    rec = null; p.pause(); if (p.hasAttribute("src")) { p.removeAttribute("src"); p.load(); }
+    if (old && old.blob) URL.revokeObjectURL(old.blob);
+  };
+  // 预取(勾着"接着放下一段"、这段在放的时候):在后台先拿后一段的样子(/api/around),没声音的接着往后找
+  // (最多跳 KEEP_SKIP_MAX 段,跟自动接一样),再把要放的那段整段录音拿进这个框的内存(blob: 地址;不进缓存、不存到本地)。
+  // 同一时间只拿一个、只拿后面一段(加上中间跳过的)。pre:{ base(为哪段拿的,rec), view(为哪个样子拿的),
+  // views(后面一段段的样子,最后一个是要放的), walked(样子拿齐了), done(整段下完了), url(下完的 blob: 地址),
+  // ac(叫停用), got / total / tHead(下了多少、一共多少、头回来的时候), waiter(放完时在等它的), waited }
+  let pre = null;
+  // 叫停没下完的那次(按已经下的量一下线路,下得够多才算;跟这段的下载一起下的只往上调)
+  const partialSample = x => {
+    if (!x.done && x.tHead && x.got >= 65536) linkSample(0, x.got * 1000 / Math.max(50, performance.now() - x.tHead), "partial", x.shared);
+  };
+  // 不是后一段了(换段、关框、取消勾、一小时没人动):马上叫停、放掉内存
+  const dropPre = () => {
+    const x = pre;
+    if (!x) return;
+    pre = null; x.ac.abort(); partialSample(x);
+    if (x.url) URL.revokeObjectURL(x.url);
+    if (x.waiter) x.waiter();
+  };
   const head = el("div"), top = el("div", {}, head), bottom = el("div");   // 按钮那一行不跟着换(换了焦点会丢,键盘用的人接不着按)
   const earlier = el("button", { class: "plain", on: { click: () => go("prev") } }, T.earlier);
   const later = el("button", { class: "plain", on: { click: () => go("next") } }, T.later);
@@ -539,7 +590,11 @@ async function openAround(atMs, hint) {
   const dropAuto = () => { if (pending === "auto") { seq++; pending = ""; } };
   // 接着放下一段:勾子跟按钮一样不跟着换;旁边一句短话(换到哪段了、到头了、浏览器没让自动放……)。
   // 这句一直在页面上、没话时是空的:先藏着再一下子露出来的话,读屏常常不念
-  const keepBox = el("input", { type: "checkbox", on: { change: () => { setKeepPlaying(keepBox.checked); clearNote(); if (!keepBox.checked) dropAuto(); } } });
+  // 取消勾:在路上的自动接、预取都不要了(再勾上这段还能再拿一次);放着的时候勾上:按规矩开始预取
+  const keepBox = el("input", { type: "checkbox", on: { change: () => {
+    setKeepPlaying(keepBox.checked); clearNote();
+    if (!keepBox.checked) { dropAuto(); dropPre(); if (rec) rec.preDone = false; } else considerPre();
+  } } });
   keepBox.checked = keepPlayingOn();
   const autoNote = el("span", { class: "muted autonote", role: "status" });
   const keepRow = el("div", { class: "row keeprow" }, el("label", { class: "check", title: T.keepTitle }, keepBox, " ", T.keepPlaying), autoNote);
@@ -548,7 +603,11 @@ async function openAround(atMs, hint) {
   const clearNote = () => { autoNote.textContent = ""; noteKind = ""; };
 
   // 播放器的事件只挂一次,都对着现在的 rec
-  p.addEventListener("loadedmetadata", () => { if (rec) p.currentTime = rec.wanted !== null ? rec.wanted : rec.startAt; });
+  p.addEventListener("loadedmetadata", () => {
+    if (!rec) return;
+    rec.meas.metaAt = performance.now();
+    p.currentTime = rec.wanted !== null ? rec.wanted : rec.startAt;
+  });
   // 放不出来要说出来:登出了(401)就回登录页,别的情况在框里说一句(原来什么都不显示,看着就是 0:00)。
   // 关了的、没装录音的时候的错不算(换来源时浏览器会丢掉旧来源还没报的事件);每段只查一次
   p.addEventListener("error", async () => {
@@ -564,24 +623,194 @@ async function openAround(atMs, hint) {
   p.addEventListener("play", () => {
     if (noteKind === "press" || noteKind === "last" || noteKind === "idle") clearNote();
     dropAuto();                                // 自动接的回答还没回来,用的人又放起这段(重听最后一句):听他的
+    if (rec && !rec.meas.playAt) rec.meas.playAt = performance.now();
   });
-  // 放完了:勾着就换成后一段(跟点"后一段"走同一条路);没有后一段、或者一个小时没人动,就停下说一声。暂停不算放完
+  // 浏览器自己停下不下了(够了、或者等人按播放):这一段空着的时间不算下载的时间
+  p.addEventListener("suspend", () => { if (rec) rec.meas.susp = true; });
+  // 放完了:勾着就换成后一段(跟点"后一段"走同一条路,预取好了就不等网络);没有后一段、或者一个小时没人动,就停下说一声。
+  // 暂停不算放完
   p.addEventListener("ended", () => {
     if (closed || !rec || !keepBox.checked) return;
     if (!view.next) say(T.lastOne, "last");
-    else if (performance.now() - lastTouch > KEEP_IDLE_MS) say(T.idleStop, "idle");
+    else if (performance.now() - lastTouch > KEEP_IDLE_MS) { dropPre(); say(T.idleStop, "idle"); }
     else go("next", true);
   });
-  p.addEventListener("timeupdate", () => { if (rec && rec.tick) rec.tick(rec.cap.startMs + p.currentTime * 1000); });
+  // 放起来了、在放、又下了一些:看看该不该开始预取后一段(第一回还顺便量线路)
+  p.addEventListener("playing", () => { if (rec && !rec.playingAt) rec.playingAt = performance.now(); considerPre(); });
+  p.addEventListener("progress", () => { if (rec) { watchBuffer(rec); considerPre(); } });
+  p.addEventListener("timeupdate", () => { if (rec && rec.tick) rec.tick(rec.cap.startMs + p.currentTime * 1000); considerPre(); });
 
-  function render(v) {
+  // 浏览器缓冲着的总秒数(几块加起来)
+  const bufferedSum = () => { let s = 0; for (let i = 0; i < p.buffered.length; i++) s += p.buffered.end(i) - p.buffered.start(i); return s; };
+  // 第一回量线路的后备办法:从设好来源起,缓冲着的总秒数涨得多快(Firefox 打开框、跳到那一刻时不等按播放就下了大半段)。
+  // 只加"在下"的时间:两次涨之间浏览器说过停下(suspend:够了、或者等人按播放)、或者暂停着隔了一秒多,那一段不算
+  // (从下一次涨重新算起),框开着没人按播放的时间就不会算成在下;中间等回答、网络卡一下都算进去,只会偏慢(保守)
+  function watchBuffer(my) {
+    const m = my.meas;
+    if (LINK.n || my.blob || m.done || !m.last) return;
+    const s = bufferedSum(), t = performance.now();
+    if (s <= m.last.s + 0.01) return;
+    if (!m.susp && !(p.paused && t - m.last.t > 1000)) { m.actS += s - m.last.s; m.actMs += t - m.last.t; }
+    m.last = { t, s }; m.susp = false;
+  }
+  // 这段录音一共多少字节(把缓冲的秒数换成字节用):只要一个字节,看 Content-Range 里的总长;顺便量一次来回。
+  // 拿不到(登出了、断网)不说话,按常见的码率估;放不出来的事由 error 那边管
+  async function probeSize(my) {
+    my.meas.probe = "wait";
+    try {
+      const t = performance.now();
+      const g = await fetch(my.src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
+      my.meas.probeMs = performance.now() - t;
+      const m = /\/(\d+)\s*$/.exec(g.headers.get("Content-Range") || "");
+      if (g.status === 206 && m) my.size = Number(m[1]);
+      await g.arrayBuffer();
+    } catch (_) { /* 按常见的码率估 */ }
+    my.meas.probe = "done";
+  }
+  // 第一回量线路:就用这个页面第一次听的这段录音。先看 Resource Timing(这段的几次分段请求:
+  // responseStart − requestStart 是来回一趟,字节数 / (responseEnd − responseStart) 是下载速度;
+  // transferSize 是 0 的是缓存或者看不到,不算;按播放以前就开始回答的请求中间可能停着等人按,只拿来量来回,不算速度);
+  // 量不到速度(Firefox 播放器的请求常常这样)就看缓冲涨得多快(在下的时候至少涨了 64 KB、在下的时间够 1 秒,
+  // 或者已经下完 / 浏览器停下不下了)。来回一趟量不到就用"小请求的回答时间",再不行用"设好来源到读出长度"
+  function measureFirst(my, dur) {
+    const m = my.meas;
+    if (m.done || m.probe === "wait") return;
+    const lats = [];
+    let bytes = 0, ms = 0;
+    try {
+      for (const e of performance.getEntriesByName(new URL(my.src, location.href).href)) {
+        if (!e.transferSize) continue;
+        if (e.requestStart > 0 && e.responseStart > e.requestStart) lats.push(e.responseStart - e.requestStart);
+        if (m.playAt && e.responseStart >= m.playAt - 50 && e.encodedBodySize >= 65536 && e.responseEnd - e.responseStart >= 100) {
+          bytes += e.encodedBodySize; ms += e.responseEnd - e.responseStart;
+        }
+      }
+    } catch (_) { /* 没有 Resource Timing:用后备的 */ }
+    const lat = lats.length ? lats.reduce((a, b) => a + b) / lats.length : m.probeMs || (m.metaAt && m.srcAt ? m.metaAt - m.srcAt : 0);
+    let bps = ms ? bytes * 1000 / ms : 0, from = "rt";
+    if (!bps) {
+      const B = my.size ? my.size / dur : TYPICAL_MEDIA_BPS;
+      if (m.actS * B < 65536) return;
+      const full = bufferedSum() >= dur - 0.5;
+      if (m.actMs < 1000 && !full && !m.susp && performance.now() - m.last.t < 1000) return;
+      bps = m.actS * B * 1000 / Math.max(300, m.actMs);
+      from = "buffered";
+    }
+    m.done = true;
+    linkSample(lat, bps, from);
+  }
+  // 该不该开始预取后一段。dl:按量到的线路,把这段还没下的和后一段(不知道多大就当跟这段一样大)下完要多久;
+  // needed = dl 乘 2 再加 10 秒。剩下的放的时间不到 needed 才开始(尽量晚:听一会儿就关的话后一段不白下):
+  //   force:这段整段下完了;或者线路比码率快 2.5 倍以上、这段前面还缓冲着 10 秒(两个各分一半也都比码率快,这段不会卡);
+  //         线路没那么快就等这段整段下完再拿(一起下的话这段自己会卡)。
+  //   开始时 dl 乘 1.2 已经放不进剩下的时间(下不完)、或者浏览器开着省流量:只拿后一段的样子,不下录音(下了也白下)。
+  //   slow:线路比录音的码率快不到 1.5 倍,保证不了连着放:记下来,一放起来就只拿样子(放完时少问一趟),不下录音
+  function considerPre() {
+    const my = rec;
+    if (closed || !my) return;
+    const dur = p.duration;
+    if (!(dur > 0) || !isFinite(dur)) return;
+    // 第一回量线路不管勾没勾都量(勾上的那一刻就有数可用)
+    if (!LINK.n && !my.blob) {
+      if (!my.meas.probe) probeSize(my);
+      measureFirst(my, dur);
+    }
+    if (!keepBox.checked || pre || my.preDone || !view || !view.next || p.paused || !my.playingAt) return;
+    if (performance.now() - lastTouch > KEEP_IDLE_MS) return;
+    const B = my.size ? my.size / dur : LINK.mediaBps || TYPICAL_MEDIA_BPS;     // 这段录音每秒多少字节
+    const t = p.currentTime, remaining = dur - t;
+    // 线路还没量出来(这段刚开始下、那一个字节的请求还没回来):等量出来再定;快放完了还量不出来才用保守的默认值
+    if (!LINK.n && !my.blob && remaining > PRE_MARGIN_S) return;
+    let ahead = 0;
+    for (let i = 0; i < p.buffered.length; i++) if (p.buffered.start(i) <= t + 0.5 && t <= p.buffered.end(i)) ahead = p.buffered.end(i) - t;
+    const full = !!my.blob || ahead >= remaining - 0.5 || bufferedSum() >= dur - 0.5;   // 放到头要的都在了
+    const rest = full ? 0 : Math.max(0, remaining - ahead) * B;
+    const dl = 3 * LINK.latMs / 1000 + (rest + (my.size || dur * B)) / LINK.bps;
+    const needed = dl * PRE_SAFETY + PRE_MARGIN_S;
+    const slow = LINK.n > 0 && LINK.bps < PRE_SLOW_RATIO * B;
+    LINK.tooSlow = slow;
+    const share = LINK.n > 0 && LINK.bps >= PRE_SHARE_RATIO * B;   // 还没量过的线路不跟这段抢(默认值不可靠)
+    const why = slow ? "slow"
+      : remaining <= needed && (full || (share && ahead >= PRE_FORCE_AHEAD_S)) ? "force" : "";
+    if (!why) return;
+    const saveData = !!(navigator.connection && navigator.connection.saveData);
+    const audio = !slow && !saveData && dl * PRE_FIT <= remaining;
+    LINK.last = { why, audio, shared: !full, atS: Math.round(t * 10) / 10, playedMs: Math.round(performance.now() - my.playingAt),
+                  remainingS: Math.round(remaining), neededS: Math.round(needed), dlS: Math.round(dl), latMs: LINK.latMs, bps: LINK.bps };
+    prefetch(my, audio, !full);
+  }
+
+  // 在后台拿后一段。拿不到(登出了、没有了、断网、叫停了)都不说话、不重试,也不回登录页:放完时照平常的路走
+  // (登出了那边会回登录页,没有了那边会说放不出来)。每段录音只拿一次。audio:要不要下整段录音(不要就只拿样子);
+  // shared:这段自己还在下(跟它抢着线路,量出来的只是下限)
+  async function prefetch(base, audio, shared) {
+    const x = { base, view, views: [], walked: false, done: false, url: "", ac: new AbortController(), got: 0, total: 0, tHead: 0,
+                waiter: null, waited: false, shared };
+    pre = x; base.preDone = true;
+    const mine = () => pre === x && !closed;   // 还是不是现在的后一段(换段、关框、取消勾都会换掉)
+    const opts = { credentials: "same-origin", cache: "no-store", signal: x.ac.signal, priority: "low" };
+    try {
+      let v = view, lat = 0;
+      for (;;) {
+        const t = performance.now();
+        const r = await fetch("/api/around", { ...opts, method: "POST", headers: { "Content-Type": "application/json", "X-AAC": "1" },
+          body: JSON.stringify(v.capture ? { captureId: v.capture.id, dir: "next" } : { atMs, phone: v.phone, dir: "next" }) });
+        if (!lat) lat = performance.now() - t;   // 电脑查后一段只要一两毫秒:这就是来回一趟
+        const b = r.status === 200 ? await r.json() : null;
+        if (!mine()) return;
+        if (!b || !Array.isArray(b.sentences)) throw new Error("around");
+        x.views.push(b);
+        if (b.audio || !b.next || x.views.length > KEEP_SKIP_MAX) break;
+        v = b;
+      }
+      x.walked = true;
+      const last = x.views[x.views.length - 1];
+      if (last.audio && audio) {
+        const r = await fetch(`/api/audio/${encodeURIComponent(last.audio.capture)}`, opts);
+        if (r.status !== 200 || !r.body) throw new Error("audio");
+        x.tHead = performance.now();
+        x.total = Number(r.headers.get("Content-Length")) || 0;
+        const reader = r.body.getReader(), parts = [];
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (!mine()) return;
+          if (done) break;
+          parts.push(value); x.got += value.byteLength;
+        }
+        // 这次下载量一下线路(跟这段的下载抢着时只是下限,只往上调);也记下录音每秒多少字节
+        linkSample(lat, x.got * 1000 / Math.max(50, performance.now() - x.tHead), "prefetch", x.shared);
+        const c = last.capture, d = c ? (c.endMs - c.startMs) / 1000 : 0;
+        if (d > 0) LINK.mediaBps = x.got / d;
+        x.url = URL.createObjectURL(new Blob(parts, { type: r.headers.get("Content-Type") || "audio/ogg" }));
+      }
+      x.done = true;
+    } catch (_) {
+      if (pre !== x) return;                     // 是叫停的(或者已经不要了):dropPre 管了
+      pre = null; x.ac.abort();
+    }
+    if (x.waiter) x.waiter();
+  }
+  // 预取的整段只差一点(按这次下载到现在的速度,剩下的不到 1.5 秒)
+  const almostDone = x => {
+    if (x.waited || x.done || !x.tHead || !x.total || !x.got) return false;
+    return (x.total - x.got) * Math.max(1, performance.now() - x.tHead) / x.got < PRE_WAIT_MS;
+  };
+
+  // blob:预取好的这段整段录音(blob: 地址),有就从内存放、不用再下;size:它多大。
+  // rec.src 一直是真的地址(放不出来时拿它问电脑是不是登出了)
+  function render(v, blob = "", size = 0) {
+    dropPre();                                 // 换了样子:为上一段拿的后一段不算数了(拿走的那个已经不在 pre 上)
     stop();
     view = v;
     const a = v.audio, cap = v.capture;
     const src = a ? `/api/audio/${encodeURIComponent(a.capture)}` : "";
     failed.hidden = true;
-    // wanted:还没读出长度时点了一句,读出来以后跳过去;preload metadata:一打开就读出长度并跳到那一刻
-    const my = src ? { src, cap, wanted: null, startAt: first ? Math.max(0, a.offsetS - 3) : 0, errored: false, tick: null } : null;
+    // wanted:还没读出长度时点了一句,读出来以后跳过去;preload metadata:一打开就读出长度并跳到那一刻。
+    // playingAt:第一次放起来的时候;preDone:这段已经预取过(拿到没拿到都不再拿);meas:第一回量线路用的
+    const my = src ? { src, blob, size: blob ? size : 0, cap, wanted: null, startAt: first ? Math.max(0, a.offsetS - 3) : 0, errored: false,
+                       tick: null, playingAt: 0, preDone: false,
+                       meas: { srcAt: 0, metaAt: 0, playAt: 0, last: null, susp: false, actS: 0, actMs: 0, probe: "", probeMs: 0, done: false } } : null;
+    if (!my && blob) URL.revokeObjectURL(blob);
     const seek = s => {
       if (rec !== my) return;
       const t = Math.max(0, (s.startMs - cap.startMs) / 1000 - 1);
@@ -614,7 +843,7 @@ async function openAround(atMs, hint) {
     if (my) { noAudioP.remove(); if (playerBox.parentNode !== top) top.append(playerBox); }
     else { playerBox.remove(); noAudioP.textContent = first ? T.noAudio : T.noAudioRec; if (noAudioP.parentNode !== top) top.append(noAudioP); }
     bottom.replaceChildren(v.otherPhones ? el("p", { class: "muted" }, T.otherPhones(v.otherPhones)) : "", box);
-    if (my) { rec = my; p.src = src; }
+    if (my) { rec = my; p.src = blob || src; my.meas.srcAt = performance.now(); my.meas.last = { t: my.meas.srcAt, s: 0 }; }
     // 前一段 / 后一段:没有就灰掉;中间隔了一分钟以上就说隔了多久
     earlier.disabled = !v.prev; later.disabled = !v.next;
     earlier.title = v.prev ? fmtSpan(v.prev.startMs, v.prev.endMs) : T.noEarlier;
@@ -653,14 +882,41 @@ async function openAround(atMs, hint) {
   }
 
   // 换成同一台手机的前一段 / 后一段。auto:放完自动接的(换好了从头放;skipped:前面连着跳过了几段没声音的)。
-  // 点的盖过在路上的自动接(自动接的回答晚到就扔掉);点的在路上时再点、再自动接,都不理
+  // 点的盖过在路上的自动接(自动接的回答晚到就扔掉);点的在路上时再点、再自动接,都不理。
+  // 后一段已经在后台拿好了(为现在这段拿的)就不等网络,马上换(同样 ++seq,在路上的旧回答照样扔掉):
+  // 整段录音下好了从内存放;只差一点就等它;差得多就用拿好的样子、叫停整段下载、照平常边下边放
   async function go(dir, auto, skipped = 0) {
     if (closed || !view || !(dir === "prev" ? view.prev : view.next)) return;
     if (pending === "click" || (auto && pending)) return;
-    const my = ++seq;
-    pending = auto ? "auto" : "click";
     navFailed.hidden = true; clearNote();
     const btn = dir === "prev" ? earlier : later, focused = document.activeElement === btn;
+    const x = dir === "next" && !skipped && pre && pre.walked && pre.base === rec && pre.view === view ? pre : null;
+    if (x) {
+      // 自动接的跳过没声音的、直接到最后一段(要放的那段);点的只到紧挨着的那段
+      const end = x.views.length - 1, v = auto ? x.views[end] : x.views[0];
+      const wantBlob = v === x.views[end] && !!v.audio;
+      if (wantBlob && almostDone(x)) {
+        // 等它下完(最多等 3 秒;用的人这时点了别的、又放起这段、取消勾、关框,都按 seq 作废)
+        const my = ++seq;
+        pending = auto ? "auto" : "click"; x.waited = true;
+        if (!auto) p.pause();                  // 点的:旧的这段马上停(放完自动接的本来就停了)
+        const timer = setTimeout(() => { if (x.waiter) x.waiter(); }, PRE_WAIT_MS * 2);
+        x.waiter = () => { x.waiter = null; clearTimeout(timer); if (my !== seq || closed) return; pending = ""; go(dir, auto); };
+        return;
+      }
+      ++seq; pending = "";
+      pre = null;
+      const url = wantBlob && x.done ? x.url : "";
+      if (!url) { x.ac.abort(); partialSample(x); if (x.url) URL.revokeObjectURL(x.url); }
+      arrive(v, auto, auto ? end : 0, url, x.got);
+      refocus(btn, auto, focused);
+      return;
+    }
+    // 先认这次(++seq),再丢掉后台没拿完的预取(走网络的话别跟这次抢线路):在等它下完的那次(waiter)看到 seq 变了就作废,
+    // 不会又自己发一次
+    const my = ++seq;
+    pending = auto ? "auto" : "click";
+    dropPre();
     p.pause();                                 // 先停住旧的;换成新的时再换来源
     let g;
     try {
@@ -678,27 +934,50 @@ async function openAround(atMs, hint) {
     pending = "";
     if (closed) return;
     if (g.status === 200 && g.body && Array.isArray(g.body.sentences)) {
-      first = false;
-      // 焦点在列表里的一句上(键盘按 Enter 从那句放的):那些行要换掉,换完把焦点放到播放器上(没声音就放到标题上)
-      const lost = bottom.contains(document.activeElement) || head.contains(document.activeElement);
-      const { h2 } = render(g.body);
-      if (lost) { if (rec) p.focus(); if (!rec || document.activeElement !== p) h2.focus(); }
-      const span = view.capture ? fmtSpan(view.capture.startMs, view.capture.endMs) : "";
-      if (auto && rec) {
-        // 自动接的:从头放,说一声换到哪段了(读屏念得出来)。浏览器不让自动放(NotAllowedError)就说一句请按播放;
-        // 别的放不了由 error 那边说
-        const r0 = rec;
-        say(skipped ? T.autoSkipped(skipped, span) : T.autoNow(span), "auto");
-        p.play().catch(e => { if (!closed && rec === r0 && e && e.name === "NotAllowedError") say(T.pressPlay, "press"); });
-      } else if (auto) {
-        // 自动接到一段没声音的(手机还没传上来):接着往后找有声音的,最多跳几段;找不到就停下说清楚
-        if (keepBox.checked && view.next && skipped < KEEP_SKIP_MAX) { go("next", true, skipped + 1); return; }
-        say(view.next ? T.noAudioStop : T.noAudioLast, "stop");
-      }
+      if (arrive(g.body, auto, skipped)) return;
     } else {
       navFailed.hidden = false;
     }
-    // 点的那个按钮灰掉了(到头了):焦点挪到另一个、或者"关上",键盘还能接着用(自动接的只在焦点本来就在那个按钮上时挪)
+    refocus(btn, auto, focused);
+  }
+
+  // 换到的那段装上(从网络拿到的、或者预取好的;blob / size:预取好的整段录音):自动接的从头放、说一声。
+  // 返回 true 表示接着往后找了(这次就不管焦点了)
+  function arrive(v, auto, skipped, blob = "", size = 0) {
+    first = false;
+    // 焦点在列表里的一句上(键盘按 Enter 从那句放的):那些行要换掉,换完把焦点放到播放器上(没声音就放到标题上)
+    const lost = bottom.contains(document.activeElement) || head.contains(document.activeElement);
+    const { h2 } = render(v, blob, size);
+    if (lost) { if (rec) p.focus(); if (!rec || document.activeElement !== p) h2.focus(); }
+    if (blob && rec) stillSignedIn(rec);
+    const span = view.capture ? fmtSpan(view.capture.startMs, view.capture.endMs) : "";
+    if (auto && rec) {
+      // 自动接的:从头放,说一声换到哪段了(读屏念得出来)。浏览器不让自动放(NotAllowedError)就说一句请按播放;
+      // 别的放不了由 error 那边说
+      const r0 = rec;
+      say(skipped ? T.autoSkipped(skipped, span) : T.autoNow(span), "auto");
+      p.play().catch(e => { if (!closed && rec === r0 && e && e.name === "NotAllowedError") say(T.pressPlay, "press"); });
+    } else if (auto) {
+      // 自动接到一段没声音的(手机还没传上来):接着往后找有声音的,最多跳几段;找不到就停下说清楚
+      if (keepBox.checked && view.next && skipped < KEEP_SKIP_MAX) { go("next", true, skipped + 1); return true; }
+      say(view.next ? T.noAudioStop : T.noAudioLast, "stop");
+    }
+    return false;
+  }
+
+  // 从内存放的这段没问过电脑:同时问一下还登着没有(要这段录音的头一个字节,电脑刚给过、有缓存)。
+  // 这期间登出了(到期了、别处退出了全部、管的人关了网页):停下、回登录页,跟走网络时一样(最多多响一趟来回的时间)。
+  // 断网之类的不管:录音已经在这儿了
+  async function stillSignedIn(my) {
+    try {
+      const g = await fetch(my.src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
+      if (g.status === 401 && rec === my && !closed) { dlg.close(); me = null; showLogin(T.signedOut); return; }
+      await g.arrayBuffer();
+    } catch (_) { /* 断网:接着放内存里的 */ }
+  }
+
+  // 点的那个按钮灰掉了(到头了):焦点挪到另一个、或者"关上",键盘还能接着用(自动接的只在焦点本来就在那个按钮上时挪)
+  function refocus(btn, auto, focused) {
     if (btn.disabled && (!auto || focused)) (!earlier.disabled ? earlier : !later.disabled ? later : closeBtn).focus();
   }
 
@@ -707,7 +986,7 @@ async function openAround(atMs, hint) {
   // 框里有人动过(点、按键、摸、滚):一个小时没人动的话自动接放就停下
   for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) dlg.addEventListener(ev, () => { lastTouch = performance.now(); }, { capture: true, passive: true });
   // 不管怎么关(按钮、Esc):停掉录音、拿掉对话框,免得关了还在后台响、越叠越多
-  dlg.addEventListener("close", () => { closed = true; stop(); dlg.remove(); });
+  dlg.addEventListener("close", () => { closed = true; dropPre(); stop(); dlg.remove(); });
   document.body.append(dlg);
   dlg.showModal();
   // 引的那句滚到列表中间;只滚列表,上面的播放器一直看得到
