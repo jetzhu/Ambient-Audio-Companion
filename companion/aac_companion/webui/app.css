@@ -71,3 +71,9 @@ button.small { padding: 2px 8px; font-size: .82rem; margin-top: 4px; }
 .sent.seek { cursor: pointer; border-radius: 4px; }
 .sent.seek:hover .t { color: var(--accent); }
 .sent.seek:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 接着放下一段的勾子;正在放的那句 */
+.keeprow { margin-top: 0; }
+.keeprow label.check { margin: 0; font-size: .9rem; }
+.keeprow .autonote { font-size: .82rem; }
+.sent.playing { border-radius: 4px; background: rgba(59,91,219,.12); background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.sents .sent { padding-left: 6px; }

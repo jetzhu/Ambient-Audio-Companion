@@ -29,6 +29,9 @@ const T = ZH ? {
   audioFailed: "录音放不出来,关上再点一次试试。", otherPhones: n => `同一时间另一台手机还录到 ${n} 句,这里没列出。`,
   earlier: "◀ 前一段", later: "后一段 ▶", recording: "录音", recSpan: s => `这段录音:${s}`, noEarlier: "这台手机前面没有录音了", noLater: "这台手机后面没有录音了",
   gapBefore: g => `前面隔了 ${g}`, gapAfter: g => `后面隔了 ${g}`, gapMin: m => `${m} 分钟`, gapHour: (h, m) => m ? `${h} 小时 ${m} 分钟` : `${h} 小时`, gapDay: d => `${d} 天`,
+  keepPlaying: "接着放下一段", keepTitle: "这段放完,自动接着放这台手机的后一段", lastOne: "已经是最后一段了。", pressPlay: "浏览器不让自动放,按一下播放键接着听。",
+  autoNow: s => `接着放下一段:${s}`, autoSkipped: (n, s) => `跳过了 ${n} 段没有声音的,接着放:${s}`,
+  noAudioStop: "这段电脑上没有声音,自动接着放停在这里;后面的要按“后一段 ▶”再按播放。", noAudioLast: "这段电脑上没有声音,也是这台手机最后一段了。", idleStop: "一个小时没人动这个框,先停下了;要接着听请按“后一段 ▶”。",
   navFailed: "没拿到那一段,稍后再试。", noAudioRec: "电脑上没有这段录音的声音(手机还没传上来,或者已经删了),文字还在。", noLines: "这段录音里没有转写出来的话。",
   digest: "这天的摘要", digestTz: z => `摘要按录音时的时区(${z})分日子,和下面的笔记差几个小时。`, noNotes: "这一天没有笔记。", prev: "上个月", nextMonth: "下个月", close: "关上",
   kinds: { action: "待办", decision: "决定", person: "人物", fact: "事实" },
@@ -110,6 +113,9 @@ const T = ZH ? {
   audioFailed: "The audio could not be played. Close this and try again.", otherPhones: n => `Another phone of yours recorded ${n} more lines at the same time; they are not listed here.`,
   earlier: "◀ Earlier", later: "Later ▶", recording: "Recording", recSpan: s => `This recording: ${s}`, noEarlier: "No earlier recording from this phone", noLater: "No later recording from this phone",
   gapBefore: g => `${g} gap before`, gapAfter: g => `${g} gap after`, gapMin: m => `${m} min`, gapHour: (h, m) => m ? `${h} h ${m} min` : `${h} h`, gapDay: d => d === 1 ? "1 day" : `${d} days`,
+  keepPlaying: "Keep playing", keepTitle: "When this recording ends, play the next one from this phone", lastOne: "That was the last recording.", pressPlay: "The browser did not start it by itself; press play to go on.",
+  autoNow: s => `Now playing the next recording: ${s}`, autoSkipped: (n, s) => `Skipped ${n} recording${n === 1 ? "" : "s"} without audio; now playing: ${s}`,
+  noAudioStop: "This computer has no audio of this recording, so Keep playing stopped here; press Later ▶ and then play for the next one.", noAudioLast: "This computer has no audio of this recording, and it is the last one from this phone.", idleStop: "Stopped: nobody has used this window for an hour. Press Later ▶ to go on.",
   navFailed: "Could not load that recording; try again later.", noAudioRec: "This computer has no audio of this recording (the phone has not uploaded it yet, or it was deleted); the text remains.", noLines: "No transcribed lines in this recording.",
   digest: "Digest of the day", digestTz: z => `The digest counts days in the time zone of the recordings (${z}), so its day is a few hours off from the notes below.`, noNotes: "No notes on this day.", prev: "Previous month", nextMonth: "Next month", close: "Close",
   kinds: { action: "To-do", decision: "Decision", person: "Person", fact: "Fact" },
@@ -498,70 +504,117 @@ function fmtGap(ms) {
   return T.gapDay(Math.round(m / 1440));
 }
 
+// 出处框"接着放下一段"开不开:每个浏览器记自己的(localStorage);存不了、读不了(隐私模式、关了存储)就当默认的"开"
+const KEEP_KEY = "aac.keepPlaying";
+function keepPlayingOn() { try { return localStorage.getItem(KEEP_KEY) !== "0"; } catch (_) { return true; } }
+function setKeepPlaying(on) { try { localStorage.setItem(KEEP_KEY, on ? "1" : "0"); } catch (_) { /* 记不住:这个框里照样管用 */ } }
+const KEEP_IDLE_MS = 60 * 60_000;    // 框里一个小时没人动(点、按键、摸、滚),放完这段就不再自动接(免得一屋子放一整天)
+const KEEP_SKIP_MAX = 3;             // 自动接时连着跳过几段没声音的录音,再多就停下说一声
+
 // 出处框:那一刻前后的原话和录音。"前一段 / 后一段"在同一个框里换成同一台手机紧挨着的录音(不叠新框),
-// 点一句(在开着的这段录音里的)就从那句开始放
+// 点一句(在开着的这段录音里的)就从那句开始放;勾着"接着放下一段"时,这段放完自己换成后一段、从头放
 async function openAround(atMs, hint) {
   const r = await api("/api/around", { atMs });
   const dlg = el("dialog");
-  let view = null, player = null, closed = false, busy = false, first = true;
+  let view = null, rec = null, closed = false, first = true, place = null;
+  // 在路上的那次换段:"click"(点的)/ "auto"(放完自动接的)/ "";seq 认最新的那次,晚回来的旧回答扔掉
+  let pending = "", seq = 0;
+  let lastTouch = performance.now();           // 框里最后一次有人动的时候
+  // 整个框只用这一个播放器,换段只换来源:iPhone / iPad(WebKit)只让点过播放的那个播放器以后自己接着放,
+  // 每段新建一个的话自动接的每次都会被拦下。rec:现在装着的那段(没声音的时候是 null)
+  const p = el("audio", { controls: true, preload: "metadata" });
+  const failed = el("p", { class: "muted", hidden: true }, T.audioFailed);
+  const playerBox = el("div", {}, el("div", { class: "muted" }, T.listen), p, failed);
+  const noAudioP = el("p", { class: "muted" });
   // 停掉现在的录音、拿掉来源(不然关了、换了还在后台下、在响)
-  const stop = () => { if (player) { const p = player; player = null; p.pause(); p.removeAttribute("src"); p.load(); } };
-  const top = el("div"), bottom = el("div");    // 按钮那一行不跟着换(换了焦点会丢,键盘用的人接不着按)
+  const stop = () => { rec = null; p.pause(); if (p.hasAttribute("src")) { p.removeAttribute("src"); p.load(); } };
+  const head = el("div"), top = el("div", {}, head), bottom = el("div");   // 按钮那一行不跟着换(换了焦点会丢,键盘用的人接不着按)
   const earlier = el("button", { class: "plain", on: { click: () => go("prev") } }, T.earlier);
   const later = el("button", { class: "plain", on: { click: () => go("next") } }, T.later);
   const gapBefore = el("span", { class: "muted gap" }), gapAfter = el("span", { class: "muted gap" });
   const navFailed = el("p", { class: "warn", hidden: true }, T.navFailed);
   const closeBtn = el("button", { on: { click: () => dlg.close() } }, T.close);
   const navRow = el("div", { class: "row aroundnav" }, earlier, gapBefore, el("span", { class: "spacer" }), gapAfter, later);
+  // 在路上的自动接不要了(用的人自己动了:取消勾、又放起刚放完的那段);晚回来的回答按 seq 扔掉
+  const dropAuto = () => { if (pending === "auto") { seq++; pending = ""; } };
+  // 接着放下一段:勾子跟按钮一样不跟着换;旁边一句短话(换到哪段了、到头了、浏览器没让自动放……)。
+  // 这句一直在页面上、没话时是空的:先藏着再一下子露出来的话,读屏常常不念
+  const keepBox = el("input", { type: "checkbox", on: { change: () => { setKeepPlaying(keepBox.checked); clearNote(); if (!keepBox.checked) dropAuto(); } } });
+  keepBox.checked = keepPlayingOn();
+  const autoNote = el("span", { class: "muted autonote", role: "status" });
+  const keepRow = el("div", { class: "row keeprow" }, el("label", { class: "check", title: T.keepTitle }, keepBox, " ", T.keepPlaying), autoNote);
+  let noteKind = "";
+  const say = (text, kind) => { autoNote.textContent = text; noteKind = kind; };
+  const clearNote = () => { autoNote.textContent = ""; noteKind = ""; };
+
+  // 播放器的事件只挂一次,都对着现在的 rec
+  p.addEventListener("loadedmetadata", () => { if (rec) p.currentTime = rec.wanted !== null ? rec.wanted : rec.startAt; });
+  // 放不出来要说出来:登出了(401)就回登录页,别的情况在框里说一句(原来什么都不显示,看着就是 0:00)。
+  // 关了的、没装录音的时候的错不算(换来源时浏览器会丢掉旧来源还没报的事件);每段只查一次
+  p.addEventListener("error", async () => {
+    const my = rec;
+    if (closed || !my || my.errored) return;
+    my.errored = true;
+    failed.hidden = false;
+    try {
+      const g = await fetch(my.src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
+      if (g.status === 401) { dlg.close(); me = null; showLogin(T.signedOut); }
+    } catch (_) { /* 网络断了:就是上面那句 */ }
+  });
+  p.addEventListener("play", () => {
+    if (noteKind === "press" || noteKind === "last" || noteKind === "idle") clearNote();
+    dropAuto();                                // 自动接的回答还没回来,用的人又放起这段(重听最后一句):听他的
+  });
+  // 放完了:勾着就换成后一段(跟点"后一段"走同一条路);没有后一段、或者一个小时没人动,就停下说一声。暂停不算放完
+  p.addEventListener("ended", () => {
+    if (closed || !rec || !keepBox.checked) return;
+    if (!view.next) say(T.lastOne, "last");
+    else if (performance.now() - lastTouch > KEEP_IDLE_MS) say(T.idleStop, "idle");
+    else go("next", true);
+  });
+  p.addEventListener("timeupdate", () => { if (rec && rec.tick) rec.tick(rec.cap.startMs + p.currentTime * 1000); });
 
   function render(v) {
     stop();
     view = v;
     const a = v.audio, cap = v.capture;
     const src = a ? `/api/audio/${encodeURIComponent(a.capture)}` : "";
-    // preload metadata:一打开就读出长度并跳到那一刻(none 时按播放前一直是 0:00)
-    const p = src ? el("audio", { controls: true, preload: "metadata", src }) : null;
-    const failed = el("p", { class: "muted", hidden: true }, T.audioFailed);
-    let wanted = null;                         // 还没读出长度时点了一句:读出来以后跳过去
-    const startAt = first && a ? Math.max(0, a.offsetS - 3) : 0;
-    if (p) {
-      player = p;
-      p.addEventListener("loadedmetadata", () => { p.currentTime = wanted !== null ? wanted : startAt; }, { once: true });
-      // 放不出来要说出来:登出了(401)就回登录页,别的情况在框里说一句(原来什么都不显示,看着就是 0:00)。
-      // 换过的、关了的那个播放器的错不算
-      p.addEventListener("error", async () => {
-        if (closed || player !== p) return;
-        failed.hidden = false;
-        try {
-          const g = await fetch(src, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", cache: "no-store" });
-          if (g.status === 401) { dlg.close(); me = null; showLogin(T.signedOut); }
-        } catch (_) { /* 网络断了:就是上面那句 */ }
-      }, { once: true });
-    }
+    failed.hidden = true;
+    // wanted:还没读出长度时点了一句,读出来以后跳过去;preload metadata:一打开就读出长度并跳到那一刻
+    const my = src ? { src, cap, wanted: null, startAt: first ? Math.max(0, a.offsetS - 3) : 0, errored: false, tick: null } : null;
     const seek = s => {
+      if (rec !== my) return;
       const t = Math.max(0, (s.startMs - cap.startMs) / 1000 - 1);
-      if (p.readyState >= 1) p.currentTime = t; else wanted = t;
+      if (p.readyState >= 1) p.currentTime = t; else my.wanted = t;
       p.play().catch(() => { /* 放不了:上面的 error 会说 */ });
     };
     // 电脑说引的是哪句就加粗那句;列表里没有那句(老的电脑、或者没给)就按时间差 1.5 秒内、或者文字一样来认(只在刚打开时)
     const sents = v.sentences || [];
     const cited = v.cited && sents.some(s => s.ref === v.cited) ? v.cited : null;
+    const live = [];                           // 这段录音里的话(能对上播放位置的)
     const rows = sents.map(s => {
       const hit = cited ? s.ref === cited : first && (Math.abs(s.startMs - atMs) < 1500 || (hint && s.text === hint));
       // 在开着的这段录音里的话点了能从那句放;前后多列的(别的录音里的)淡一点
-      const inRec = !!(p && cap && s.ref.slice(0, s.ref.lastIndexOf(":")) === a.capture);
-      const cls = "sent" + (hit ? " hit" : "") + (p && cap ? (inRec ? " seek" : " ctx") : "");
+      const inRec = !!(my && cap && s.ref.slice(0, s.ref.lastIndexOf(":")) === a.capture);
+      const cls = "sent" + (hit ? " hit" : "") + (my && cap ? (inRec ? " seek" : " ctx") : "");
       const attrs = { class: cls };
       if (inRec) Object.assign(attrs, { tabindex: "0", role: "button", on: {
         click: () => seek(s), keydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); seek(s); } } } });
-      return el("div", attrs, el("span", { class: "t" }, fmtTime(s.startMs, false, true)), s.text);
+      const row = el("div", attrs, el("span", { class: "t" }, fmtTime(s.startMs, false, true)), s.text);
+      if (inRec) live.push({ row, s });
+      return row;
     });
     const title = first ? `${T.around} · ${fmtTime(atMs, true)}` : cap ? `${T.recording} · ${fmtSpan(cap.startMs, cap.endMs)}` : T.recording;
     const box = el("div", { class: "sents" }, rows.length || first ? rows : el("p", { class: "muted" }, T.noLines));
-    top.replaceChildren(el("h2", {}, title),
-      first && cap ? el("p", { class: "muted" }, T.recSpan(fmtSpan(cap.startMs, cap.endMs))) : "",
-      p ? el("div", {}, el("div", { class: "muted" }, T.listen), p, failed) : el("p", { class: "muted" }, first ? T.noAudio : T.noAudioRec));
+    place = row => { box.scrollTop = row.offsetTop - (box.clientHeight - row.offsetHeight) / 2; };
+    if (my && live.length) ({ tick: my.tick, place } = follow(box, live));
+    const h2 = el("h2", { tabindex: "-1" }, title);
+    head.replaceChildren(h2, first && cap ? el("p", { class: "muted" }, T.recSpan(fmtSpan(cap.startMs, cap.endMs))) : "");
+    // 播放器有声音时一直留在原处(焦点在它上面的话换段也不丢);没声音的这段把它拿下来,换上一句说明
+    if (my) { noAudioP.remove(); if (playerBox.parentNode !== top) top.append(playerBox); }
+    else { playerBox.remove(); noAudioP.textContent = first ? T.noAudio : T.noAudioRec; if (noAudioP.parentNode !== top) top.append(noAudioP); }
     bottom.replaceChildren(v.otherPhones ? el("p", { class: "muted" }, T.otherPhones(v.otherPhones)) : "", box);
+    if (my) { rec = my; p.src = src; }
     // 前一段 / 后一段:没有就灰掉;中间隔了一分钟以上就说隔了多久
     earlier.disabled = !v.prev; later.disabled = !v.next;
     earlier.title = v.prev ? fmtSpan(v.prev.startMs, v.prev.endMs) : T.noEarlier;
@@ -569,45 +622,97 @@ async function openAround(atMs, hint) {
     const gb = v.prev && cap ? cap.startMs - v.prev.endMs : 0, ga = v.next && cap ? v.next.startMs - cap.endMs : 0;
     gapBefore.textContent = gb >= 60_000 ? T.gapBefore(fmtGap(gb)) : "";
     gapAfter.textContent = ga >= 60_000 ? T.gapAfter(fmtGap(ga)) : "";
-    return rows;
+    return { rows, h2 };
   }
 
-  async function go(dir) {
-    if (busy || closed || !view || !(dir === "prev" ? view.prev : view.next)) return;
-    busy = true; navFailed.hidden = true;
-    if (player) player.pause();                // 先停住旧的;换成新的时再拿掉
+  // 正在放的那句加亮(aria-current),出了列表的可见范围就滚回中间。只在换句时动 class、量位置;
+  // 两句之间不到 2 秒的空当上一句接着亮着(不一闪一闪)。用的人自己滚了、摸了、点了列表,5 秒内不自动滚(不跟人抢)。
+  // place:框自己滚(刚打开时滚到引的那句)也走这里,记下 scrollTop,不当成人滚的
+  function follow(box, live) {
+    let cur = null, holdUntil = 0, setTop = -1;
+    const hold = () => { holdUntil = performance.now() + 5000; };
+    for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) box.addEventListener(ev, hold, { passive: true });
+    // 自己滚的那次 scrollTop 记下了;对不上的滚动(拖滚动条、键盘翻页)就是人滚的
+    box.addEventListener("scroll", () => { if (Math.abs(box.scrollTop - setTop) > 1) hold(); }, { passive: true });
+    const place = row => { box.scrollTop = Math.max(0, row.offsetTop - (box.clientHeight - row.offsetHeight) / 2); setTop = box.scrollTop; };
+    const tick = t => {
+      let at = null;                           // 盖住这一刻的话里开始得最晚的那句
+      for (const x of live) if (x.s.startMs <= t && t < x.s.endMs && (!at || x.s.startMs >= at.s.startMs)) at = x;
+      if (!at && cur && t >= cur.s.startMs && t < cur.s.endMs + 2000) at = cur;
+      if (at === cur) return;
+      if (cur) { cur.row.classList.remove("playing"); cur.row.removeAttribute("aria-current"); }
+      cur = at;
+      if (!at) return;
+      const row = at.row;
+      row.classList.add("playing"); row.setAttribute("aria-current", "true");
+      if (performance.now() < holdUntil) return;
+      const y = row.offsetTop, h = row.offsetHeight, vt = box.scrollTop, vh = box.clientHeight;
+      if (y < vt || y + h > vt + vh) place(row);
+    };
+    return { tick, place };
+  }
+
+  // 换成同一台手机的前一段 / 后一段。auto:放完自动接的(换好了从头放;skipped:前面连着跳过了几段没声音的)。
+  // 点的盖过在路上的自动接(自动接的回答晚到就扔掉);点的在路上时再点、再自动接,都不理
+  async function go(dir, auto, skipped = 0) {
+    if (closed || !view || !(dir === "prev" ? view.prev : view.next)) return;
+    if (pending === "click" || (auto && pending)) return;
+    const my = ++seq;
+    pending = auto ? "auto" : "click";
+    navFailed.hidden = true; clearNote();
+    const btn = dir === "prev" ? earlier : later, focused = document.activeElement === btn;
+    p.pause();                                 // 先停住旧的;换成新的时再换来源
     let g;
     try {
       g = await api("/api/around", view.capture ? { captureId: view.capture.id, dir } : { atMs, phone: view.phone, dir });
     } catch (e) {
-      busy = false;
       // 登出了:已经回到登录页,关掉对话框。别的(断网、前门在重启,fetch 自己抛的):这段留着(停在原处),
-      // 说一声没拿到,前一段 / 后一段还能再点
+      // 说一声没拿到,前一段 / 后一段还能再点;自动接的也只试这一次,不来回重试
       if (e && e.message === "signed_out") { dlg.close(); return; }
+      if (my !== seq) return;                  // 已经被后点的那次换掉了
+      pending = "";
       if (!closed) navFailed.hidden = false;
       return;
     }
-    busy = false;
+    if (my !== seq) return;
+    pending = "";
     if (closed) return;
     if (g.status === 200 && g.body && Array.isArray(g.body.sentences)) {
       first = false;
-      render(g.body);
+      // 焦点在列表里的一句上(键盘按 Enter 从那句放的):那些行要换掉,换完把焦点放到播放器上(没声音就放到标题上)
+      const lost = bottom.contains(document.activeElement) || head.contains(document.activeElement);
+      const { h2 } = render(g.body);
+      if (lost) { if (rec) p.focus(); if (!rec || document.activeElement !== p) h2.focus(); }
+      const span = view.capture ? fmtSpan(view.capture.startMs, view.capture.endMs) : "";
+      if (auto && rec) {
+        // 自动接的:从头放,说一声换到哪段了(读屏念得出来)。浏览器不让自动放(NotAllowedError)就说一句请按播放;
+        // 别的放不了由 error 那边说
+        const r0 = rec;
+        say(skipped ? T.autoSkipped(skipped, span) : T.autoNow(span), "auto");
+        p.play().catch(e => { if (!closed && rec === r0 && e && e.name === "NotAllowedError") say(T.pressPlay, "press"); });
+      } else if (auto) {
+        // 自动接到一段没声音的(手机还没传上来):接着往后找有声音的,最多跳几段;找不到就停下说清楚
+        if (keepBox.checked && view.next && skipped < KEEP_SKIP_MAX) { go("next", true, skipped + 1); return; }
+        say(view.next ? T.noAudioStop : T.noAudioLast, "stop");
+      }
     } else {
       navFailed.hidden = false;
     }
-    // 点的那个按钮灰掉了(到头了):焦点挪到另一个、或者"关上",键盘还能接着用
-    if ((dir === "prev" ? earlier : later).disabled) (!earlier.disabled ? earlier : !later.disabled ? later : closeBtn).focus();
+    // 点的那个按钮灰掉了(到头了):焦点挪到另一个、或者"关上",键盘还能接着用(自动接的只在焦点本来就在那个按钮上时挪)
+    if (btn.disabled && (!auto || focused)) (!earlier.disabled ? earlier : !later.disabled ? later : closeBtn).focus();
   }
 
-  const rows = render(r.body || {});
-  dlg.append(top, navRow, navFailed, bottom, el("div", { class: "row" }, el("span", { class: "spacer" }), closeBtn));
+  const { rows } = render(r.body || {});
+  dlg.append(top, keepRow, navRow, navFailed, bottom, el("div", { class: "row" }, el("span", { class: "spacer" }), closeBtn));
+  // 框里有人动过(点、按键、摸、滚):一个小时没人动的话自动接放就停下
+  for (const ev of ["pointerdown", "keydown", "touchstart", "wheel"]) dlg.addEventListener(ev, () => { lastTouch = performance.now(); }, { capture: true, passive: true });
   // 不管怎么关(按钮、Esc):停掉录音、拿掉对话框,免得关了还在后台响、越叠越多
   dlg.addEventListener("close", () => { closed = true; stop(); dlg.remove(); });
   document.body.append(dlg);
   dlg.showModal();
   // 引的那句滚到列表中间;只滚列表,上面的播放器一直看得到
   const hit = rows.find(x => x.classList.contains("hit"));
-  if (hit) hit.parentNode.scrollTop = hit.offsetTop - (hit.parentNode.clientHeight - hit.offsetHeight) / 2;
+  if (hit) place(hit);
 }
 
 function showSignins(body) {
