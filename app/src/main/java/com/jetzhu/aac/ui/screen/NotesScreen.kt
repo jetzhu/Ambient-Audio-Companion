@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -78,6 +80,16 @@ import com.jetzhu.aac.records.DayClock
 import com.jetzhu.aac.records.NoteItemKind
 import com.jetzhu.aac.records.PageKind
 import com.jetzhu.aac.records.RecordStore
+import com.jetzhu.aac.ui.text.ReadingAnchor
+import com.jetzhu.aac.ui.text.ReadingChrome
+import com.jetzhu.aac.ui.text.ReadingText
+import com.jetzhu.aac.ui.text.ReadingTextScope
+import com.jetzhu.aac.ui.text.ReadingZoomChip
+import com.jetzhu.aac.ui.text.currentReadingScale
+import com.jetzhu.aac.ui.text.contentPadding
+import com.jetzhu.aac.ui.text.readingPinchZoom
+import com.jetzhu.aac.ui.text.rememberReadingAnchor
+import com.jetzhu.aac.ui.text.rememberReadingZoom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -114,6 +126,10 @@ private fun clock(ms: Long, zone: ZoneId, format: DateTimeFormatter = HOUR_MINUT
  * 笔记 tab:按天看 App 写的笔记和这一天的摘要(NOTE-1 到 NOTE-4)。
  * 怎么切段、什么时候写、用户改过的怎么保留,都在 notes/NoteGenerator 和 records/RecordStore;
  * 这里只管显示,并把用户的操作(勾待办、改 / 删条目、删笔记、现在写)交过去。
+ *
+ * 文字大小(2026-12-22):列表里的字按「阅读文字大小」放大(和时间线、问答共用一个,两根手指捏也能调,见 ReadingText)。
+ * 放大的是要读的东西:摘要、笔记的标题 / 概要 / 条目、这一天的状况说明。不放大的是界面部件:顶上选哪一天那一排、
+ * 「现在写」按钮、卡片上的「⋮」菜单、勾选框、各个对话框(它们跟着系统字体大小)。
  */
 @Composable
 fun NotesScreen() {
@@ -139,6 +155,15 @@ fun NotesScreen() {
     var deletingDigest by remember { mutableStateOf<PageEntity?>(null) }
     var editingItem by remember { mutableStateOf<NoteItemEntity?>(null) }
     var sourceOf by remember { mutableStateOf<NoteWithItems?>(null) }
+    // 双指缩放文字要拿着列表的滚动状态,所以提到这里。以前列表在"读这一天"时整个拿掉、读完重建,换一天自然回到顶上;
+    // 现在状态留着,换一天时自己滚回顶上。
+    // 注意:切到别的 tab 再回来时,这一天要重新读(先显示转圈、列表是空的),滚动位置会被夹回顶上 —— 和以前一样,不保留
+    val listState = rememberLazyListState()
+    val zoom = rememberReadingZoom(listState, "Notes")
+    var shownDay by rememberSaveable { mutableStateOf(dayKey) }
+    LaunchedEffect(dayKey) {
+        if (shownDay != dayKey) { shownDay = dayKey; listState.scrollToItem(0) }
+    }
 
     // 打开笔记页时看一眼有没有该写的(受触发时机设置约束,自己限频)
     LaunchedEffect(Unit) {
@@ -223,9 +248,16 @@ fun NotesScreen() {
             return@Column
         }
 
+        // 左右的留白放进 contentPadding(不用 Modifier.padding):整个宽度都能捏,手指按在边上也算
+      Box(Modifier.fillMaxSize()) {
+       ReadingTextScope(zoom) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize().readingPinchZoom(zoom),
+            // 左右留白 + 捏的时候在开头 / 末尾临时垫的空白(平时 0;排版时才读,见 ReadingZoom.startSlackPx)
+            contentPadding = zoom.contentPadding(PaddingValues(horizontal = 16.dp)),
+            // 卡片之间的空隙跟着字放大,但慢一些(和时间线一样,见 ReadingText.spacing)
+            verticalArrangement = Arrangement.spacedBy(ReadingText.spacing(12.dp)),
         ) {
             item(key = "status") {
                 StatusBlock(
@@ -246,7 +278,7 @@ fun NotesScreen() {
                 )
             }
             p.digest?.let { page ->
-                item(key = "digest") {
+                item(key = DIGEST_KEY) {
                     DigestCard(page = page, stale = p.digestStale, onDelete = { deletingDigest = page })
                 }
             }
@@ -264,6 +296,10 @@ fun NotesScreen() {
             }
             item(key = "end") { Spacer(Modifier.height(24.dp)) }
         }
+       }
+        // 捏的时候顶上中间的百分比(不放大,不挡选日期那一排:它在列表外面、上面)
+        ReadingZoomChip(zoom, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+      }
     }
 
     // --- 对话框 ---
@@ -407,8 +443,11 @@ private fun StatusBlock(
                         Text(stringResource(R.string.notes_trigger_wifi), style = MaterialTheme.typography.bodySmall, color = quiet)
                     ApiKeyStore.RepassTrigger.ASAP -> Unit
                 }
-                Button(onClick = onWrite, modifier = Modifier.testTag("notes_write_now")) {
-                    Text(stringResource(R.string.notes_write_now))
+                // 按钮是界面部件:不跟着阅读文字放大
+                ReadingChrome {
+                    Button(onClick = onWrite, modifier = Modifier.testTag("notes_write_now")) {
+                        Text(stringResource(R.string.notes_write_now))
+                    }
                 }
             }
         }
@@ -434,19 +473,23 @@ private fun DigestCard(page: PageEntity, stale: Boolean, onDelete: () -> Unit) {
             }
             SelectionContainer {
                 Column(modifier = Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (block in MiniMarkdown.blocks(page.body)) {
+                    // 每一块登记给双指缩放(按手指下的那个字定位);key 和列表里这一项的 key 一样
+                    MiniMarkdown.blocks(page.body).forEachIndexed { i, block ->
+                        val a = rememberReadingAnchor(DIGEST_KEY, i + 1)
                         when (block) {
                             is MiniMarkdown.Block.Heading -> Text(
                                 rich(block.text),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 6.dp),
+                                modifier = Modifier.padding(top = 6.dp).then(a.modifier),
+                                onTextLayout = a.onTextLayout,
                             )
                             is MiniMarkdown.Block.Bullet -> Row {
-                                Text("•", modifier = Modifier.width(16.dp), style = MaterialTheme.typography.bodyMedium)
-                                Text(rich(block.text), style = MaterialTheme.typography.bodyMedium)
+                                Text("•", modifier = Modifier.width(bulletWidth()), style = MaterialTheme.typography.bodyMedium)
+                                Text(rich(block.text), style = MaterialTheme.typography.bodyMedium, modifier = a.modifier, onTextLayout = a.onTextLayout)
                             }
-                            is MiniMarkdown.Block.Paragraph -> Text(rich(block.text), style = MaterialTheme.typography.bodyMedium)
+                            is MiniMarkdown.Block.Paragraph ->
+                                Text(rich(block.text), style = MaterialTheme.typography.bodyMedium, modifier = a.modifier, onTextLayout = a.onTextLayout)
                         }
                     }
                 }
@@ -455,6 +498,16 @@ private fun DigestCard(page: PageEntity, stale: Boolean, onDelete: () -> Unit) {
         }
     }
 }
+
+/** 列表里摘要那一项的 key(双指缩放登记文字时也用它) */
+private const val DIGEST_KEY = "digest"
+
+/**
+ * 圆点那一列的宽度:跟着阅读文字放大(250% 时 35sp 的圆点放不进 16dp,会把字挤歪)。
+ * 设置里的字号(系统字体大小)本来就没让它跟着变,这里也只乘阅读文字的倍数。
+ */
+@Composable
+private fun bulletWidth() = 16.dp * currentReadingScale()
 
 private fun rich(text: String): AnnotatedString = buildAnnotatedString {
     for ((piece, bold) in MiniMarkdown.spans(text)) {
@@ -503,9 +556,14 @@ private fun NoteCard(
                 )
             }
             Column(modifier = Modifier.padding(end = 12.dp)) {
-                Text(n.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                // 标题、概要、每一条都登记给双指缩放(key = 列表里这张卡的 key;条目按它在这张卡里的先后编号)
+                val titleAnchor = rememberReadingAnchor(n.id, 0)
+                Text(n.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    modifier = titleAnchor.modifier, onTextLayout = titleAnchor.onTextLayout)
                 if (n.summary.isNotBlank()) {
-                    Text(n.summary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+                    val a = rememberReadingAnchor(n.id, 1)
+                    Text(n.summary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp).then(a.modifier),
+                        onTextLayout = a.onTextLayout)
                 }
                 for ((kind, label) in KIND_ORDER) {
                     val ofKind = items.filter { it.kind == kind }
@@ -517,7 +575,8 @@ private fun NoteCard(
                         modifier = Modifier.padding(top = 10.dp),
                     )
                     for (item in ofKind) {
-                        ItemRow(item = item, onToggle = { onToggle(item, it) }, onEdit = { onEditItem(item) })
+                        val a = rememberReadingAnchor(n.id, 2 + items.indexOf(item))
+                        ItemRow(item = item, anchor = a, onToggle = { onToggle(item, it) }, onEdit = { onEditItem(item) })
                     }
                 }
                 n.generator?.let { WrittenBy(it) }
@@ -527,14 +586,14 @@ private fun NoteCard(
 }
 
 @Composable
-private fun ItemRow(item: NoteItemEntity, onToggle: (Boolean) -> Unit, onEdit: () -> Unit) {
+private fun ItemRow(item: NoteItemEntity, anchor: ReadingAnchor, onToggle: (Boolean) -> Unit, onEdit: () -> Unit) {
     val action = item.kind == NoteItemKind.ACTION
     Row(verticalAlignment = if (action) Alignment.CenterVertically else Alignment.Top, modifier = Modifier.fillMaxWidth()) {
         if (action) {
             Checkbox(checked = item.done, onCheckedChange = onToggle)
         } else {
             // 圆点对着第一行字,不是对着整条的中间
-            Text("•", modifier = Modifier.width(16.dp).padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
+            Text("•", modifier = Modifier.width(bulletWidth()).padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium)
         }
         Column(modifier = Modifier.weight(1f).clickable(onClick = onEdit).padding(vertical = 4.dp)) {
             Text(
@@ -542,6 +601,8 @@ private fun ItemRow(item: NoteItemEntity, onToggle: (Boolean) -> Unit, onEdit: (
                 style = MaterialTheme.typography.bodyMedium,
                 textDecoration = if (item.done) TextDecoration.LineThrough else null,
                 color = if (item.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                modifier = anchor.modifier,
+                onTextLayout = anchor.onTextLayout,
             )
             val extra = listOfNotNull(
                 item.owner?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.notes_action_owner, it) },
@@ -555,7 +616,8 @@ private fun ItemRow(item: NoteItemEntity, onToggle: (Boolean) -> Unit, onEdit: (
 }
 
 @Composable
-private fun OverflowMenu(entries: List<Pair<String, () -> Unit>>) {
+private fun OverflowMenu(entries: List<Pair<String, () -> Unit>>) = ReadingChrome {
+    // 「⋮」和弹出来的菜单是界面部件:不跟着阅读文字放大(菜单弹在别处,但字体是从这里带过去的)
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {

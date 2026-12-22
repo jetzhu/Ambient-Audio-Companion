@@ -940,4 +940,16 @@
     <string name="hw_try_done">好了</string>
     <string name="set_conv_hotword_sound">读音相近也算</string>
     <string name="set_conv_hotword_sound_hint">识别器写得不一样、但读起来差不多(比如唤醒词是 "xiaojia xiaojia",识别器写成「小佳小佳」)也算叫到了。关掉就只认表里的写法。</string>
+    <!-- 设置 → 显示(2026-12-22):阅读文字大小、双指缩放 -->
+    <string name="grp_display">显示</string>
+    <string name="sum_text_size">文字 %1$d%%</string>
+    <string name="sum_pinch_on">双指缩放开</string>
+    <string name="sum_pinch_off">双指缩放关</string>
+    <string name="set_text_size">文字大小</string>
+    <string name="set_text_size_desc">时间线、笔记和对话页里的文字。顶栏、按钮和设置页跟着系统的字体大小,不在这里调。</string>
+    <string name="set_text_size_value">%1$d%%</string>
+    <string name="set_text_size_preview">这是一段示例文字。时间线、笔记和对话页里的字都会是这么大。The quick brown fox jumps over the lazy dog.</string>
+    <string name="set_text_size_reset" formatted="false">恢复默认(100%)</string>
+    <string name="set_pinch">双指缩放文字</string>
+    <string name="set_pinch_desc">在时间线、笔记或对话页上,两根手指张开字变大、捏拢变小,手指下面的那句话不动。三页共用同一个大小。</string>
 </resources>

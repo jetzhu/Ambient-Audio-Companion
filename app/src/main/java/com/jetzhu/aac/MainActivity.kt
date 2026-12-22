@@ -849,6 +849,35 @@ class MainActivity : ComponentActivity() {
                 }
                 return true
             }
+            "timeline_zoom", "reading_zoom", "reading_text" -> {
+                // 阅读文字大小 / 双指缩放(2026-12-22)。adb 做不了两根手指,这里走同一条路(只在模拟器上改):
+                //   --es aac_action timeline_zoom --ef scale 1.5 [--ei steps 6] [--ef at 0.5]
+                //       在正显示着的时间线上,锚点 = 列表 at 高度处(0 顶 1 底)、水平居中,分 steps 步换到 scale;
+                //       和手指捏一样定位、存盘、写那行误差日志
+                //   --es aac_action reading_zoom --es tab Notes|Ask|Timeline …   同上,发给笔记页 / 问答页(那一页要正显示着)
+                //   --es aac_action reading_text [--ef scale 1.2] [--es pinch on|off]   直接改设置(不定位);不给参数只看现状
+                if (action != "reading_text") {
+                    if (!com.jetzhu.aac.notes.NotesDebug.isEmulator()) { Logger.w(TAG, "$action: 只在模拟器上"); return true }
+                    val tab = if (action == "timeline_zoom") "Timeline" else (intent.getStringExtra("tab") ?: "Timeline")
+                    val req = com.jetzhu.aac.ui.text.ReadingZoomDebug.Request(
+                        tab, intent.getFloatExtra("scale", 1f), intent.getIntExtra("steps", 6), intent.getFloatExtra("at", 0.5f),
+                    )
+                    // 只有正显示着的那一页收得到:没显示就直接说,不假装发出去了
+                    if (!com.jetzhu.aac.ui.text.ReadingZoomDebug.isShown(tab)) { Logger.w(TAG, "$action: $tab 页现在没显示,没做(先切到那一页)"); return true }
+                    val sent = com.jetzhu.aac.ui.text.ReadingZoomDebug.requests.tryEmit(req)
+                    Logger.i(TAG, "$action: ${if (sent) "发给 $tab 了(结果看 $tab 的日志)" else "没发出去"}")
+                } else {
+                    val wantScale = intent.hasExtra("scale")
+                    val wantPinch = intent.getStringExtra("pinch")
+                    if ((wantScale || wantPinch != null) && !com.jetzhu.aac.notes.NotesDebug.isEmulator()) {
+                        Logger.w(TAG, "reading_text: 只在模拟器上改"); return true
+                    }
+                    if (wantScale) com.jetzhu.aac.ui.text.ReadingText.setScale(applicationContext, intent.getFloatExtra("scale", 1f), persist = true)
+                    if (wantPinch != null) com.jetzhu.aac.ui.text.ReadingText.setPinchEnabled(applicationContext, wantPinch != "off")
+                    Logger.i(TAG, "reading_text: ${com.jetzhu.aac.ui.text.ReadingText.percent()}%, 双指缩放${if (com.jetzhu.aac.ui.text.ReadingText.pinchEnabled) "开" else "关"}")
+                }
+                return true
+            }
             "ui_smooth" -> {
                 // 时间线定稿过渡的平滑开关(前后对比用;只影响显示):--es v on|off
                 intent.getStringExtra("v")?.let { com.jetzhu.aac.ui.screen.TimelineSmoothing.enabled = it != "off" }

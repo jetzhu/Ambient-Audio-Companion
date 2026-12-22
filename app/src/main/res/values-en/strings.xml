@@ -937,4 +937,16 @@
     <string name="hw_try_done">Done</string>
     <string name="set_conv_hotword_sound">Count sound-alikes</string>
     <string name="set_conv_hotword_sound_hint">Count it when the recogniser writes something different that sounds almost the same (such as “小佳小佳” for the hot word “xiaojia xiaojia”). Off: only spellings in the list count.</string>
+    <!-- Settings → Display (2026-12-22): reading text size, pinch to zoom -->
+    <string name="grp_display">Display</string>
+    <string name="sum_text_size">text %1$d%%</string>
+    <string name="sum_pinch_on">pinch zoom on</string>
+    <string name="sum_pinch_off">pinch zoom off</string>
+    <string name="set_text_size">Text size</string>
+    <string name="set_text_size_desc">Text in Timeline, Notes and Conversation. The top bar, buttons and Settings follow the system font size instead.</string>
+    <string name="set_text_size_value">%1$d%%</string>
+    <string name="set_text_size_preview">This is sample text. Transcripts, notes and replies will appear at this size. 这是一段示例文字。</string>
+    <string name="set_text_size_reset" formatted="false">Reset to 100%</string>
+    <string name="set_pinch">Pinch to change text size</string>
+    <string name="set_pinch_desc">On Timeline, Notes or Conversation, spread two fingers to enlarge text and pinch them together to shrink it; the words under your fingers stay put. All three tabs share one size.</string>
 </resources>

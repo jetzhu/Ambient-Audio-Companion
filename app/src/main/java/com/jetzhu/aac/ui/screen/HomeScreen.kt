@@ -87,6 +87,15 @@ import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.data.TranscriptWithTime
 import com.jetzhu.aac.query.ApiKeyStore
 import com.jetzhu.aac.stt.TranslationManager
+import com.jetzhu.aac.ui.text.ReadingText
+import com.jetzhu.aac.ui.text.ReadingTextScope
+import com.jetzhu.aac.ui.text.ReadingZoomChip
+import com.jetzhu.aac.ui.text.contentPadding
+import com.jetzhu.aac.ui.text.currentReadingScale
+import com.jetzhu.aac.ui.text.readingPinchZoom
+import com.jetzhu.aac.ui.text.rememberReadingAnchor
+import com.jetzhu.aac.ui.text.rememberReadingZoom
+import com.jetzhu.aac.ui.text.scaledBy
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -185,8 +194,11 @@ fun HomeScreen() {
     val interim = if (holdNow != null && holdNow.smooth && !caught) LiveText.join(holdNow.ghost, live) else live
 
     val textMeasurer = rememberTextMeasurer()
-    val bodyStyle = MaterialTheme.typography.bodyLarge
-    val fontPx = with(LocalDensity.current) { bodyStyle.fontSize.toPx() }
+    // 字距估计要用屏幕上真在用的字号量(双指缩放 / 设置里调过文字大小以后,时间线的字是放大过的):
+    // 宽度和字号一起放大,算出来的 em 不变,实时行的字距(em)在哪个大小都对。
+    // 倍数到量的时候(下面的 LaunchedEffect 里)才读:这里读的话每换一档整个时间线页都要重组一遍(捏的时候每档都慢)
+    val baseBodyStyle = MaterialTheme.typography.bodyLarge
+    val uiDensity = LocalDensity.current
     var freshIds by remember { mutableStateOf(emptySet<Long>()) }
     // 新段第一次组合时就得知道它是"刚定稿的"(颜色从灰起步),所以接住的这一帧直接算进来,不等下面的副作用
     val freshNow = if (caught && holdNow!!.smooth) freshIds + heldSegs.map { it.id } else freshIds
@@ -210,6 +222,8 @@ fun HomeScreen() {
         // 只在定稿段和影子字一样时量(本机识别 + 标点模型);云端换了说法、回声剪了字时宽度差不全是标点,不量
         val ghost = h.ghost.trim()
         val cjk = LiveText.isCjk(ghost)
+        val bodyStyle = baseBodyStyle.scaledBy(ReadingText.scale)
+        val fontPx = with(uiDensity) { bodyStyle.fontSize.toPx() }
         val usedEm = TimelineSmoothing.density.spacingEm(cjk)
         val texts = heldSegs.sortedBy { it.id }.map { it.text }   // transcripts 是新的在前:按说的先后接起来再比
         val sample = if (!LiveText.sameWords(ghost, texts)) null else {
@@ -225,6 +239,8 @@ fun HomeScreen() {
     }
 
     val listState = rememberLazyListState()
+    // 双指缩放文字(2026-12-22):三页共用一个大小,见 ReadingText / ReadingZoom
+    val zoom = rememberReadingZoom(listState, "Timeline")
     // 日期条按手机现在的时区分天,"今天/昨天"按现在的日期(见 rememberTimelineClock:过了午夜、睡了一夜醒来、换了时区都会换)
     val clock by rememberTimelineClock()
     val today = clock.today
@@ -274,6 +290,18 @@ fun HomeScreen() {
             if (i is DragInteraction.Start) follow = false
         }
     }
+    // 双指缩放和跟随(S6):捏一下也算用户接管(关跟随,右上角出「回到实时」)——
+    // 除非本来就跟着实时、捏的又正是跟随对着的那一行(灰色实时行;翻译模式下是最新定稿的那段;没在说话时是最后一行):
+    // 那是在看正在说的话,放开手接着跟。实时行下面露着、捏的却是它上面那句,算接管 —— 不然手一放列表又跳回底下
+    // "本来跟着"按第一根手指按下时算:第二根手指到之前,第一根手指可能已经让列表开始拖、把跟随关了
+    val zoomFollow = remember { ZoomFollowMemo() }
+    zoom.onFirstDown = { zoomFollow.followAtDown = follow }
+    zoom.onPinchStart = { key ->
+        val live = key == TimelineProbe.INTERIM_KEY || key == anchorKeyLatest
+        zoomFollow.keep = zoomFollow.followAtDown && windowLiveLatest && live
+        follow = zoomFollow.keep
+    }
+    zoom.onPinchEnd = { if (zoomFollow.keep && windowLiveLatest) follow = true }
     LaunchedEffect(state) {
         if (state !is RecordingState.Recording) return@LaunchedEffect
         var lastT = 0L
@@ -289,6 +317,9 @@ fun HomeScreen() {
             probe.onFrame(info, lastStep, follow)
             lastStep = 0f
             if (info.totalItemsCount == 0) continue
+            // 双指缩放时锚点归缩放管(手指下面那个字不动),跟随这几帧不滚,也不判断"滑回了底部"。
+            // 手抬起来后临时垫的空白还在收的那 0.35 秒也不滚:底部留白里还算着空白,按它对齐会滚进空白、再被拉回来
+            if (zoom.busy) continue
             if (fx.settleRequested) { fx.settleRequested = false; settling = true; settleElapsed = 0f; settlePrev = 0f }
 
             // 底部留白(afterContentPadding)也要算进去:不然锚点的底对齐到列表最底边,实时行半截压在录音胶囊的阴影下
@@ -347,7 +378,7 @@ fun HomeScreen() {
     LaunchedEffect(state) {
         if (state is RecordingState.Recording) return@LaunchedEffect
         snapshotFlow {
-            !follow && windowLiveLatest && !jumpingLive && !listState.isScrollInProgress && laidOut() && !listState.canScrollForward
+            !follow && windowLiveLatest && !jumpingLive && !zoom.busy && !listState.isScrollInProgress && laidOut() && !listState.canScrollForward
         }.collect { if (it) follow = true }
     }
     // 一页分几步换(见 TimelinePaging.MAX_STEP_ROWS),每步等列表按新数据排好了再换下一步:
@@ -364,7 +395,8 @@ fun HomeScreen() {
             val dir = snapshotFlow {
                 val s = sliceLatest
                 when {
-                    s == null || !didInitialScroll || jumpingLive || rowsLatest.isEmpty() || !laidOut() -> null
+                    // 双指缩放时不翻页:字号一变屏幕上的行数跟着变,别把这当成"滑到了顶";手抬起来后再看
+                    s == null || !didInitialScroll || jumpingLive || zoom.busy || rowsLatest.isEmpty() || !laidOut() -> null
                     !s.range.fromStart && listState.firstVisibleItemIndex < PREFETCH_ROWS -> TimelineWindow.Loading.OLDER
                     !s.range.live && (listState.layoutInfo.visibleItemsInfo.last().index >=
                         listState.layoutInfo.totalItemsCount - 1 - PREFETCH_ROWS) -> TimelineWindow.Loading.NEWER
@@ -383,7 +415,7 @@ fun HomeScreen() {
         fun wanted(): Boolean {
             val s = sliceLatest ?: return false
             val info = listState.layoutInfo
-            return follow && s.range.live && s.newestFirst.size > TimelinePaging.TRIM_AT && laidOut() &&
+            return follow && !zoom.busy && s.range.live && s.newestFirst.size > TimelinePaging.TRIM_AT && laidOut() &&
                 info.visibleItemsInfo.last().index >= info.totalItemsCount - 1
         }
         while (true) {
@@ -462,13 +494,16 @@ fun HomeScreen() {
     }
 
     Box(modifier = Modifier.fillMaxSize().onGloballyPositioned { boxTopPx = it.positionInRoot().y.roundToInt() }) {
+      // 列表里的字按阅读文字大小放大;浮在上面的时间标签、「回到实时」不在里面,不放大
+      ReadingTextScope(zoom) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().readingPinchZoom(zoom),
             // 没在录音时右下角有「开始录音」按钮浮在上面:多留出它的高度,最后几行不被它挡住
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp,
-                bottom = if (state is RecordingState.Idle || state is RecordingState.Error) 96.dp else 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            // 再加上捏的时候在开头 / 末尾临时垫的空白(平时 0;排版时才读,见 ReadingZoom.startSlackPx)
+            contentPadding = zoom.contentPadding(PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp,
+                bottom = if (state is RecordingState.Idle || state is RecordingState.Error) 96.dp else 20.dp)),
+            verticalArrangement = Arrangement.spacedBy(ReadingText.spacing(8.dp, currentReadingScale())),
         ) {
             if (rows.isEmpty() && !showInterim) {
                 item {
@@ -486,8 +521,8 @@ fun HomeScreen() {
                         is TranscriptRow.Start -> StartRow()
                         is TranscriptRow.DayHeader -> DayHeaderRow(dayLabels.label(row.day, today))
                         is TranscriptRow.Marker -> TimeMarker(timeFormat.format(Date(row.ms)))
-                        is TranscriptRow.Seg -> SegmentRow(row.ts, fresh = row.ts.id in freshNow)
-                        is TranscriptRow.Aac -> AacRow(row.turn)
+                        is TranscriptRow.Seg -> SegmentRow(row.ts, row.key, fresh = row.ts.id in freshNow)
+                        is TranscriptRow.Aac -> AacRow(row.turn, row.key)
                     }
                 }
                 if (showInterim) {
@@ -495,6 +530,9 @@ fun HomeScreen() {
                 }
             }
         }
+      }
+        // 捏的时候顶上中间的百分比(在时间标签和「回到实时」那一排下面,不挡它们)
+        ReadingZoomChip(zoom, Modifier.align(Alignment.TopCenter).padding(top = 64.dp))
         // 顶上一排(浮在列表上,不占列表的地方 —— 列表排法不变,翻页时看着的行照样不动):
         // 左边是"现在看的是什么时候"的小标签(往前/往后装一页时前面加个转圈,装页的提示合进来了),右边是「回到实时」。
         // 放在一个 Row 里:标签最多占到按钮左边,字长了截断,两个永远不会叠在一起
@@ -742,6 +780,13 @@ private const val FRESH_COLOR_MS = 450
  */
 private class LiveHold(val ghost: String, val afterId: Long, val smooth: Boolean)
 
+/** 双指缩放和跟随(只在手势回调里读写,不用触发重组) */
+private class ZoomFollowMemo {
+    var followAtDown = true
+    /** 这一次捏的是正在跟着的最底下那一行:放开手接着跟 */
+    var keep = false
+}
+
 /** 界面(定稿段到了)告诉跟随循环:下一帧开始缓动 */
 private class FollowFx {
     @Volatile var settleRequested = false
@@ -751,7 +796,8 @@ private class FollowFx {
 
 /** AAC 在对话里说的一段:另一种样式,前面写"AAC",不是有人说的话 */
 @Composable
-private fun AacRow(t: com.jetzhu.aac.data.AssistantTurnEntity) {
+private fun AacRow(t: com.jetzhu.aac.data.AssistantTurnEntity, key: Any) {
+    val anchor = rememberReadingAnchor(key)
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
         verticalAlignment = Alignment.Top,
@@ -767,6 +813,8 @@ private fun AacRow(t: com.jetzhu.aac.data.AssistantTurnEntity) {
             style = MaterialTheme.typography.bodyLarge,
             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
             color = MaterialTheme.colorScheme.tertiary,
+            modifier = anchor.modifier,
+            onTextLayout = anchor.onTextLayout,
         )
     }
 }
@@ -822,7 +870,10 @@ private fun StartRow() {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SegmentRow(ts: TranscriptWithTime, fresh: Boolean = false) {
+private fun SegmentRow(ts: TranscriptWithTime, key: Any, fresh: Boolean = false) {
+    // 双指缩放按手指下面的字定位:原文一段、译文一段
+    val anchor0 = rememberReadingAnchor(key, 0)
+    val anchor1 = rememberReadingAnchor(key, 1)
     var showQwen by remember(ts.id) { mutableStateOf(true) }
     // 刚从实时行定稿过来的段:从实时行的灰慢慢变成正文颜色 —— 看起来是"写定了",不是突然换了一行字
     val settle = remember(ts.id) { Animatable(if (fresh) 0f else 1f) }
@@ -859,21 +910,28 @@ private fun SegmentRow(ts: TranscriptWithTime, fresh: Boolean = false) {
                 text = if (hasQwen && showQwen) "$baseText ✨" else baseText,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (foreignPending) MaterialTheme.colorScheme.onSurfaceVariant else textColor,
+                modifier = anchor0.modifier,
+                onTextLayout = anchor0.onTextLayout,
             )
             !mode.bilingual -> Text(
                 // 仅译文:译出优先;还没译出/译不动时退回原文
                 text = translated ?: baseText,
                 style = MaterialTheme.typography.bodyLarge,
                 color = textColor,
+                modifier = anchor0.modifier,
+                onTextLayout = anchor0.onTextLayout,
             )
             else -> {  // 双语:原文 + 译文(已是目标语言的段 translated=null,只显原文那一行)
-                Text(baseText, style = MaterialTheme.typography.bodyLarge, color = textColor)
+                Text(baseText, style = MaterialTheme.typography.bodyLarge, color = textColor,
+                    modifier = anchor0.modifier, onTextLayout = anchor0.onTextLayout)
                 if (translated != null) {
                     Text(
                         translated!!,
                         style = MaterialTheme.typography.bodyMedium,
                         fontStyle = FontStyle.Italic,
                         color = MaterialTheme.colorScheme.primary,
+                        modifier = anchor1.modifier,
+                        onTextLayout = anchor1.onTextLayout,
                     )
                 }
             }
@@ -891,12 +949,14 @@ private fun hasCjk(s: String): Boolean = s.any { it.code in 0x4E00..0x9FFF }
  */
 @Composable
 private fun InterimRow(text: String, smooth: Boolean) {
+    val anchor = rememberReadingAnchor(TimelineProbe.INTERIM_KEY)
     Text(
         text = text,
         style = MaterialTheme.typography.bodyLarge,
         fontStyle = if (smooth) null else FontStyle.Italic,
         letterSpacing = if (smooth) TimelineSmoothing.density.spacingEm(LiveText.isCjk(text)).em else TextUnit.Unspecified,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp).then(anchor.modifier),
+        onTextLayout = anchor.onTextLayout,
     )
 }

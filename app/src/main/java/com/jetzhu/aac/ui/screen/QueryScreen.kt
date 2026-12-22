@@ -44,12 +44,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.OutlinedButton
 import com.jetzhu.aac.audio.ClipPlayer
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -71,9 +73,20 @@ import com.jetzhu.aac.ask.PcRecords
 import com.jetzhu.aac.data.AacDatabase
 import com.jetzhu.aac.query.LlmRouter
 import com.jetzhu.aac.records.RecordStore
+import com.jetzhu.aac.ui.text.ReadingAnchor
+import com.jetzhu.aac.ui.text.ReadingChrome
+import com.jetzhu.aac.ui.text.ReadingTextScope
+import com.jetzhu.aac.ui.text.ReadingZoomChip
+import com.jetzhu.aac.ui.text.readingZoomScroll
+import com.jetzhu.aac.ui.text.rememberReadingAnchor
+import com.jetzhu.aac.ui.text.rememberReadingZoom
 
 /**
  * 问答(第 3 步):在手机持有的记录里找答案,回答带出处,点出处看原话(QA-1、QA-4、QA-5、NOTE-15 的看原话部分)。
+ *
+ * 文字大小(2026-12-22):一问一答(问题、回答、边出边显示的回答、出处、提醒、谁答的)按「阅读文字大小」放大,
+ * 和时间线、笔记共用一个,两根手指捏也能调(见 ReadingText)。不放大的是界面部件:顶上的模型选择和「新对话」、
+ * 说明文字、对话开关那张卡、「念不出来」的提示、输入框和「问」按钮、回答卡片里的「查了再答」「念」按钮、看原话的对话框。
  */
 @Composable
 fun QueryScreen(onStartConversation: () -> Unit = {}) {
@@ -84,8 +97,14 @@ fun QueryScreen(onStartConversation: () -> Unit = {}) {
     var error by remember { mutableStateOf<String?>(null) }
     var opened by remember { mutableStateOf<Excerpt?>(null) }
     val scroll = rememberScrollState()
+    val zoom = rememberReadingZoom(scroll, "Ask")
 
-    LaunchedEffect(turns.size, running) { scroll.animateScrollTo(scroll.maxValue) }
+    // 有新的一问、回答又出了几个字:滚到最底下。正在用两根手指缩放时、手抬起来后临时垫的空白还在收的时候先等一等:
+    // 捏的时候和"手指下面的字不动"打架;收空白时 maxValue 里还算着空白,会滚进空白、再被拉回来
+    LaunchedEffect(turns.size, running) {
+        snapshotFlow { zoom.busy }.first { !it }
+        scroll.animateScrollTo(scroll.maxValue)
+    }
     // 进页面就叫醒选的那个自己的模型(路打开、冷着的模型载入),第一问不至于因为慢被换掉(CONV-9)
     LaunchedEffect(Unit) {
         AskRunner.warm(context)
@@ -93,10 +112,13 @@ fun QueryScreen(onStartConversation: () -> Unit = {}) {
         if (ApiKeyStore.isConvStartOnOpen(context) && !ConversationController.isOn) onStartConversation()
     }
 
+  Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scroll)
+            // = verticalScroll(scroll),再接上双指缩放文字(整页都能捏,按手指下面的字定位)
+            .readingZoomScroll(zoom, scroll)
+            // (捏的时候在开头 / 末尾临时垫的空白由 readingZoomScroll 加在这层留白外面,平时 0)
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -115,31 +137,41 @@ fun QueryScreen(onStartConversation: () -> Unit = {}) {
             )
         }
 
-        for (turn in turns) TurnCard(turn, onOpen = { opened = it },
-            onLookupAgain = { if (running == null) AskRunner.askAgainWithLookup(context, turn) })
+        // 一问一答:按阅读文字大小放大(ReadingTextScope 不另起一层布局,里面的卡片照样是这一列里的一项)
+        ReadingTextScope(zoom) {
+            // 每一轮的文字登记给双指缩放时用的 key:第几轮(新对话会清空、只往后加,序号不会错位)
+            turns.forEachIndexed { i, turn ->
+                TurnCard(turn, key = "turn$i", onOpen = { opened = it },
+                    onLookupAgain = { if (running == null) AskRunner.askAgainWithLookup(context, turn) })
+            }
 
-        running?.let { r ->
-            QuestionBubble(r.question, r.spoken)
-            if (r.partial.isNotBlank()) {
-                // 回答边出边显示(出处编号最后才换成能点的)
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(r.partial, modifier = Modifier.padding(14.dp).testTag("conv_partial"), style = MaterialTheme.typography.bodyMedium) }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text(progressText(r.progress), style = MaterialTheme.typography.bodySmall)
+            running?.let { r ->
+                QuestionBubble(r.question, r.spoken, rememberReadingAnchor(RUNNING_KEY, 0))
+                if (r.partial.isNotBlank()) {
+                    // 回答边出边显示(出处编号最后才换成能点的)
+                    val a = rememberReadingAnchor(RUNNING_KEY, 1)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(r.partial, modifier = Modifier.padding(14.dp).testTag("conv_partial").then(a.modifier),
+                            style = MaterialTheme.typography.bodyMedium, onTextLayout = a.onTextLayout)
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text(progressText(r.progress), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
-        }
 
-        error?.let {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("⚠ $it", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium) }
+            error?.let {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("⚠ $it", modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium) }
+            }
         }
 
         // 念不出来(缺这种语言的离线语音、语音引擎用不了):写明,给「打开语音设置」
@@ -175,9 +207,15 @@ fun QueryScreen(onStartConversation: () -> Unit = {}) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    // 捏的时候顶上中间的百分比(不放大;浮在内容上面)
+    ReadingZoomChip(zoom, Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+  }
 
     opened?.let { SourceDialog(it, onDismiss = { opened = null }) }
 }
+
+/** 正在回答的那一轮登记文字用的 key */
+private const val RUNNING_KEY = "running"
 
 @Composable
 private fun progressText(p: AskEngine.Progress): String = when {
@@ -186,7 +224,7 @@ private fun progressText(p: AskEngine.Progress): String = when {
 }
 
 @Composable
-private fun QuestionBubble(text: String, spoken: Boolean = false) {
+private fun QuestionBubble(text: String, spoken: Boolean = false, anchor: ReadingAnchor = ReadingAnchor.NONE) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
         modifier = Modifier.fillMaxWidth(),
@@ -195,14 +233,15 @@ private fun QuestionBubble(text: String, spoken: Boolean = false) {
             // 说的还是打的(CONV-1:两种在同一条线里)
             Text("[" + stringResource(if (spoken) R.string.conv_spoken else R.string.conv_typed) + "] ",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(text, style = MaterialTheme.typography.bodyMedium)
+            Text(text, style = MaterialTheme.typography.bodyMedium, modifier = anchor.modifier, onTextLayout = anchor.onTextLayout)
         }
     }
 }
 
 @Composable
-private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit, onLookupAgain: () -> Unit) {
-    QuestionBubble(turn.question, turn.spoken)
+private fun TurnCard(turn: AskResult, key: String, onOpen: (Excerpt) -> Unit, onLookupAgain: () -> Unit) {
+    QuestionBubble(turn.question, turn.spoken, rememberReadingAnchor(key, 0))
+    val answerAnchor = rememberReadingAnchor(key, 1)
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
         modifier = Modifier.fillMaxWidth(),
@@ -218,6 +257,8 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit, onLookupAgain: 
             ClickableText(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onPrimaryContainer),
+                modifier = answerAnchor.modifier,
+                onTextLayout = answerAnchor.onTextLayout,
                 onClick = { offset ->
                     text.getStringAnnotations(CITE, offset, offset).firstOrNull()?.item?.toIntOrNull()?.let { n ->
                         turn.citations.firstOrNull { it.number == n }?.let { onOpen(it.excerpt) }
@@ -247,14 +288,17 @@ private fun TurnCard(turn: AskResult, onOpen: (Excerpt) -> Unit, onLookupAgain: 
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f).testTag("conv_lookup_mark"),
                 )
-                if (!turn.lookedUp) TextButton(onClick = onLookupAgain, modifier = Modifier.testTag("conv_lookup_again")) {
-                    Text(stringResource(R.string.conv_lookup_again), style = MaterialTheme.typography.labelSmall)
+                // 按钮不跟着阅读文字放大
+                if (!turn.lookedUp) ReadingChrome {
+                    TextButton(onClick = onLookupAgain, modifier = Modifier.testTag("conv_lookup_again")) {
+                        Text(stringResource(R.string.conv_lookup_again), style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { AnsweredBy(turn) }
                 // 「念」:把这一条念出来(CONV-13)
-                if (turn.answer.isNotBlank()) {
+                if (turn.answer.isNotBlank()) ReadingChrome {
                     val ctx = LocalContext.current
                     TextButton(onClick = { com.jetzhu.aac.converse.SpeechOut.sayAll(ctx, turn.answer) }, modifier = Modifier.testTag("conv_read_aloud")) {
                         Text(stringResource(R.string.conv_read_aloud), style = MaterialTheme.typography.labelSmall)

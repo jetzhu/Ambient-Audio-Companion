@@ -22,6 +22,8 @@ class AacApplication : Application() {
         Logger.i(TAG, "AAC Application 启动 - v0.1.0")
         // ②翻译显示偏好(默认关)载入,供顶栏/转写区 StateFlow 即时反映
         com.jetzhu.aac.stt.TranslationManager.init(this)
+        // 阅读文字大小和双指缩放开关(时间线、笔记、问答共用):第一次画界面前读回来,不闪一下默认大小
+        com.jetzhu.aac.ui.text.ReadingText.init(this)
         // Step 3.2 验证 native 链路:仅 debug build 调一次
         if (BuildConfig.DEBUG) {
             try {

@@ -37,10 +37,10 @@ import com.jetzhu.aac.stt.TranslationManager
 import com.jetzhu.aac.sync.SyncRunner
 
 /**
- * 设置(2026-12-10 改版,jet 定):首页是七组的清单,每行一句现状;点进去是那一组的一页,返回回到清单。
+ * 设置(2026-12-10 改版,jet 定):首页是几组的清单,每行一句现状;点进去是那一组的一页,返回回到清单。
  * 改了就生效,没有"保存并应用"。组和页:
  *   录音 · 转写 · 笔记和问答 · 我的电脑(其中的「网页访问」单独一页,局域网配对收在「其他连接方式」)·
- *   隐私和数据 · 模型和服务(速率限制和云端转写的顺序收在「高级」)· 通用
+ *   隐私和数据 · 模型和服务(速率限制和云端转写的顺序收在「高级」)· 显示(2026-12-22:阅读文字大小、双指缩放)· 通用
  */
 enum class SettingsPage(val key: String, val parent: String?) {
     RECORDING("recording", null),
@@ -50,6 +50,7 @@ enum class SettingsPage(val key: String, val parent: String?) {
     WEB("web", "computer"),
     PRIVACY("privacy", null),
     MODELS("models", null),
+    DISPLAY("display", null),
     GENERAL("general", null);
 
     companion object {
@@ -71,11 +72,12 @@ fun SettingsScreen() {
         SettingsPage.WEB -> WebAccessSettingsPage(onBack = back)
         SettingsPage.PRIVACY -> PrivacySettingsPage(onBack = back)
         SettingsPage.MODELS -> ModelsSettingsPage(onBack = back)
+        SettingsPage.DISPLAY -> DisplaySettingsPage(onBack = back)
         SettingsPage.GENERAL -> GeneralSettingsPage(onBack = back)
     }
 }
 
-/** 首页:七组,每组一行(标题 + 现状),点进去 */
+/** 首页:每组一行(标题 + 现状),点进去 */
 @Composable
 private fun SettingsHome(open: (SettingsPage) -> Unit) {
     val context = LocalContext.current
@@ -103,6 +105,7 @@ private fun SettingsHome(open: (SettingsPage) -> Unit) {
         Triple(SettingsPage.COMPUTER, R.string.computer_title, computerLine ?: ""),
         Triple(SettingsPage.PRIVACY, R.string.grp_privacy, privacySummary(context)),
         Triple(SettingsPage.MODELS, R.string.grp_models, modelsSummary(context)),
+        Triple(SettingsPage.DISPLAY, R.string.grp_display, displaySummary(context)),
         Triple(SettingsPage.GENERAL, R.string.grp_general, generalSummary(context)),
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -178,6 +181,12 @@ private fun modelsSummary(c: android.content.Context): String {
     }
     return if (first == null) c.getString(R.string.sum_models_none) else c.getString(R.string.sum_models_first, c.getString(first.labelRes))
 }
+
+/** 显示:文字多大、双指缩放开没开(读 Compose 状态:在别的页捏过,回到这里就是新的) */
+private fun displaySummary(c: android.content.Context): String = listOf(
+    c.getString(R.string.sum_text_size, com.jetzhu.aac.ui.text.ReadingText.percent()),
+    c.getString(if (com.jetzhu.aac.ui.text.ReadingText.pinchEnabled) R.string.sum_pinch_on else R.string.sum_pinch_off),
+).joinToString(" · ")
 
 private fun generalSummary(c: android.content.Context): String = c.getString(
     when (LocaleManager.getLang(c)) {
