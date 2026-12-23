@@ -112,12 +112,16 @@ object AskRunner {
      * 提一个问题(接在当前那条线后面)。已经在回答别的问题时不接。
      * @param spoken 说的(回答要念出来、要短)还是打的
      * @param forceLookup 一定先查记录(「查记录再答」)
+     * @param onReset 说的一轮:之前经 [onProgress] 交出去的那部分回答作废了,后面的从头算([ThreadEngine.Reset])。
+     *   takeBack = true:那不是给用户的回答,正在念的要停下、记下的也不算;false:只是后面的文字从头算。
+     *   和 [onProgress] 在同一个协程里依次调
      * @param onDone 回答完了(或者失败了)时调,给对话那边接着念、接着听
      */
     fun ask(
         context: Context, question: String, spoken: Boolean = false, forceLookup: Boolean = false,
         recordsAllowed: Boolean = true,
         onProgress: (tool: String?, partial: String) -> Unit = { _, _ -> },
+        onReset: (takeBack: Boolean) -> Unit = {},
         onDone: (AskResult?) -> Unit = {},
     ): Boolean {
         val q = question.trim()
@@ -131,7 +135,9 @@ object AskRunner {
                 val model = TurnModel(app)
                 val r = threadEngine(app, model).answer(s, q, spoken, forceLookup, recordsAllowed) { p ->
                     _running.value = Running(q, AskEngine.Progress(p.step, p.tool), p.partial, spoken)
-                    try { onProgress(p.tool, p.partial) } catch (e: Exception) { Logger.w(TAG, "边出边给的回调出错: ${e.javaClass.simpleName}") }
+                    try {
+                        if (p.reset != null) onReset(p.reset == ThreadEngine.Reset.TAKE_BACK) else onProgress(p.tool, p.partial)
+                    } catch (e: Exception) { Logger.w(TAG, "边出边给的回调出错: ${e.javaClass.simpleName}") }
                 }
                 val tagged = r.copy(
                     answeredBy = model.chosen?.let { AskModels.label(app, it) },

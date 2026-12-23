@@ -48,6 +48,10 @@ object ConversationController {
     private const val STALLED_MS = 30_000L
     /** 回答完的那一刻识别器可能还落后几秒:最多按落后 3 秒算,免得回答完马上就结束 */
     private const val IDLE_LAG_GRACE_MS = 3_000L
+    /** 回答完以后等识别器处理到回答结束的那一刻,最多等这么久(它卡住了就不等了) */
+    private const val STALE_WAIT_MS = 5_000L
+    /** 把在途的话定稿,最多等这么久 */
+    private const val FLUSH_WAIT_MS = 3_000L
 
     enum class EndReason { NO_SPEECH, USER, RECORDING_STOPPED, FORGOTTEN, SCREEN_OFF_TOO_LONG, NOT_RECORDING }
 
@@ -98,6 +102,8 @@ object ConversationController {
         data class AnswerDone(val answer: String?, val lookedUp: Boolean, val result: com.jetzhu.aac.ask.AskResult? = null) : Event
         data class Speaking(val on: Boolean) : Event
         data object StopSpeaking : Event
+        /** 已经开始念的那几句被收回了(不是给用户的回答,CONV-19) */
+        data object TookBack : Event
         data object CaptureEnded : Event
         data object Tick : Event
         data object SendNow : Event
@@ -180,6 +186,17 @@ object ConversationController {
         var chunker = SentenceChunker()
         var writer: AssistantTurnWriter? = null   // 这一轮 AAC 说的话,边念边记(CONV-7)
         var turnSpan: Pair<Long, Long>? = null
+        var turnZh = true               // 这一轮用户说的是不是中文("后面的请看屏幕"用哪种话说)
+        // 这次对话里 AAC 答过了没有、上一次的回答里有没有反问:答过以后用户随口应一声("好的""谢谢")不当成新的一轮(CONV-19)
+        var afterReply = false
+        var lastReplyAsked = false
+        // > 0:回答完了,等识别器处理到这一刻,把在途的话定稿、丢掉(见 dropStale)
+        var dropStaleAt = 0L
+        var dropStaleAskedAt = 0L
+        // 没关闸的时候(耳机、回声消除):念完以后的第一帧里有人声就不丢了
+        var dropUnlessVoice = false
+        // 刚才因为有人声没丢;要是那点声音后来不成一轮(太短),还是丢
+        var sparedStale = false
         // 开始时先定稿一次:那之前环境里没说完的半句单独成段,不算进第一轮。
         // 由唤醒词开始的除外:这个人可能还在接着说("xiaojia xiaojia,明天几点开会"),那句话就是第一轮
         var ignoreSentences = !byHotWord
@@ -206,6 +223,7 @@ object ConversationController {
 
         fun endTurn(drop: Boolean) {
             if (collecting) return
+            sparedStale = false
             collecting = true
             scope.launch { val ok = ConversationFeed.flush(); ch.trySend(Event.FlushDone(ok, drop)) }
         }
@@ -213,6 +231,23 @@ object ConversationController {
         fun backToListening() {
             detector.reset(); sentences.clear(); lastInterim = ""
             _state.value = State.Listening
+        }
+
+        // 回答完了、回到在听的时候(CONV-19):AAC 想和念的那段时间里,识别器听到的话(屋里别人说的)还攒在"在途"里
+        // 没定稿;不清掉的话,接下来随便一点人声就会把这一整段当成新的一轮发给模型(2026-12-23 就这样发出去过 29 个字)。
+        // 做法:等识别器处理到回答结束的那一刻([at]),定稿一次、丢掉(那些话照常留在时间线里),回答完以后那 1 秒的钟
+        // 从那以后起算。和对话刚开始时"先定稿一次"是同一个办法。
+        fun dropStale(at: Long, unlessVoice: Boolean = false) {
+            ignoreSentences = true
+            dropStaleAt = at
+            dropStaleAskedAt = System.currentTimeMillis()
+            dropUnlessVoice = unlessVoice
+            sparedStale = false
+        }
+
+        fun flushStale() {
+            dropStaleAt = 0
+            scope.launch { withTimeoutOrNull(FLUSH_WAIT_MS) { ConversationFeed.flush() }; ch.trySend(Event.FlushDone(supported = true, drop = true)) }
         }
 
         try {
@@ -233,9 +268,17 @@ object ConversationController {
                             answering = false
                             idleSince = maxOf(SpeechOut.lastEndMs(), heardUpTo)
                             idleLimit = IDLE_AFTER_REPLY_MS
+                            // 能开口打断的时候(回声消除、耳机)用户可能已经在说了(识别器的字还没出来时只看得出有人声):
+                            // 那是他这一轮的话,不丢
+                            val talking = detector.started || detector.voicing
                             backToListening()
+                            // 在途的话算到念完为止(外放:到尾音快完,那段本来就关着闸):用户紧接着说的不能一起丢掉。
+                            // 没关闸的时候(耳机、回声消除)念完的那一刻已经过去了,切不到那么准:念完以后的第一帧里有人声,
+                            // 就当用户紧接着开口了,不丢(和上面的 talking 一个意思)
+                            if (!talking) dropStale(maxOf(SpeechOut.staleEndMs(), 1L), unlessVoice = canceller != null || OutputRoute.private)
                         }
                     }
+                    Event.TookBack -> if (thinking) _state.value = State.Thinking
                     Event.StopSpeaking -> {
                         writer?.onStopped()
                         SpeechOut.stop()
@@ -260,6 +303,19 @@ object ConversationController {
                             // 先定稿一次:开始之前环境里没说完的半句单独成段,不算进第一轮
                             scope.launch { ConversationFeed.flush(); ch.trySend(Event.FlushDone(supported = true, drop = true)) }
                             continue
+                        }
+                        // 回答完了:识别器处理到回答结束的那一刻,就把在途的话(AAC 想和念的时候听到的)定稿、丢掉
+                        if (dropStaleAt > 0) {
+                            if (!dropUnlessVoice) {
+                                // 提前两帧要:这一帧已经进了识别器,定稿又要等下一帧进去以后才做,这样正好切在那一刻(之后 0.1 秒以内)
+                                if (e.at + 2 * TurnDetector.FRAME_MS >= dropStaleAt) flushStale()
+                                continue
+                            }
+                            // 没关闸:等念完以后的第一帧。没有人声就定稿(切在念完以后 0.2 秒上下);
+                            // 有人声就是用户紧接着开口了,不定稿、不丢,这一帧照常算进他这一轮
+                            if (e.at < dropStaleAt) continue
+                            if (!e.speech) { flushStale(); continue }
+                            dropStaleAt = 0; ignoreSentences = false; sparedStale = true
                         }
                         // 开着回声消除、或者 AAC 的声音进耳机,回答已经出完、AAC 还在念:有人开口(说的不是 AAC 自己的话)就停下来听
                         if (bargeAllowed && (canceller != null || OutputRoute.private) && answering && !thinking && !collecting) {
@@ -286,20 +342,35 @@ object ConversationController {
                         if (thinking || answering || collecting || ignoreSentences) continue
                         when (detector.onVoice(e.speech, e.at)) {
                             TurnDetector.Verdict.ENDED -> endTurn(drop = false)
-                            TurnDetector.Verdict.TOO_SHORT -> backToListening()
+                            TurnDetector.Verdict.TOO_SHORT -> {
+                                backToListening()
+                                // 刚才那点声音不成一轮:在途的话还是丢
+                                if (sparedStale) dropStale(e.at)
+                            }
                             TurnDetector.Verdict.NONE -> if (detector.started && _state.value == State.Listening) _state.value = State.Hearing(lastInterim)
                         }
                     }
                     Event.SendNow -> if (!thinking && !answering && (detector.started || lastInterim.isNotBlank())) endTurn(drop = false)
                     Event.DropTurn -> if (!thinking && (detector.started || lastInterim.isNotBlank())) endTurn(drop = true)
                     is Event.FlushDone -> {
-                        if (ignoreSentences) { ignoreSentences = false; sentences.clear(); continue }
+                        if (ignoreSentences) {
+                            ignoreSentences = false; sentences.clear()
+                            if (afterReply) {
+                                // 回答完以后丢掉在途的那一次:从这里重新听,回答完以后那 1 秒的钟也从这里起算
+                                detector.reset(); lastInterim = ""
+                                idleSince = maxOf(idleSince, heardUpTo)
+                                Logger.i(TAG, "回答完了,之前在途的话已经定稿、不算进下一轮")
+                            }
+                            continue
+                        }
                         collecting = false
                         turnSpan = detector.turnSpan ?: turnSpan
                         // 唤醒词本身不发给模型(转写里照原样留着)
                         val text = HotWordWatch.strip((if (e.supported) sentences.joinToString(" ") else lastInterim).trim()).trim()
-                        if (e.drop || !TurnDetector.enoughText(text)) {
-                            Logger.i(TAG, if (e.drop) "这一轮不发(用户点了不发)" else "这一轮太短,不算")
+                        // AAC 答完以后用户随口应一声("好的""知道了""谢谢"):不是新的问题,不发(AAC 刚才在反问的除外)
+                        val ack = !e.drop && afterReply && !lastReplyAsked && TurnDetector.justAck(text)
+                        if (e.drop || ack || !TurnDetector.enoughText(text)) {
+                            Logger.i(TAG, when { e.drop -> "这一轮不发(用户点了不发)"; ack -> "这一轮只是应了一声,不发"; else -> "这一轮太短,不算" })
                             backToListening()
                             continue
                         }
@@ -317,8 +388,11 @@ object ConversationController {
                         currentWriter = w
                         val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
                         val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(text) >= 0.3f
+                        turnZh = zh
                         var fillerSaid = false
                         var firstSound = 0L
+                        // 收回过几次:收回之前排上的句子,播到哪儿都不记
+                        val taken = java.util.concurrent.atomic.AtomicInteger(0)
                         val sent = AskRunner.ask(app, text, spoken = true, recordsAllowed = recordsAllowed,
                             onProgress = { tool, partial ->
                                 // 要查记录:先说一句,等的时候不是一片沉默
@@ -327,14 +401,29 @@ object ConversationController {
                                     if (!textOnly) { SpeechOut.say(app, if (zh) "我查一下记录。" else "Let me check your records."); spoke = true }
                                 }
                                 // 回答边出边念;"来自记录的回答只显示文字"开着时等回答完了再看要不要念
-                                if (!textOnly && partial.isNotBlank()) for (sentence in chunker.feed(partial)) {
+                                // 太长的只念开头(SentenceChunker.forSpeech),后面的在屏幕上
+                                if (!textOnly && partial.isNotBlank()) for (sentence in chunker.feed(SentenceChunker.forSpeech(partial, zh))) {
                                     if (firstSound == 0L) { firstSound = System.currentTimeMillis(); Logger.i(TAG, "第一句开始排上(说完后 ${firstSound - t0} ms)") }
-                                    SpeechOut.say(app, sentence) { a, b, done -> w.onPlayed(sentence, a, b, done) }; spoke = true
+                                    val g = taken.get()
+                                    SpeechOut.say(app, sentence) { a, b, done -> if (g == taken.get()) w.onPlayed(sentence, a, b, done) }; spoke = true
+                                }
+                            },
+                            onReset = { takeBack ->
+                                // 之前交过来的那部分回答作废:后面的文字从头切句子
+                                chunker = SentenceChunker()
+                                if (takeBack) {
+                                    // 那几句不是给用户的回答(像是模型想的过程):停下、不记,等重问出来的回答
+                                    taken.incrementAndGet()
+                                    Logger.i(TAG, "已经开始念的不是回答,停下、不记")
+                                    SpeechOut.stop()
+                                    w.retract()
+                                    ch.trySend(Event.TookBack)
                                 }
                             },
                         ) { r ->
                             Logger.i(TAG, "这一轮回答完了(${System.currentTimeMillis() - t0} ms)")
-                            ch.trySend(Event.AnswerDone(r?.answer, r?.lookedUp == true, r))
+                            // 没答上的(连不上模型、两条回复都不像回答……)和出错一样:说一句"现在答不上来",原因在屏幕上
+                            ch.trySend(Event.AnswerDone(r?.takeIf { it.error == null && it.answer.isNotBlank() }?.answer, r?.lookedUp == true, r))
                         }
                         if (!sent) { Logger.w(TAG, "正在回答别的问题,这一轮没发"); thinking = false; backToListening() }
                     }
@@ -343,7 +432,11 @@ object ConversationController {
                         val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
                         val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(e.answer ?: sentences.joinToString("")) >= 0.3f
                         val w = writer
+                        afterReply = true
+                        lastReplyAsked = e.answer?.let { com.jetzhu.aac.ask.SpokenGuard.asksBack(it) } ?: false
                         fun sayLogged(s: String, into: AssistantTurnWriter?) { SpeechOut.say(app, s) { a, b, done -> into?.onPlayed(s, a, b, done) }; spoke = true }
+                        // 念的那一份:太长的只念开头,后面接一句"后面的请看屏幕"(屏幕上、记录里是整段)
+                        fun aloud(answer: String) = SentenceChunker.forSpeech(answer, turnZh)
                         when {
                             e.answer == null -> {
                                 // 出错的提示也记一条(没有模型),时间线上看得到 AAC 当时说了什么
@@ -351,16 +444,19 @@ object ConversationController {
                                 sayLogged(if (zh) "现在答不上来,请看屏幕上的说明。" else "I can't answer right now. See the screen for why.", ew)
                             }
                             textOnly && e.lookedUp -> w?.onAnswer(e.result, e.answer)
-                            textOnly -> { w?.onAnswer(e.result, e.answer); SentenceChunker().finish(e.answer).forEach { sayLogged(it, w) } }
-                            else -> { w?.onAnswer(e.result, e.answer); chunker.finish(e.answer).forEach { sayLogged(it, w) } }
+                            textOnly -> { w?.onAnswer(e.result, e.answer); SentenceChunker().finish(aloud(e.answer)).forEach { sayLogged(it, w) } }
+                            else -> { w?.onAnswer(e.result, e.answer); chunker.finish(aloud(e.answer)).forEach { sayLogged(it, w) } }
                         }
                         if (spoke && SpeechOut.speaking.value) {
                             answering = true
                             _state.value = State.Speaking
                         } else {
-                            idleSince = maxOf(heardUpTo, System.currentTimeMillis() - IDLE_LAG_GRACE_MS)
+                            val nowMs = System.currentTimeMillis()
+                            idleSince = maxOf(heardUpTo, nowMs - IDLE_LAG_GRACE_MS)
                             idleLimit = IDLE_AFTER_REPLY_MS
+                            val talking = detector.started || detector.voicing
                             backToListening()
+                            if (!talking) dropStale(nowMs)
                         }
                     }
                     Event.Tick -> {
@@ -372,8 +468,11 @@ object ConversationController {
                             if (now - startedAt >= RECOGNISER_WAIT_MS) { finishNow(sink, ticker, EndReason.NOT_RECORDING); return }
                             continue
                         }
+                        // 回答完以后在等识别器赶上来好丢掉在途的话:它一直没赶上来(卡住了)就不等了
+                        if (dropStaleAt > 0 && now - dropStaleAskedAt >= STALE_WAIT_MS) flushStale()
                         // 没人在说、不在想:识别器听到的这段时间(开始后 10 秒、回答完 1 秒)里没人说话,就结束
-                        if (!thinking && !answering && !collecting && !detector.started && heardUpTo - idleSince >= idleLimit) {
+                        // (正在丢掉在途的话时先不算:钟从丢完起算)
+                        if (!thinking && !answering && !collecting && !ignoreSentences && !detector.started && heardUpTo - idleSince >= idleLimit) {
                             finishNow(sink, ticker, EndReason.NO_SPEECH); return
                         }
                         // 识别器 30 秒没出一帧(卡住了):按墙钟结束

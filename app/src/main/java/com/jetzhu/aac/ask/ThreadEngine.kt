@@ -5,6 +5,10 @@ import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.CallTag
 import com.jetzhu.aac.query.ReplyLimits
 import com.jetzhu.aac.records.SearchText
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -36,6 +40,12 @@ fun interface ThreadModel {
  * - 每一轮问模型之前算一下这一轮算不算难题([ReplyLimits.isHard]:问题本身、问的天数、这一轮给的材料有多少字),
  *   连同哪一路(打的 = 打字提问,说的 = 对话)交给模型那边定 max_tokens、思考上限和等多久;
  *   材料一轮比一轮多,后面几轮可能变成难档,整个提问的时限照出现过的最高一档(docs/conversation-design.md 第 10.9 节)。
+ * - **说的一轮平时不思考**(CONV-19,2026-12-23):快,而且思考被上限掐断时模型有时把没想完的写进回答里。
+ *   用户说了"帮我找找""仔细想想"一类的话([asksForCare])才思考,那时按难档。
+ * - **说的一轮,回答交出去之前先看一眼**([SpokenGuard],CONV-19):像是想的过程、语言不对、太长的,丢掉,
+ *   不思考再问一次(告诉模型直接、简短地回答);第二次还这样就按答不上来结束([NOT_AN_ANSWER])。
+ *   边出边给也收紧了:一句话要后面又来了几个字才交出去,调工具之前说的那一句不交;流到一半看出来不对就掐掉这次调用。
+ *   打的一轮不查(屏幕上看得到全文,自己会判断)。
  *
  * 出处核对沿用问答的办法。日志里只有轮数、工具名、条数、用时,没有问题、材料和回答。
  */
@@ -46,8 +56,20 @@ class ThreadEngine(
 ) {
     data class Limits(val maxToolCalls: Int, val maxExcerptChars: Int)
 
-    /** 进度:第几轮、在用哪个工具、回答已经出来的部分(还没开始回答时为空) */
-    data class Progress(val step: Int, val tool: String?, val partial: String = "")
+    /**
+     * 进度:第几轮、在用哪个工具、回答已经出来的部分(还没开始回答时为空)。
+     * @param reset 不为 null:之前交出去的那部分回答作废(见 [Reset]),后面的 [partial] 从头算
+     */
+    data class Progress(val step: Int, val tool: String?, val partial: String = "", val reset: Reset? = null)
+
+    /** 之前交出去的那部分回答怎么作废(只有说的一轮会有) */
+    enum class Reset {
+        /** 之前交出去的是调工具之前说的话,不是回答的开头:后面的文字从头算(已经念了的就念了) */
+        NEW_TEXT,
+
+        /** 之前交出去的不是给用户的回答(像是想的过程):正在念的停下,记下的那几句也不算 */
+        TAKE_BACK,
+    }
 
     private val desk = ToolDesk(tools, now)
 
@@ -70,6 +92,11 @@ class ThreadEngine(
         Logger.i(TAG, "提问分档:${if (ReplyLimits.isHard(question, 0, rangeDays)) "难" else "普通"}" +
             "(${ReplyLimits.signals(question, 0, rangeDays).joinToString("、").ifEmpty { "没有信号" }})")
         var hardSeen = false
+        // 说的一轮平时不思考;用户要它仔细找、好好想才思考(按难档)。回复被 SpokenGuard 丢掉过以后,这次提问都不再思考
+        val careful = spoken && asksForCare(question)
+        var quiet = spoken && !careful
+        var guardTrips = 0
+        if (spoken) Logger.i(TAG, if (careful) "说的一轮:用户要仔细,这一轮思考(难档)" else "说的一轮:不思考")
 
         val ledger = session.ledger
         val shown = LinkedHashMap<String, Excerpt>()
@@ -117,34 +144,99 @@ class ThreadEngine(
             step++
             val user = userMessage(session, question, spoken, spans, today, zh, shown.values, notices,
                 if (recordsAllowed) limits.maxToolCalls - toolCalls else 0)
+            // 这一次带出去的提醒:这一次的回复不能用、要原样再问时(格式坏了、工具次数用完、不像回答),连同新的一条再带一次。
+            // 讲"上一条回复"的那几条不再带:到下一次它说的已经不是上一条了
+            val sentNotices = notices.filterNot { it.startsWith(ABOUT_LAST_REPLY) }
             notices = ArrayList()
             onProgress(Progress(step, null))
             // 这一轮的档:材料(正文的字数)多了可能变难;整个提问的时限照出现过的最高一档
             // 字数按码点数(和电脑上的 len() 一样,ReplyLimits.textChars)
-            val hard = ReplyLimits.isHard(question, shown.values.sumOf { ReplyLimits.textChars(it.text) }, rangeDays)
+            val hard = careful || ReplyLimits.isHard(question, shown.values.sumOf { ReplyLimits.textChars(it.text) }, rangeDays)
             if (hard && !hardSeen) Logger.i(TAG, "第 $step 轮起算难题(材料 ${shown.size} 条)")
             hardSeen = hardSeen || hard
             val left = t0 + ReplyLimits.limits(path, hardSeen).questionS * 1000L - now()
-            val reply = ReplyLimits.Call(path, hard, left)
-            // 流着看第一个字:不是 { < ` 的,这就是回答,边出边给界面
+            val reply = ReplyLimits.Call(path, hard, left, thinking = !quiet)
+            // 流着看第一个字:不是 { < ` 的,这就是回答,边出边给界面。
+            // 说的一轮(会念出来)先过 SpokenGuard:看着像回答的,一句一句交(后面又来了几个字才交);不像的掐掉这次调用
             val buf = StringBuilder()
             var answering: Boolean? = null
-            val r = model.ask(ConversePrompts.SYSTEM, user, dataTag(session, shown.values), reply) { d ->
+            var released = 0
+            val trip = CompletableDeferred<SpokenGuard.Judged>()
+            // 判断"像不像回答"要看的这一轮的情况(材料每一步可能变多,所以每一步算一次)
+            // 认得的材料编号:这一轮给的,连同之前的对话里引过的(模型在历史里看得见,可能拿来说)
+            val known = shown.keys.toHashSet()
+            for (t in recentHistory(session)) known += AskEngine.citedHandles(t.answer)
+            val turn = SpokenGuard.turn(question, zh, careful, if (spoken) shown.values.map { it.text } else emptyList(), known)
+            val watch = SpokenGuard.Watch(turn)
+            val onDelta: (String) -> Unit = { d ->
                 buf.append(d)
-                if (answering == null) {
-                    val first = buf.firstOrNull { !it.isWhitespace() }
-                    if (first != null) answering = first !in "{<`"
+                if (!trip.isCompleted) {
+                    if (answering == null) {
+                        val first = buf.firstOrNull { !it.isWhitespace() }
+                        if (first != null) answering = first !in "{<`"
+                    }
+                    if (answering == true) {
+                        val soFar = buf.toString().trimStart()
+                        if (!spoken) onProgress(Progress(step, null, soFar))
+                        else {
+                            // 边出边看([SpokenGuard.Watch]):像回答的一句一句交;不是回答的掐掉;"先说一句再调工具"的
+                            // 等整条出完由 classify 分(是调工具就照常执行;是回答,下面出完再判一次)
+                            val j = watch.on(soFar)
+                            if (j != null) trip.complete(j)
+                            else if (watch.released > released) { released = watch.released; onProgress(Progress(step, null, soFar.substring(0, released))) }
+                        }
+                    }
                 }
-                if (answering == true) onProgress(Progress(step, null, buf.toString().trimStart()))
+            }
+            val r: AacResult<String>? = coroutineScope {
+                val call = async { model.ask(ConversePrompts.SYSTEM, user, dataTag(session, shown.values), reply, onDelta) }
+                // 流到一半就看出来不是回答:不等它写完(可能是几千个 token),掐掉
+                select<AacResult<String>?> {
+                    trip.onAwait { null }
+                    call.onAwait { it }
+                }.also { if (it == null) call.cancel() }
+            }
+            // 这一条回复不是给用户的回答:丢掉。第一次:不思考再问一次(告诉模型直接、简短地答);第二次:答不上来
+            fun notAnAnswer(j: SpokenGuard.Judged, units: Int): AskResult? {
+                guardTrips++
+                Logger.w(TAG, "第 $step 轮的回复不像回答(${j.why},长 $units,已经交出去 $released 个字):丢掉," +
+                    if (guardTrips >= 2) "又是这样,不再问了" else "不思考再问一次")
+                if (released > 0) onProgress(Progress(step, null, "", Reset.TAKE_BACK))
+                if (guardTrips >= 2) return fail(question, spoken, NOT_AN_ANSWER, zh, log, toolCalls, shown.size, lookedUp, t0)
+                quiet = true
+                notices += sentNotices
+                // 用户要的就是长的(讲个故事、详细说说)就不要求"一两句话",只说不用太长(第二次短一些,更不容易又被丢);
+                // 太长被丢的除外
+                val brief = if (turn.longOk && j.why != SpokenGuard.WHY_TOO_LONG) "不用太长," else "一两句话,"
+                // 还能查记录才提怎么查(工具次数用完了、手机锁着就不提,免得和"不要再调用工具"打架)
+                val lookup = if (recordsAllowed && toolCalls < limits.maxToolCalls) ";要查记录就整条只回复一个 JSON 对象" else ""
+                notices += "${ABOUT_LAST_REPLY}不能用:写的像是你自己想的过程,或者太长,或者语言不对,不是说给用户听的回答。" +
+                    "现在直接回答用户,${brief}不要写你怎么想的$lookup。"
+                return null
+            }
+            if (r == null) {
+                notAnAnswer(trip.await(), SpokenGuard.units(buf.toString()))?.let { return it }
+                continue
             }
             val text = when (r) {
                 is AacResult.Success -> r.value
                 is AacResult.Failure -> {
                     Logger.w(TAG, "模型没答上来(第 $step 轮): ${r.error.message}")
+                    if (released > 0) onProgress(Progress(step, null, "", Reset.NEW_TEXT))
                     return fail(question, spoken, r.error.message ?: "模型出错", zh, log, toolCalls, shown.size, lookedUp, t0)
                 }
             }
-            when (val move = classify(text)) {
+            val move = classify(text)
+            if (spoken && move is Move.Answer) {
+                val j = SpokenGuard.judge(move.text, turn, done = true)
+                if (j.verdict == SpokenGuard.Verdict.LEAK) {
+                    notAnAnswer(j, SpokenGuard.units(move.text))?.let { return it }
+                    continue
+                }
+            }
+            // 这一轮不是回答(要调工具、格式坏了),却已经交出去过几个字(调工具之前说的话):后面的回答从头算
+            if (released > 0 && move !is Move.Answer) onProgress(Progress(step, null, "", Reset.NEW_TEXT))
+            when (move) {
                 is Move.Bad -> {
                     // 像是要调工具,却写坏了(JSON 不完整、标签重复):提醒一次格式再问;还不行就按没找到结束
                     badFormat++
@@ -152,7 +244,8 @@ class ThreadEngine(
                         val text = if (zh) "没找到能回答这个问题的记录。" else "I couldn't find this in your records."
                         return finish(session, question, spoken, text, zh, shown, log, toolCalls, lookedUp, truncated, t0)
                     }
-                    notices += "上一条回复像是要调用工具,但格式不对。要查记录就整条只回复一个 JSON 对象,比如 {\"tool\": \"search\", \"query\": \"关键词\"};不查就直接回答。"
+                    notices += sentNotices
+                    notices += "${ABOUT_LAST_REPLY}像是要调用工具,但格式不对。要查记录就整条只回复一个 JSON 对象,比如 {\"tool\": \"search\", \"query\": \"关键词\"};不查就直接回答。"
                     continue
                 }
                 is Move.Answer -> return finish(session, question, spoken, move.text, zh, shown, log, toolCalls,
@@ -164,6 +257,7 @@ class ThreadEngine(
                             val text = if (zh) "没找到能回答这个问题的记录。" else "I couldn't find this in your records."
                             return finish(session, question, spoken, text, zh, shown, log, toolCalls, lookedUp, truncated, t0)
                         }
+                        notices += sentNotices
                         notices += "工具次数已经用完,现在直接回答,不要再调用工具。"
                         continue
                     }
@@ -278,8 +372,14 @@ class ThreadEngine(
         private const val HISTORY_TURNS = 6
         private const val HISTORY_CHARS = 4000
         private const val CITED_TURNS = 3
+
+        /** 讲"上一条回复怎么不对"的提醒都这样起头:只管紧接着的那一次 */
+        private const val ABOUT_LAST_REPLY = "上一条回复"
         val SPOKEN = Limits(maxToolCalls = 3, maxExcerptChars = 8_000)
         val TYPED = Limits(maxToolCalls = 4, maxExcerptChars = 16_000)
+
+        /** 失败原因:说的一轮,模型两次的回复都不像是给用户的回答([SpokenGuard]),没有念 */
+        const val NOT_AN_ANSWER = "模型的回复不像是给你的回答(像是它想的过程,或者太长),没有念出来"
 
         private val FUNCTION = Regex("<function=([a-z_]+)>", RegexOption.IGNORE_CASE)
         private val PARAMETER = Regex("<parameter=([a-z_]+)>\\s*(.*?)\\s*</parameter>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -306,7 +406,7 @@ class ThreadEngine(
             val toolish = head == '{' || t.startsWith("```") || t.startsWith("<tool_call>", ignoreCase = true)
             // 先说了一小句("我查一下记录")再写 JSON 的,也算调工具
             val callAt = TOOL_KEY.find(t)?.range?.first?.let { t.lastIndexOf('{', it) }?.takeIf { it >= 0 }
-            val preamble = callAt != null && !toolish && callAt <= 200
+            val preamble = callAt != null && !toolish && callAt <= SpokenGuard.PREAMBLE_MAX
             if (toolish || preamble) {
                 val body = if (preamble) t.substring(callAt!!) else t
                 AskEngine.parseObject(body)?.let { obj ->
@@ -350,6 +450,19 @@ class ThreadEngine(
             return LOOKUP_PHRASES.any { q.startsWith(it) || (it.length >= 4 && q.take(it.length + 6).contains(it)) }
         }
 
+        /**
+         * 用户要它仔细找、好好想(CONV-19):说的一轮平时不思考,说了这些话的那一轮才思考。
+         * 说的话是识别出来的:中文按归一后的文字比(去掉了空格和标点),在哪儿出现都算;英文按词比
+         * ("main details"不是 "in detail","thoroughfare"不是 "thorough")。
+         */
+        fun asksForCare(question: String): Boolean {
+            val q = norm(question)
+            if (CARE_ZH.any { it in q }) return true
+            val words = Normalizer.normalize(question, Normalizer.Form.NFKC).lowercase()
+                .map { if (it in 'a'..'z' || it in '0'..'9') it else ' ' }.joinToString("").trim().replace(Regex(" +"), " ")
+            return CARE_EN.containsMatchIn(words)
+        }
+
         private fun stripLookupPrefix(question: String): String {
             val q = question.trim()
             val n = norm(q)
@@ -370,5 +483,20 @@ class ThreadEngine(
             "在记录里找", "在记录里查", "看看我的记录", "翻一下记录",
             "checkmyrecords", "lookinmyrecords", "searchmyrecords", "checkmynotes", "searchmynotes", "checktherecords",
         ).map { norm(it) }
+
+        // "找找""查查""想想"这种叠字本身就是"费点心"的意思(jet 举的例子:"帮我找找");"找一下""查一下"不算。
+        // "认真""详细""全面""深入"单说不算("你是认真的吗""详细地址""全面屏"),跟着找、查、说、讲才算
+        private val CARE_ZH = listOf(
+            "找找", "找一找", "查查", "查一查", "想想", "想一想", "搜搜", "搜一搜", "翻翻", "翻一翻",
+            "仔细", "好好想", "好好找", "好好查", "好好看", "慢慢想", "慢慢找", "想清楚",
+            "认真找", "认真查", "认真想", "认真看", "认真点", "认真一点",
+            "详细说", "详细讲", "详细点", "详细一点", "详细地说", "详细地讲", "详细的说", "详细的讲", "详细介绍", "详细解释", "说详细", "讲详细", "详细总结",
+            "深入分析", "深入讲", "深入说", "深入一点", "全面总结", "全面分析", "全面介绍", "全面一点", "全面点",
+        ).map { norm(it) }
+
+        private val CARE_EN = Regex(
+            "\\b(?:carefully|careful|thoroughly|thorough|think hard|think it through|think it over|take your time|" +
+                "in detail|detailed|double check|look closely|dig deeper|dig into|look harder|search harder|deep dive)\\b",
+        )
     }
 }

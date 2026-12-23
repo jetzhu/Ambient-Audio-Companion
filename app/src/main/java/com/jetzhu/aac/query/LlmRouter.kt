@@ -4,6 +4,7 @@ import android.content.Context
 import com.jetzhu.aac.core.AacError
 import com.jetzhu.aac.core.AacResult
 import com.jetzhu.aac.core.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -165,14 +166,17 @@ object LlmRouter {
             val startedAt = System.currentTimeMillis()
             // 提问和对话:自己的模型一次可能发两三个请求(去掉不收的字段再问、关了思考重问……),每个都记账(COST-1)
             val reported = AtomicInteger(0)
-            val sent: NotesSent = { ok, chars, at, ms -> reported.incrementAndGet(); onAttempt(id, ok, chars, at, ms) }
-            val r: AacResult<String>? = coroutineScope {
+            // 出了字、还没报过的请求(掐掉时要补记的就是它);报过就清掉
+            val pending = AtomicBoolean(false)
+            val sent: NotesSent = { ok, chars, at, ms -> reported.incrementAndGet(); pending.set(false); onAttempt(id, ok, chars, at, ms) }
+            val r: AacResult<String>? = try { coroutineScope {
                 val job = async {
                     if (debugNoStream) provider.ask(systemPrompt, userMessage, null).also { r ->
                         if (r is AacResult.Success) { started.set(true); first.complete(Unit); onDelta(r.value) }
                     } else {
                         val delta: (String) -> Unit = { d ->
                             if (started.compareAndSet(false, true)) first.complete(Unit)
+                            pending.set(true)
                             onDelta(d)
                         }
                         // 提问和对话:自己的模型按路和档定上限(云端几家的默认实现照旧走 askStreaming)
@@ -183,6 +187,11 @@ object LlmRouter {
                 if (last || !provider.streams || firstOutputMs <= 0) return@coroutineScope job.await()
                 val inTime = withTimeoutOrNull(firstOutputMs) { select<Unit> { first.onAwait {}; job.onAwait {} } } != null
                 if (inTime) job.await() else { job.cancel(); null }
+            } } catch (e: CancellationException) {
+                // 调的人不要了(说的一轮流到一半看出来不是回答,ThreadEngine 掐掉的):正发着的那个请求还没报过,记一行(COST-1)。
+                // 整条一次给的回复(不流式)是先报了才轮到掐的:已经有它那一行了,不再记
+                if (pending.get() || reported.get() == 0) onAttempt(id, false, 0, startedAt, System.currentTimeMillis() - startedAt)
+                throw e
             }
             val elapsed = System.currentTimeMillis() - startedAt
             if (r == null) {

@@ -67,13 +67,16 @@ class ThreadEngineTest {
     @Test
     fun small_talk_is_answered_in_one_call_without_sending_any_records() = runBlocking {
         replies += "一公里大约是一千米。"
-        val partials = ArrayList<String>()
-        val r = engine().answer(AskSession(), "一公里是多少米", spoken = true) { if (it.partial.isNotEmpty()) partials += it.partial }
+        val r = engine().answer(AskSession(), "一公里是多少米", spoken = true)
         assertEquals("一公里大约是一千米。", r.answer)
         assertFalse(r.lookedUp)
         assertEquals(1, asked.size)
         assertFalse("没发记录", asked[0].contains("材料"))
         assertTrue("说的一轮要提醒短", asked[0].contains("说出来的"))
+        // 打的一轮:回答边出边给,一块一块原样上屏
+        replies += "一公里大约是一千米。"
+        val partials = ArrayList<String>()
+        engine().answer(AskSession(), "一公里是多少米", spoken = false) { if (it.partial.isNotEmpty()) partials += it.partial }
         assertTrue("回答边出边给", partials.size >= 3 && partials.last() == "一公里大约是一千米。")
         assertEquals(CallTag.CONVERSE, tags[0].task)
         assertEquals(null, tags[0].fromMs)
@@ -226,7 +229,7 @@ class ThreadEngineTest {
     fun a_question_about_a_whole_month_is_hard() = runBlocking {
         replies += "没找到。"
         tieredEngine().answer(AskSession(), "上个月我都跟谁开过会", spoken = true)
-        assertEquals(ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = true, questionLeftMs = 180_000L), calls.single())
+        assertEquals(ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = true, questionLeftMs = 180_000L, thinking = false), calls.single())
     }
 
     @Test
@@ -242,6 +245,315 @@ class ThreadEngineTest {
         assertFalse("第一轮还没有材料", calls[0].hard)
         assertTrue("材料到了 8000 字,这一轮算难", asked[1].length > 8000 && calls[1].hard)
         assertEquals(listOf(300_000L, 600_000L), calls.map { it.questionLeftMs })
+    }
+
+    // ---------------------------------------------------------------- 说的一轮:平时不思考,回答交出去之前先看一眼(CONV-19)
+
+    private companion object {
+        /** 编的:思考被掐断以后漏进回答里的样子(英文的) */
+        const val LEAK_EN = "one s three\" - the user wants me to check which excerpt they mean. I should look at the records first. " +
+            "Let me call the tool with a short query. Actually, the rules say a spoken answer has to be short, so I need to keep it brief. " +
+            "The user is asking about the dictionary again, and the materials given mention the study and the living room."
+
+        /** 编的:中文的 */
+        const val LEAK_ZH = "的记录。其实材料里已经给了一些,但我不应该只依赖给出的材料。让我查一下昨天的完整记录。" +
+            "用户问的是昨天说过的事,我应该列出这一天的笔记,让我调用工具。"
+    }
+
+    /** 记下交出去的回答和"作废"的信号 */
+    private class Seen {
+        val partials = ArrayList<String>()
+        val resets = ArrayList<ThreadEngine.Reset>()
+        val on: (ThreadEngine.Progress) -> Unit = { p -> p.reset?.let { resets += it }; if (p.partial.isNotEmpty()) partials += p.partial }
+    }
+
+    @Test
+    fun spoken_turns_do_not_think_unless_the_user_asks_for_care() = runBlocking {
+        replies += "一千米。"
+        tieredEngine().answer(AskSession(), "一公里是多少米", spoken = true)
+        replies += "没找到。"
+        tieredEngine().answer(AskSession(), "帮我找找词典在哪里", spoken = true)
+        replies += "没找到。"
+        tieredEngine().answer(AskSession(), "帮我找找词典在哪里", spoken = false)
+        assertEquals("说的平时不思考;说了\"帮我找找\"才思考;打的照旧思考", listOf(false, true, true), calls.map { it.thinking })
+        assertEquals("要仔细的那一轮按对话的难档", ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = true, questionLeftMs = 180_000L), calls[1])
+        assertFalse("平时说的一轮还是普通档", calls[0].hard)
+    }
+
+    @Test
+    fun asking_for_care_is_recognised_in_its_variants() {
+        for (q in listOf(
+            "帮我找找", "帮我找找词典在哪", "你仔细想想", "好好找一下", "查查我昨天说了什么", "认真看一下", "再想一想",
+            "Help me search carefully.", "think about it carefully", "Take your time", "can you double-check that", "look at it in detail",
+        )) assertTrue(q, ThreadEngine.asksForCare(q))
+        for (q in listOf("词典在哪里", "一公里是多少米", "帮我找一下词典", "明天几点开会", "where is the dictionary", "what time is it", "thanks"))
+            assertFalse(q, ThreadEngine.asksForCare(q))
+        // 英文按词比:不会在别的词里面、跨着词凑出来;"认真""详细""全面"单说不算
+        for (q in listOf(
+            "What do you think about it?", "I'll think about it, what's next?", "the main details are fine", "Is the thoroughfare open",
+            "你是认真的吗", "全面屏手机多少钱", "详细地址是什么",
+        )) assertFalse(q, ThreadEngine.asksForCare(q))
+        for (q in listOf("Think it through.", "be thorough", "详细说说昨天的会", "认真找一下", "全面总结一下")) assertTrue(q, ThreadEngine.asksForCare(q))
+        // 识别出来的话:英文词后面直接贴着汉字;"详细的说"(识别器常把"地"写成"的")
+        for (q in listOf("CAREFULLY找一下", "帮我look closely看看", "详细的说一下昨天的会", "详细的讲讲")) assertTrue(q, ThreadEngine.asksForCare(q))
+    }
+
+    @Test
+    fun a_spoken_reply_that_reads_like_thinking_is_dropped_and_asked_again_without_thinking() = runBlocking {
+        replies += LEAK_EN
+        replies += "词典在书房书架第二层。"
+        val seen = Seen()
+        val r = tieredEngine().answer(AskSession(), "帮我找找词典在哪里", spoken = true, onProgress = seen.on)
+        assertEquals("词典在书房书架第二层。", r.answer)
+        assertEquals(null, r.error)
+        assertEquals("先思考着问;被丢掉以后这次提问不再思考", listOf(true, false), calls.map { it.thinking })
+        assertTrue("告诉模型上一条不能用、要直接答", asked[1].contains("上一条回复不能用") && asked[1].contains("直接回答用户"))
+        assertTrue("想的过程一个字都没交出去", seen.partials.isEmpty() && seen.resets.isEmpty())
+        assertEquals("被丢掉的那一轮不算用了工具", 0, r.toolCalls)
+    }
+
+    @Test
+    fun a_reply_that_only_shows_itself_as_not_an_answer_once_complete_is_dropped_too() = runBlocking {
+        // 流的时候看不出来、出完才看得出来的(整条只有一个编号;包在 {"answer": …} 里、流的时候没判的)
+        for (first in listOf("[ S1 ]", "{\"answer\": \"The user is asking about the dictionary.\"}")) {
+            asked.clear(); calls.clear()
+            replies += first
+            replies += "词典在书房书架第二层。"
+            val seen = Seen()
+            val r = tieredEngine().answer(AskSession(), "帮我找找词典在哪里", spoken = true, onProgress = seen.on)
+            assertEquals(first, "词典在书房书架第二层。", r.answer)
+            assertEquals(first, listOf(true, false), calls.map { it.thinking })
+            assertTrue(first, asked[1].contains("上一条回复不能用"))
+            assertTrue(first, seen.partials.isEmpty() && seen.resets.isEmpty())
+        }
+    }
+
+    @Test
+    fun a_planning_sentence_followed_by_a_tool_call_is_run_as_a_tool_call() = runBlocking {
+        // "让我查一下……" + 工具调用:是调工具,不是想的过程漏出来(只有那句话、后面没有调用的才是)
+        for (first in listOf(
+            "让我查一下昨天的记录。\n\n{\"tool\": \"list_notes\", \"from\": \"2026-12-08\", \"to\": \"2026-12-08\"}",
+            "Let me search the records for recent mentions of what someone said.\n\n{\"tool\": \"search\", \"query\": \"预算\"}",
+            "I need to check S3 for the exact words.\n\n{\"tool\": \"read\", \"handle\": \"S3\"}",
+        )) {
+            asked.clear()
+            replies += first
+            replies += "预算先按八十万报。"
+            val seen = Seen()
+            val r = engine().answer(AskSession(), "昨天说了什么", spoken = true, onProgress = seen.on)
+            assertEquals(first, 1, r.toolCalls)
+            assertEquals(first, "预算先按八十万报。", r.answer)
+            assertEquals(first, 2, asked.size)
+            assertFalse(first, asked[1].contains("上一条回复不能用"))
+            assertTrue(first, seen.partials.none { "让我" in it || "Let me" in it || "I need" in it })
+        }
+    }
+
+    @Test
+    fun a_sentence_that_already_reads_like_thinking_is_still_run_when_a_tool_call_follows() = runBlocking {
+        // 先看这一轮给的材料编号是什么(代码先检索了一次)
+        replies += "预算先按八十万报。"
+        engine().answer(AskSession(), "查一下我的记录,预算是多少", spoken = true)
+        val handle = Regex("\\[(S\\d+)]").find(asked[0])!!.groupValues[1]
+        // 那句话拿给过的编号当词用:三样迹象,还没到 { 就够得上"不是回答"了——但才开头,后面跟着的是工具调用,不能掐
+        val preamble = "Let me look up the original words for $handle again."
+        assertEquals(SpokenGuard.Verdict.LEAK,
+            SpokenGuard.judge(preamble, SpokenGuard.Turn(zh = false, handles = setOf(handle)), done = false).verdict)
+        asked.clear()
+        replies += "$preamble\n\n{\"tool\": \"read\", \"handle\": \"$handle\"}"
+        replies += "预算先按八十万报。"
+        val seen = Seen()
+        val r = engine().answer(AskSession(), "查一下我的记录,预算是多少", spoken = true, onProgress = seen.on)
+        assertEquals("预算先按八十万报。", r.answer)
+        assertEquals("工具调用照常执行", 1, r.toolCalls)
+        assertEquals(2, asked.size)
+        assertFalse("没有被当成想的过程重问", asked[1].contains("上一条回复不能用"))
+        assertTrue("那句话一个字都没交出去", seen.partials.none { "Let me" in it })
+        // 只有那句话、后面没有调用:出完以后丢掉重问
+        asked.clear()
+        replies += preamble
+        replies += "预算先按八十万报。"
+        assertEquals("预算先按八十万报。", engine().answer(AskSession(), "查一下我的记录,预算是多少", spoken = true).answer)
+        assertTrue(asked[1].contains("上一条回复不能用"))
+    }
+
+    @Test
+    fun the_re_ask_after_a_dropped_reply_carries_the_same_notices() = runBlocking {
+        replies += LEAK_EN
+        replies += "要先解锁手机才能查。"
+        val r = engine().answer(AskSession(), "词典在哪里", spoken = true, recordsAllowed = false)
+        assertTrue(asked[0].contains("手机锁着"))
+        assertTrue("重问时还带着锁屏的提醒", asked[1].contains("手机锁着") && asked[1].contains("上一条回复不能用"))
+        assertEquals("要先解锁手机才能查。", r.answer)
+    }
+
+    @Test
+    fun a_notice_about_the_previous_reply_is_not_repeated_a_round_late() = runBlocking {
+        // 手机锁着(不能查记录):第一条被丢掉 → 第二条去调工具(不让调)→ 第三次问
+        replies += LEAK_EN
+        replies += "{\"tool\": \"search\", \"query\": \"词典\"}"
+        replies += "要先解锁手机才能查。"
+        val r = engine().answer(AskSession(), "词典在哪里", spoken = true, recordsAllowed = false)
+        assertEquals("要先解锁手机才能查。", r.answer)
+        assertEquals(3, asked.size)
+        assertTrue("第二次:上一条不能用;查不了记录就不提怎么查", asked[1].contains("上一条回复不能用") && !asked[1].contains("要查记录就整条"))
+        assertTrue("第三次:锁屏的提醒还在,工具用完的提醒是新的", asked[2].contains("手机锁着") && asked[2].contains("不要再调用工具"))
+        assertFalse("讲上一条回复的那条只管一次(这时上一条是工具调用,不是想的过程)", asked[2].contains("上一条回复不能用"))
+        // 还能查记录的时候,丢掉以后的提醒里说怎么查
+        asked.clear()
+        replies += LEAK_EN
+        replies += "词典在书房书架第二层。"
+        engine().answer(AskSession(), "词典在哪里", spoken = true)
+        assertTrue(asked[1].contains("上一条回复不能用") && asked[1].contains("要查记录就整条只回复一个 JSON 对象"))
+    }
+
+    @Test
+    fun a_bare_handle_from_an_earlier_turn_still_counts_as_a_sign() = runBlocking {
+        // 前一轮引过 [S1];这一轮模型只写了一句打算、拿编号当词用("…for S1"):三样迹象,丢掉重问
+        val s = AskSession()
+        replies += "{\"tool\": \"search\", \"query\": \"预算\"}"
+        replies += "上次说预算先按八十万报 [S1]。"
+        engine().answer(s, "我们上次说预算多少", spoken = true)
+        assertTrue(s.turns.last().answer.contains("[S1]"))
+        // 中间隔几轮:引过的材料不再给了,但历史里还看得见
+        repeat(3) { replies += "一公里是一千米。"; engine().answer(s, "一公里是多少米", spoken = true) }
+        asked.clear()
+        replies += "Let me look up the original words for S1 again."
+        replies += "The budget was eight hundred thousand."
+        val r = engine().answer(s, "what was the first one again", spoken = true)
+        assertEquals("The budget was eight hundred thousand.", r.answer)
+        assertEquals(2, asked.size)
+        assertFalse("这一轮没有再给 S1 的材料", asked[0].contains("材料(按时间先后)"))
+    }
+
+    @Test
+    fun a_long_reply_the_user_asked_for_is_kept_even_with_one_such_phrase() = runBlocking {
+        val story = "好的,让我来给你讲个故事。" + "从前有一座山,山里有一座庙。".repeat(26)
+        replies += story
+        assertEquals(story, engine().answer(AskSession(), "给我讲个故事", spoken = true).answer)
+        assertEquals(1, asked.size)
+        // 没要长的:同样的回复不要,重问时要它一两句话
+        replies += story
+        replies += "词典在书房书架第二层。"
+        assertEquals("词典在书房书架第二层。", engine().answer(AskSession(), "词典在哪里", spoken = true).answer)
+        assertTrue(asked.last().contains("上一条回复不能用") && asked.last().contains("一两句话"))
+    }
+
+    @Test
+    fun ordinary_answers_that_used_to_look_suspicious_are_kept() = runBlocking {
+        // 英文原话 + 中文解释;问的就是用户的事;用户要的英文句子
+        for ((q, a) in listOf(
+            "Let me get back to you on that 是什么意思" to "\"Let me get back to you on that\" 意思是他晚点再回复你。",
+            "昨天产品会上用户有什么反馈" to "用户说加载太慢,还希望能离线用。",
+            "用 should 造个句子" to "I should go to bed early tonight.",
+        )) {
+            asked.clear()
+            replies += a
+            val r = engine().answer(AskSession(), q, spoken = true)
+            assertEquals(q, a, r.answer)
+            assertEquals(q, 1, asked.size)
+        }
+    }
+
+    @Test
+    fun the_chinese_kind_is_dropped_too() = runBlocking {
+        replies += LEAK_ZH
+        replies += "昨天说了体检改到周四上午。"
+        val seen = Seen()
+        val r = engine().answer(AskSession(), "昨天说了什么", spoken = true, onProgress = seen.on)
+        assertEquals("昨天说了体检改到周四上午。", r.answer)
+        assertTrue(seen.partials.toString(), seen.partials.none { "让我" in it || "用户" in it })
+    }
+
+    @Test
+    fun two_such_replies_in_a_row_end_the_turn_without_an_answer() = runBlocking {
+        replies += LEAK_EN
+        replies += LEAK_ZH
+        val r = engine().answer(AskSession(), "词典在哪里", spoken = true)
+        assertEquals(ThreadEngine.NOT_AN_ANSWER, r.error)
+        assertEquals("", r.answer)
+        assertEquals("只重问一次", 2, asked.size)
+    }
+
+    @Test
+    fun a_long_english_reply_to_a_chinese_question_is_dropped_and_typed_turns_are_not_judged() = runBlocking {
+        val english = "The dictionary is on the second shelf of the bookcase in the study. ".repeat(14)
+        replies += english
+        replies += "词典在书房书架第二层。"
+        assertEquals("词典在书房书架第二层。", engine().answer(AskSession(), "词典在哪里", spoken = true).answer)
+        // 用英文问的,同样的回答就是回答
+        replies += "The dictionary is on the second shelf of the bookcase in the study."
+        assertEquals(null, engine().answer(AskSession(), "where is the dictionary", spoken = true).error)
+        // 打的一轮不查:屏幕上看得到全文
+        replies += LEAK_EN
+        assertEquals(LEAK_EN, engine().answer(AskSession(), "词典在哪里", spoken = false).answer)
+    }
+
+    @Test
+    fun a_spoken_answer_is_handed_over_a_sentence_at_a_time_once_more_has_arrived() = runBlocking {
+        val s1 = "词典在书房书架第二层。"
+        val s2 = "下午你又问过是不是在客厅茶几上。"
+        val s3 = "这个后来没有确认过,先去书房看看。"
+        replies += s1 + s2 + s3
+        val seen = Seen()
+        val r = engine().answer(AskSession(), "词典在哪里", spoken = true, onProgress = seen.on)
+        assertEquals("最后一句等回答出完再给", listOf(s1, s1 + s2), seen.partials)
+        assertEquals(s1 + s2 + s3, r.answer)
+        assertTrue(seen.resets.isEmpty())
+    }
+
+    @Test
+    fun what_is_said_before_a_tool_call_is_not_handed_over() = runBlocking {
+        replies += "我查一下你的记录。\n\n{\"tool\": \"search\", \"query\": \"预算\"}"
+        replies += "预算先按八十万报 [S1]。另外研发那块要砍一点 [S2],这两条是同一天说的。"
+        val seen = Seen()
+        val r = engine().answer(AskSession(), "预算是多少", spoken = true, onProgress = seen.on)
+        assertTrue(r.lookedUp)
+        assertEquals("调工具之前那一句没交出去", listOf("预算先按八十万报 [S1]。"), seen.partials)
+        assertTrue(seen.resets.isEmpty())
+    }
+
+    @Test
+    fun words_handed_over_before_a_tool_call_are_followed_by_a_fresh_start() = runBlocking {
+        // 调工具之前说了两句:第一句后面不是 {,交出去了;这一轮结果是调工具,后面的回答要从头算
+        replies += "好的,我先看一下你的记录。稍等一下我马上查。\n{\"tool\": \"search\", \"query\": \"预算\"}"
+        replies += "预算先按八十万报 [S1]。"
+        val seen = Seen()
+        val r = engine().answer(AskSession(), "预算是多少", spoken = true, onProgress = seen.on)
+        assertEquals(listOf("好的,我先看一下你的记录。"), seen.partials)
+        assertEquals(listOf(ThreadEngine.Reset.NEW_TEXT), seen.resets)
+        assertEquals("预算先按八十万报 [S1]。", r.answer)
+    }
+
+    @Test
+    fun text_already_handed_over_is_taken_back_when_the_reply_turns_out_to_be_thinking() = runBlocking {
+        // 开头两句像回答,后面才露出来是想的过程:第一句已经交出去了(第二句后面跟着的就不对了,没交)
+        replies += "词典应该在书房的书架上面。下午你又问过一次是不是在客厅。" + LEAK_EN.substringAfter("- ")
+        replies += "词典在书房书架第二层。"
+        val seen = Seen()
+        val r = engine().answer(AskSession(), "词典在哪里", spoken = true, onProgress = seen.on)
+        assertEquals(listOf("词典应该在书房的书架上面。"), seen.partials)
+        assertEquals("交出去的那一句要收回", listOf(ThreadEngine.Reset.TAKE_BACK), seen.resets)
+        assertEquals("词典在书房书架第二层。", r.answer)
+    }
+
+    @Test
+    fun a_reply_that_is_clearly_thinking_is_cut_off_instead_of_waited_for() = runBlocking {
+        var turn = 0
+        var emitted = 0
+        var cancelled = false
+        val runaway = LEAK_EN.repeat(40)
+        val slow = ThreadModel { _, _, _, onDelta ->
+            if (turn++ > 0) return@ThreadModel AacResult.Success("词典在书房书架第二层。".also(onDelta))
+            try {
+                for (piece in runaway.chunked(20)) { onDelta(piece); emitted += piece.length; kotlinx.coroutines.yield() }
+            } catch (e: kotlinx.coroutines.CancellationException) { cancelled = true; throw e }
+            AacResult.Success(runaway)
+        }
+        val r = ThreadEngine(tools, slow, now = { now }).answer(AskSession(), "词典在哪里", spoken = true)
+        assertTrue("这次调用被掐掉了", cancelled)
+        assertTrue("没等它写完:只出了 $emitted 个字", emitted < 1_000)
+        assertEquals("词典在书房书架第二层。", r.answer)
     }
 
     @Test

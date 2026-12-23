@@ -111,6 +111,16 @@ object SpeechOut {
     /** 最后一句播完(加尾音)的时刻;没播过 = 0 */
     fun lastEndMs(): Long = synchronized(recent) { recent.lastOrNull()?.get(1)?.plus(TAIL_MS) ?: 0L }
 
+    /**
+     * 最后一句播完以后,识别器里"在途的话"算到哪一刻为止([ConversationController] 在这一刻定稿、丢掉):
+     * 关着闸的(外放)到尾音快完的时候——这段进识别器的本来就是静音,切在这里不伤用户接着说的话;
+     * 不关闸的(耳机、回声消除)到播完为止。没播过 = 0
+     */
+    fun staleEndMs(): Long {
+        val end = synchronized(recent) { recent.lastOrNull()?.get(1) } ?: return 0L
+        return if (echoCancelling || OutputRoute.private) end else end + TAIL_MS - 100
+    }
+
     /** 排上一句;返回的结果在念完(true)或者没念(false)时给出 */
     fun say(context: Context, sentence: String, onPlayed: ((startMs: Long, endMs: Long, completed: Boolean) -> Unit)? = null): CompletableDeferred<Boolean> {
         val done = CompletableDeferred<Boolean>()

@@ -65,6 +65,23 @@ class AssistantTurnWriter(
         save()
     }
 
+    /**
+     * 之前念的那几句不是给用户的回答(CONV-19:像是模型想的过程,被收回了):不记,已经存的那一行删掉。
+     * 之后这一轮真的回答照常记进同一行。调的人要保证收回之前排上的句子不再报 [onPlayed]。
+     */
+    fun retract() {
+        synchronized(this) {
+            played.clear(); startMs = 0; endMs = 0; spoken = false; interrupted = false; shownText = null; result = null; dirty = true
+        }
+        scope.launch {
+            lock.withLock {
+                // 这时候又有了要记的(真的回答已经开始念了):那一行已经是新的,不删
+                if (entity() != null) return@withLock
+                try { RecordStore.get(app).dropAssistantTurn(id) } catch (ex: Exception) { Logger.w(TAG, "删 AAC 的话出错: ${ex.javaClass.simpleName}") }
+            }
+        }
+    }
+
     /** 要停下了(在 [SpeechOut.stop] 之前调):还有没念完的,就只记念到的 */
     fun onStopped() {
         if (!SpeechOut.speaking.value) return
@@ -104,9 +121,11 @@ class AssistantTurnWriter(
     }
 
     private fun save() {
-        val e = entity() ?: return
+        if (entity() == null) return
         scope.launch {
             lock.withLock {
+                // 轮到存的时候再取一次:存的总是最新的样子(中间被收回了就不存)
+                val e = entity() ?: return@withLock
                 try {
                     if (!RecordStore.get(app).saveAssistantTurn(e)) Logger.i(TAG, "AAC 的这一轮碰到忘掉的时间段,没记")
                 } catch (ex: Exception) {

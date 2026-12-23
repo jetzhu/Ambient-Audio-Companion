@@ -18,6 +18,10 @@ import java.util.concurrent.ConcurrentHashMap
  *   答复已经开始流出来了就不重问(对话可能已经念出来了)。开关被拒过或者不理时不重问;剩下的时间不到 10 秒不重问;
  *   关了思考重问被回 400 / 422:记住关不了,不去掉开关再问(那只是把同一个问题再问一遍)。还是空的 → 失败 [THOUGHT_TOO_LONG]。
  * - 流式应答有思考、正常结束却没有答复的字(vLLM 遇到模型写 <tool_call> 时会这样):同一个请求不流式再问一次(以前就这样)。
+ * - **不让思考的一轮**([ReplyLimits.Call.thinking] = false,说话的对话平时这样,2026-12-23):第一次就关着思考问、不带思考上限。
+ *   模型服务不收这个开关(回 400 / 422):去掉再问一次,问成了就记住,以后这样的一轮照平常的路(带思考上限)。
+ *   收下了却还在思考:记住不理。一个答复的字都没有:照平常的路再问一次(剩下的时间不到 10 秒不问)。
+ *   为什么:思考被上限掐断时,模型有时把没想完的接着写进答复(一大段英文),对话会把它念出来;实测关着思考没有这种事,也快。
  * - **等多久**:等第一个 token [ReplyLimits.firstTokenMs](表里的 firstTokenS 含排队,再加按慢机器读完提示的时间),
  *   一次调用 [ReplyLimits.Limits.callS],也不超过这次提问剩下的时间;重问和第一次问共用这一次调用的时间。
  * - **这次提问的时间用完了**:失败原因 [OUT_OF_TIME],cause 是 [TimeUp]。兜底链据此不把这个模型记成坏了、也不换下一档
@@ -141,6 +145,27 @@ internal object QuestionCall {
             Logger.i(TAG, "${call.tierName}$label:模型服务说放不下(上下文 $limit),max_tokens ${p.maxTokens} → ${q.maxTokens} 再问一次")
             p = q
             return attempt().run()
+        }
+
+        // 不让思考的一轮(说话的对话平时这样,[ReplyLimits.Call.thinking]):先关着思考问。
+        // 模型服务关不了思考(以前拒过、或者收下不理)就照平常的路问
+        if (!call.thinking && !NotesCall.isRejected(where, NotesCall.SWITCH_FIELD)) {
+            val quiet = when (val r = once(stream = true, withBudget = false, thinkingOff = true, retryBare = true, "")) {
+                is AacResult.Success -> r.value
+                is AacResult.Failure -> return r
+            }
+            if (quiet.showsThinking && !NotesCall.isRejected(where, NotesCall.SWITCH_FIELD)) {
+                NotesCall.ignored(where, NotesCall.SWITCH_FIELD, "关了思考还在思考")
+            }
+            quiet.answer?.let { return AacResult.Success(it) }
+            // 流出来的全是空白:不是答复,也不重问(已经交出去过)
+            if (!quiet.noAnswer) return fail("本地 LLM:${quiet.stream.whyCounts}")
+            // 一个答复的字都没有(模型写的东西被服务吞掉了,或者不理开关、想到用完了 token):照平常的路(带思考上限)再问一次
+            if (callEnd - now() < MIN_RETRY_MS) {
+                Logger.i(TAG, "${call.tierName}:关着思考没有答复,剩下的时间不够再问一次")
+                return fail(if (quiet.ranOut) THOUGHT_TOO_LONG else "本地 LLM:${quiet.stream.whyCounts}")
+            }
+            Logger.i(TAG, "${call.tierName}:关着思考没有答复,照平常的路(带思考上限)再问一次")
         }
 
         val first = when (val r = once(stream = true, withBudget = true, thinkingOff = false, retryBare = true, "")) {
@@ -269,6 +294,14 @@ internal object QuestionCall {
             return when (sent) {
                 is Sent.Failed -> {
                     onSent(false, 0, t0, ms)
+                    // 关着思考问的,没问成之前却已经在流思考:这个开关它收下不理。记住,下一次照平常的路(带思考上限)问,
+                    // 不然每一轮都是不带上限地想到超时
+                    // (有的服务不分开给思考,直接写在答复里、以 <think> 起头:也算)
+                    if (off && (sink.thinkingChunkCount > 0 || sink.thinkingCharCount > 0 || sink.answerStartsWithThink) &&
+                        !NotesCall.isRejected(where, NotesCall.SWITCH_FIELD)
+                    ) {
+                        NotesCall.ignored(where, NotesCall.SWITCH_FIELD, "关了思考还在思考")
+                    }
                     // 时限被提问剩下的时间缩短了、到点还没等到:是提问的时间用完了,不是模型坏了
                     val expired = questionBound && now() >= callEnd - DEADLINE_SLACK_MS
                     Logger.w(TAG, "提问调用($what):max_tokens $maxTokens,思考上限 $budgetText;没问成${if (expired) "(提问的时间到了)" else ""},$ms ms")

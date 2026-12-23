@@ -7,7 +7,9 @@ import com.jetzhu.aac.link.DcHttp
 import com.jetzhu.aac.link.LinkChannel
 import com.jetzhu.aac.link.LinkReply
 import com.jetzhu.aac.query.ApiKeyStore.LlmProviderId
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -109,6 +111,50 @@ class PickedChainTest {
             LlmProviderId.LOCAL to fake("自己的", restAfterMs = 800), LlmProviderId.CLAUDE to fake("云端"),
         ), firstMs = 300)
         assertEquals(LlmProviderId.LOCAL, (r as AacResult.Success).value.provider)
+    }
+
+    /** 调的人中途不要了:取消在第一个字出来以后 */
+    private fun cancelAfterFirstDelta(provider: LLMProvider, reply: ReplyLimits.Call?): List<Pair<Boolean, Int>> = runBlocking {
+        val rows = java.util.Collections.synchronizedList(ArrayList<Pair<Boolean, Int>>())
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+            LlmRouter.runPicked(
+                listOf(LlmProviderId.LOCAL), "s", "u", rpmOf = { 0.0 }, build = { provider }, reply = reply,
+                onAttempt = { _, ok, chars, _, _ -> rows += ok to chars }, onDelta = { started.complete(Unit) },
+            )
+        }
+        started.await()
+        delay(100)
+        job.cancelAndJoin()
+        rows.toList()
+    }
+
+    @Test
+    fun a_request_cut_off_by_the_caller_still_gets_one_cost_row() {
+        // 说的一轮流到一半看出来不是回答、被掐掉:正发着的那个请求记一行(COST-1)
+        assertEquals(listOf(false to 0), cancelAfterFirstDelta(fake("自己的", restAfterMs = 10_000), reply = null))
+    }
+
+    @Test
+    fun a_reply_already_reported_is_not_given_a_second_row_when_the_caller_cancels() {
+        // 整条一次给的回复(不流式):先报过了才轮到掐,不能再多记一行失败的
+        val whole = object : LLMProvider {
+            override val name = "整条给的"
+            override suspend fun ask(systemPrompt: String, userMessage: String, model: String?): AacResult<String> = error("不走这里")
+            override suspend fun askStreaming(
+                systemPrompt: String, userMessage: String, model: String?, maxTokens: Int?, onDelta: (String) -> Unit,
+            ): AacResult<String> = error("不走这里")
+
+            override suspend fun askQuestion(
+                systemPrompt: String, userMessage: String, model: String?, reply: ReplyLimits.Call, onSent: NotesSent, onDelta: (String) -> Unit,
+            ): AacResult<String> {
+                onDelta("整条回复")
+                onSent(true, 4, 0L, 1L)
+                delay(10_000)
+                return AacResult.Success("整条回复")
+            }
+        }
+        assertEquals(listOf(true to 4), cancelAfterFirstDelta(whole, ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = false, thinking = false)))
     }
 
     @Test

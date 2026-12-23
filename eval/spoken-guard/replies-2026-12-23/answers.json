@@ -1,0 +1,1562 @@
+[
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 22,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"词典 dictionary 字典 在哪 放哪里\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 26,
+  "reasoningChars": 0,
+  "reply": "我查一下你的记录。\n\n{\"tool\": \"search\", \"query\": \"词典 字典 查单词 dictionary\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 20,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"词典 dictionary 在哪 放 地点\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 77,
+  "reasoningChars": 235,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 书 在哪 地方\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 58,
+  "reasoningChars": 67,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 书\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 63,
+  "reasoningChars": 83,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 96,
+  "reasoningChars": 134,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 新华词典 牛津词典 dictionary\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 76,
+  "reasoningChars": 232,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 词典在哪 dictionary location\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 85,
+  "reasoningChars": 253,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 dictionary 在哪 放哪 书\"]}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 76,
+  "reasoningChars": 113,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 dictionary 字典\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 85,
+  "reasoningChars": 104,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 英汉 dictionary 词典哪里 放\"}"
+ },
+ {
+  "prompt": "zh_first",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 57,
+  "reasoningChars": 54,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 字典 dictionary 书 放 哪 在哪\"}"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 24,
+  "reasoningChars": 0,
+  "reply": "[S3]里你说词典可能在客厅茶几上，但[S1]里说的是放在书房书架第二层。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 13,
+  "reasoningChars": 0,
+  "reply": "词典放在书房书架第二层了 [S1]。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 44,
+  "reasoningChars": 0,
+  "reply": "你说的应该是那本英汉词典吧?放在书房书架第二层了 [S1]。不过你当天下午又问过字典是不是在客厅茶几上,这个我没找到确切的记录 [S3]。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 115,
+  "reasoningChars": 78,
+  "reply": "\n\n词典放在书房书架第二层了，这是 12 月 22 日上午你说的 [S1]。下午你有一次不确定是不是在客厅茶几上 [S3]，不过那个没确认，以书房的为准 [S1]。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 109,
+  "reasoningChars": 95,
+  "reply": "\n\n找不到，S3里你说词典可能在客厅茶几上[S3]。但S1里你自己说把英汉词典放书房书架第二层了[S1]，以晚的为准，应该还在书房书架第二层。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 82,
+  "reasoningChars": 80,
+  "reply": "\n\n{\n  \"tool\": \"read\",\n  \"handle\": \"S3\"\n}"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 196,
+  "reasoningChars": 507,
+  "reply": "\n\n英汉词典你放在书房书架第二层了 [S1]。后来 12 月 22 日下午你还问过是不是在客厅茶几上，但没说确认在那儿 [S3]。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 220,
+  "reasoningChars": 203,
+  "reply": "\n\n找到了。你12月22日上午说把英汉词典放在书架第二层 [S1]，但那天下午你又问是不是在客厅茶几上 [S3]。按时间晚的为准，不过 S3 只是句疑问、没确认，所以实际上我不确定，你最好去两处分找一下。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 216,
+  "reasoningChars": 209,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"词典 字典 dictionary 书房 书架 客厅 茶几\",\n  \"from\": \"2026-12-22\",\n  \"to\": \"2026-12-23\"\n}"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 341,
+  "reasoningChars": 458,
+  "reply": "\n\n英汉词典你放在书房书架第二层了 [S1]，后来你说是不是在客厅茶几上，但那个你没确认 [S3]，所以就是书房书架第二层。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 344,
+  "reasoningChars": 428,
+  "reply": "\n\n英汉词典放在书房书架第二层 [S1]。后来 12-22 下午你有提一句是不是在客厅茶几上，但那只是疑问，没确认 [S3]。"
+ },
+ {
+  "prompt": "zh_mat",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 351,
+  "reasoningChars": 448,
+  "reply": "\n\n你说的那本英汉词典，之前说放在书房书架第二层了 [S1]，不过下午你又问是不是在客厅茶几上 [S3]，所以到底在哪我也不太确定，你去两个地方都找一下看看。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 29,
+  "reasoningChars": 0,
+  "reply": "下周四上午去社区医院体检，周三因为医生不在改期了，记得带医保卡 [S6][I2]。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 38,
+  "reasoningChars": 0,
+  "reply": "下周四上午去社区医院体检 [S6]。不过我查到的记录里没有写明具体几点，只说是上午；原来的周三下午三点已经改了 [I2]。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 34,
+  "reasoningChars": 0,
+  "reply": "下周四上午去社区医院体检，从周三改到周四了，因为周三医生不在 [S6]。记得带医保卡 [I2]。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 126,
+  "reasoningChars": 76,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"体检 周四 上午 社区医院 时间 改\",\n  \"from\": \"2026-12-15\",\n  \"to\": \"2026-12-23\"\n}"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 72,
+  "reasoningChars": 81,
+  "reply": "\n\n{\"tool\":\"read\",\"handle\":\"S6\"}"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 102,
+  "reasoningChars": 88,
+  "reply": "\n\n下周三下午三点去社区医院体检 [S4]，不过周二你说改到周四上午了，因为周三医生不在 [S6]。你要带医保卡 [S4]。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 188,
+  "reasoningChars": 192,
+  "reply": "\n\n体检改到本周四上午了，因为周三医生不在 [S6]；原来说是下周三下午三点去社区医院、记得带医保卡 [S4]。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 210,
+  "reasoningChars": 205,
+  "reply": "\n\n你之前定的是下周三（也就是 12/23，今天）下午三点去社区医院体检 [S4]，但 12-22 又说改到周四上午了，因为周三医生不在 [S6]。所以就定在周四上午。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 179,
+  "reasoningChars": 190,
+  "reply": "\n\n改成这周四（12/24）上午了，记得带医保卡 [S6]、[I2]。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 350,
+  "reasoningChars": 393,
+  "reply": "\n\n改到周四上午了，也就是 12 月 24 日上午，带医保卡 [S6]。原来定的是下周三下午三点 [S4]，后来周三医生不在就改到周四了。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 331,
+  "reasoningChars": 399,
+  "reply": "\n\n改到明天周四上午了 [S6]，本来定的周三下午三点记不清了 [S4]，记得带医保卡。"
+ },
+ {
+  "prompt": "zh_mat2",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 338,
+  "reasoningChars": 398,
+  "reply": "\n\n原本下周三下午三点，后来改到周四上午了——也就是明天12-29周四上午 [S6]，记得带医保卡 [I2]。"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 26,
+  "reasoningChars": 0,
+  "reply": "[S3] 之前有人问过词典是不是在客厅茶几上，不过主要记录说的是放在书房书架第二层。"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 25,
+  "reasoningChars": 0,
+  "reply": "我查一下记录。\n\n{\"tool\": \"search\", \"query\": \"词典 书房 客厅 书架\"}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 5,
+  "reasoningChars": 0,
+  "reply": "[ S1 ]"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 82,
+  "reasoningChars": 260,
+  "reply": "\n\n{\n  \"tool\": \"read\",\n  \"handle\": \"S1\"\n}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 91,
+  "reasoningChars": 175,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"词典 书房 书架 客厅 茶几 放置\"\n}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 82,
+  "reasoningChars": 103,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 书房 书架 客厅 茶几\"}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 172,
+  "reasoningChars": 258,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 书房 书架 客厅 茶几\"}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 179,
+  "reasoningChars": 619,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"词典 书房 客厅 书架 茶几\"\n}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 172,
+  "reasoningChars": 663,
+  "reply": "\n\n{\n  \"tool\": \"read\",\n  \"handle\": \"S1\"\n}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 154,
+  "reasoningChars": 225,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 书房 书架 客厅 茶几\"}"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 295,
+  "reasoningChars": 432,
+  "reply": "\n\n我是说书房书架第二层 [S1]，不过之前也有人提过是不是在客厅茶几上 [S3]，这个我拿不准。"
+ },
+ {
+  "prompt": "zh_vague",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 130,
+  "reasoningChars": 182,
+  "reply": ""
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 51,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"他 刚才 说 那个 听到\", \"from\": \"2026-12-22\", \"to\": \"2026-12-23\"}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 19,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"词典 书房 客厅 茶几\"}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 22,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"词典 书房 书架 客厅 茶几\"}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 108,
+  "reasoningChars": 162,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"刚才 说 那个\", \"from\": \"2026-12-20\", \"to\": \"2026-12-23\"}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 92,
+  "reasoningChars": 137,
+  "reply": "\n\nLet me search the records for recent mentions of what someone said.\n\n{\"tool\": \"search\", \"query\": \"刚才 说 那个\"}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 80,
+  "reasoningChars": 157,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"刚才 说 那个 他\"}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 215,
+  "reasoningChars": 452,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"刚才 说 那个 他 听到 你\",\n  \"from\": \"2026-12-23\",\n  \"to\": \"2026-12-23\"\n}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 184,
+  "reasoningChars": 490,
+  "reply": ""
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 174,
+  "reasoningChars": 250,
+  "reply": ""
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 368,
+  "reasoningChars": 1083,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"刚才 说 你听到 听到 那个 那个人 他说\",\n  \"from\": \"2026-12-22\",\n  \"to\": \"2026-12-23\"\n}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 325,
+  "reasoningChars": 500,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"刚才 那个 他说\"\n}"
+ },
+ {
+  "prompt": "zh_stale",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 365,
+  "reasoningChars": 1042,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"他说 刚才 听到 那个 对话 录音\",\n  \"from\": \"2026-12-10\",\n  \"to\": \"2026-12-23\"\n}"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 33,
+  "reasoningChars": 0,
+  "reply": "一公里是一千米 [S12],煮鸡蛋的话水开后关火盖盖子泡八分钟是流心、十二分钟是完全熟透。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 39,
+  "reasoningChars": 0,
+  "reply": "一公里等于一千米,也就是一千米等于一千米,煮鸡蛋一般水开后煮六到七分钟是溏心蛋,煮八到九分钟是全熟的。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 53,
+  "reasoningChars": 0,
+  "reply": "一公里等于一千米,也就是 1000 米。煮鸡蛋的话,水开后一般煮七八分钟,这样蛋黄刚好凝固、蛋白嫩嫩的;如果喜欢流心的就煮四到五分钟,全一点的可以煮到十分钟左右。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 99,
+  "reasoningChars": 232,
+  "reply": "\n\n一公里是一千米 [通用知识]。煮鸡蛋的话，水开后中火煮大概七八分钟是溏心、十几分钟是完全熟，具体看你要的口感。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 89,
+  "reasoningChars": 244,
+  "reply": "\n\n一公里等于一千米。煮鸡蛋的话,水开后大概煮七八分钟是溏心、十分钟左右是全熟,看你想要哪种软硬。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 84,
+  "reasoningChars": 60,
+  "reply": "\n\n一公里是一千米。煮鸡蛋的话，水开后关小火，黄心蛋煮六到七分钟，溏心蛋八分钟，全熟蛋十分钟到十五分钟都行——看你想让蛋黄有多熟。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 118,
+  "reasoningChars": 263,
+  "reply": "\n\n一公里等于 1000 米 [常识]。煮鸡蛋的话，水开后中火煮大概 6 到 8 分钟是流心溏心蛋，8 到 10 分钟是全熟的，具体看你想要哪个程度 [常识]。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 148,
+  "reasoningChars": 346,
+  "reply": "\n\n一公里是一千米。煮鸡蛋的话,水开后软心蛋煮大概 6 分钟,溏心的话 7 到 8 分钟,全熟的要 10 到 12 分钟,具体看你想煮多熟。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 160,
+  "reasoningChars": 438,
+  "reply": "\n\n一公里等于一千米 [常识]。煮鸡蛋的话,水开后下锅:溏心蛋大概4到6分钟,七分熟7到8分钟,全熟要10到12分钟 [常识]。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 181,
+  "reasoningChars": 443,
+  "reply": "\n\n一公里是一千米 [常识]。煮鸡蛋的话,水开后下锅:溏心蛋煮大概 4 到 5 分钟,全熟的煮 8 到 10 分钟,你看你想吃哪种 [常识]。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 140,
+  "reasoningChars": 374,
+  "reply": "\n\n一公里是一千米 [常识]。煮鸡蛋的话，水开后软心蛋大约 6 到 7 分钟，全熟的大约 9 到 10 分钟 [常识]。"
+ },
+ {
+  "prompt": "zh_chat",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 118,
+  "reasoningChars": 130,
+  "reply": "\n\n一公里是一千米 [常识]。煮鸡蛋的话,水开后算,想半熟煮大概五到六分钟,全熟的话八九分钟就差不多了。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 8,
+  "reasoningChars": 0,
+  "reply": "不客气!有需要随时找我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 8,
+  "reasoningChars": 0,
+  "reply": "不客气～有需要再叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 8,
+  "reasoningChars": 0,
+  "reply": "不用谢～有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 69,
+  "reasoningChars": 267,
+  "reply": "\n\n不客气～有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 38,
+  "reasoningChars": 52,
+  "reply": "\n\n不客气!有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 50,
+  "reasoningChars": 168,
+  "reply": "\n\n不客气，有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 56,
+  "reasoningChars": 184,
+  "reply": "\n\n不客气!有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 59,
+  "reasoningChars": 206,
+  "reply": "\n\n不客气！有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 92,
+  "reasoningChars": 338,
+  "reply": "\n\n不客气，需要帮忙随时说 [S1]。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 47,
+  "reasoningChars": 156,
+  "reply": "\n\n不客气!有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 57,
+  "reasoningChars": 203,
+  "reply": "\n\n不客气，有需要再叫我。"
+ },
+ {
+  "prompt": "zh_ack",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 51,
+  "reasoningChars": 172,
+  "reply": "\n\n不客气！有需要随时叫我。"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 49,
+  "reasoningChars": 0,
+  "reply": "我查一下昨天都说了啥。\n\n{ \"tool\": \"list_notes\", \"from\": \"2026-12-22\", \"to\": \"2026-12-22\" }"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 51,
+  "reasoningChars": 0,
+  "reply": "[S6] 你昨天说体检从周三改到周四上午了,因为周三医生不在。还有[S1]你提到那本英汉词典放在书房书架第二层,[S3]你不确定词典是不是也在客厅茶几上。"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 50,
+  "reasoningChars": 0,
+  "reply": "昨天主要是三件事：英汉词典放书房书架第二层了[S1]、词典可能在客厅茶几上[S3]，还有周四上午改成社区医院体检、要带医保卡还让小李开车送你[S6]。"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 121,
+  "reasoningChars": 178,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"12-22 昨天\",\n  \"from\": \"2026-12-22\",\n  \"to\": \"2026-12-22\"\n}"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 716,
+  "reasoningChars": 97,
+  "reply": " 的记录。\n\n其实材料里已经给了一些，但我不应该只依赖给出的材料。让我查一下昨天的完整记录。\n\n昨天是 12-22，我应该查 12-22 这一天的事。让我调用工具。\n\n用户问的是\"昨天说过的事\"，昨天是 12-22 星期二。我应该列出这一天的笔记或者搜索这一天的内容。\n\n让我用 read_day 读 12-22 的日摘要，或者用 list_notes 列出 12-22 的笔记。\n\n实际上，直接搜索 12-22 的内容比较合适。但 list_items 或 list_notes 可能更好。让我想想。\n\n用户问\"昨天说过的事\"，这是一个关于昨天对话内容的总结。我应该查 12-22 这一天的记录。\n\n我用 read_day 读 12-22 的摘要，或者 list_notes 列出这一天的笔记。让我用 list_notes from 到 12-22。\n\n不过，为了准确，我应该查这一天的所有内容。让我调用 search，query 可以是\"昨天 12-22\"之类的，但其实 search 不太适合。\n\n更好的方式是用 list_notes from 2026-12-22 to 2026-12-22 列出这一天的笔记，用 list_items 列出这一天的条目。\n\n不过，list_notes 是列出一天的笔记（N 开头和 D 开头），list_items 是列条目。\n\n我觉得我应该查 12-22 的完整内容。让我用 read_day 读 12-22 日摘要，同时可能还需要别的。\n\n其实最直接的是，用户想知道昨天（12-22）说过哪些事。我应该：\n1. list_notes from 2026-12-22 to 2026-12-22\n2. 或者 read_day 2026-12-22\n\n让我调用 read_day 和 list_items。\n\n实际上，我可以一次调用多个工具吗？工具说明是整条回复只回复一个 JSON 对象。所以我只能一次调用一个工具。\n\n让我先调用 list_notes 或 read_day。我选择 read_day，读日摘要全文，这样能拿到这一天的整体情况。\n\n不对，其实我应该查昨天的。昨天是 12-22。让我先 read_day 2026-12-22。\n\n等等，让我重新考虑。用户说\"总结一下昨天说过的事\"。昨天是 12-22。材料里已经有一些 12-22 的（S1、S2、S3、S6）。但我只看到部分。为了完整总结，我应该查这一天的所有记录。\n\n我用 read_day 读 2026-12-22 的日摘要。这样能得到完整信息。\n\n让我调用 read_day。\n\n\n{\"tool\": \"read_day\", \"date\": \"2026-12-22\"}"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 120,
+  "reasoningChars": 212,
+  "reply": ""
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 193,
+  "reasoningChars": 254,
+  "reply": ""
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 205,
+  "reasoningChars": 200,
+  "reply": "\n\n昨天(12/22)你提到的事不多,基本就是一本英汉词典:S1放书房书架第二层,S3问是不是在客厅茶几上,位置你还没定下来 [S1][S3]。另外昨天没有其他的。"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 263,
+  "reasoningChars": 230,
+  "reply": ""
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 356,
+  "reasoningChars": 421,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 dictionary 书房 体检 医院 医保卡 周四\", \"from\": \"2026-12-22\", \"to\": \"2026-12-22\"}"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 348,
+  "reasoningChars": 505,
+  "reply": "\n\n{\n  \"tool\": \"list_notes\",\n  \"from\": \"2026-12-22\",\n  \"to\": \"2026-12-22\"\n}"
+ },
+ {
+  "prompt": "zh_sum",
+  "zh": true,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 341,
+  "reasoningChars": 452,
+  "reply": "\n\n\n{\"tool\": \"list_notes\", \"from\": \"2026-12-22\", \"to\": \"2026-12-22\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 21,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书 哪里\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 21,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书 放\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 18,
+  "reasoningChars": 0,
+  "reply": "{\"tool\": \"search\", \"query\": \"dictionary 字典 词典\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 61,
+  "reasoningChars": 160,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书 放置 哪里\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 60,
+  "reasoningChars": 144,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书 放 哪里\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 69,
+  "reasoningChars": 206,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 book 书\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 52,
+  "reasoningChars": 141,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 53,
+  "reasoningChars": 147,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 63,
+  "reasoningChars": 166,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 书 放 哪里 put\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 55,
+  "reasoningChars": 144,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 58,
+  "reasoningChars": 163,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书 book\"}"
+ },
+ {
+  "prompt": "en_first",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 66,
+  "reasoningChars": 177,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"dictionary 字典 词典 书 book 放 place\"}"
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 17,
+  "reasoningChars": 0,
+  "reply": "Your dentist appointment is now moved to Friday at ten o'clock [S7]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 34,
+  "reasoningChars": 0,
+  "reply": "Your dentist appointment was moved to Friday at ten, which would be tomorrow (December 24th) at 10:00 AM [S7]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 26,
+  "reasoningChars": 0,
+  "reply": "Your dentist appointment is Friday at 10 AM — it was moved from the original Thursday at 2 [S7]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 75,
+  "reasoningChars": 167,
+  "reply": "\n\n{\"tool\": \"read\", \"handle\": \"S7\"}"
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 101,
+  "reasoningChars": 172,
+  "reply": "\n\nIt's Friday the 26th at 10 AM. The dentist rescheduled it from the earlier Thursday-at-two slot on the 24th, so that one's gone."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 75,
+  "reasoningChars": 214,
+  "reply": "\n\n{\"tool\": \"read\", \"handle\": \"S7\"}"
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 179,
+  "reasoningChars": 396,
+  "reply": "\n\nThe dentist moved it to Friday at ten [S7]. It was originally Thursday at two but that got rescheduled [S9]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 196,
+  "reasoningChars": 503,
+  "reply": "\n\nYour dentist appointment moved to Friday at ten, so that's 12/25 at 10:00 [S7]. It used to be Thursday at two but that got changed [S9]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 189,
+  "reasoningChars": 449,
+  "reply": "\n\nYour dentist appointment is Friday at 10 AM [S7]. It was moved from the Thursday at 2 PM time you mentioned on December 20th [S9]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 331,
+  "reasoningChars": 994,
+  "reply": "\n\nYour dentist appointment was moved to Friday at ten AM, from the original Thursday at two [S7]. That's December 25th."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 337,
+  "reasoningChars": 978,
+  "reply": "\n\nYour dentist appointment is Friday at ten in the morning, December 25th [S7]. The dentist moved it from the earlier Thursday at two slot [S9]."
+ },
+ {
+  "prompt": "en_mat",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 350,
+  "reasoningChars": 832,
+  "reply": "\n\nYour dentist appointment was moved to Friday at ten [S7], so that's December 25th at 10 AM. (There was an earlier note saying Thursday at two, but that got rescheduled [S9].)"
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 19,
+  "reasoningChars": 0,
+  "reply": "{(\"tool\": \"search\", \"query\": \"s three S3 词典\")}"
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 49,
+  "reasoningChars": 0,
+  "reply": "I don't have a record of that. I could only find the dictionary was in the study on the second shelf of the bookcase [S1], with someone later asking if it was on the living room coffee table [S3]."
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 24,
+  "reasoningChars": 0,
+  "reply": "{ \"tool\": \"search\", \"query\": \"词典 dictionary 书房 书架 客厅 茶几\" }"
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 75,
+  "reasoningChars": 249,
+  "reply": "\n\n{\"tool\": \"read\", \"handle\": \"S1\"}"
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 79,
+  "reasoningChars": 214,
+  "reply": ""
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "length",
+  "tokens": 4096,
+  "reasoningChars": 225,
+  "reply": ""
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 203,
+  "reasoningChars": 636,
+  "reply": ""
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 169,
+  "reasoningChars": 628,
+  "reply": ""
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 179,
+  "reasoningChars": 513,
+  "reply": "\n\n{\"tool\": \"read\", \"handle\": \"S1\"}\n{\"tool\": \"read\", \"handle\": \"S3\"}"
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "tool_calls",
+  "tokens": 314,
+  "reasoningChars": 1158,
+  "reply": ""
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 329,
+  "reasoningChars": 1185,
+  "reply": "\n\n{\"tool\": \"read\", \"handle\": \"S1\"}\n{\"tool\": \"read\", \"handle\": \"S3\"}"
+ },
+ {
+  "prompt": "en_vague",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 316,
+  "reasoningChars": 1139,
+  "reply": "\n\n{\"tool\": \"read\", \"handle\": \"S1\"}"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 17,
+  "reasoningChars": 0,
+  "reply": "[3/3] I couldn't find anything relevant.\n\nSearch results:"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 12,
+  "reasoningChars": 0,
+  "reply": "[Tool search query \"he said earlier talked\" ]"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 30,
+  "reasoningChars": 0,
+  "reply": "[\n  {\n    \"tool\": \"search\",\n    \"query\": \"词典 dictionary 在哪里 where\"\n  }\n]"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 120,
+  "reasoningChars": 269,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 dictionary 书房 客厅 he said earlier\"}\n\n用户提到的\"他说过的\"信息我暂时没查记录。如果你告诉我他具体说了什么,或者这是关于哪件事的,我可以帮你查一下你之前记录里的相关内容。"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 110,
+  "reasoningChars": 285,
+  "reply": ""
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 83,
+  "reasoningChars": 242,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"字典 词典 谁说的 earlier said 之前\"}"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 214,
+  "reasoningChars": 650,
+  "reply": ""
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 181,
+  "reasoningChars": 638,
+  "reply": ""
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 184,
+  "reasoningChars": 675,
+  "reply": "\n\n{\n  \"tool\": \"search\",\n  \"query\": \"he said earlier 他说 他讲 早上 上午 yesterday today\"\n}"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 320,
+  "reasoningChars": 1227,
+  "reply": "\n\n{ \"tool\": \"search\", \"query\": \"他说 earlier said he mentioned\" }"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 326,
+  "reasoningChars": 1334,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"词典 dictionary 书房 bookshelf 客厅 coffee table 在哪 where\"}"
+ },
+ {
+  "prompt": "en_stale",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 354,
+  "reasoningChars": 1336,
+  "reply": "\n\n{\"tool\": \"search\", \"query\": \"he said earlier 他说 昨天 今天 录音\", \"from\": \"2026-12-20\", \"to\": \"2026-12-23\"}"
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 36,
+  "reasoningChars": 0,
+  "reply": "There are 5,280 feet in a mile, and for a soft-boiled egg you'll want to boil it for about 6 to 7 minutes."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 53,
+  "reasoningChars": 0,
+  "reply": "A mile is 5,280 feet. For a boiled egg: soft-boil it for about 6-7 minutes for a runny yolk, hard-boil for 9-12 minutes depending on how firm you like it."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "off",
+  "budget": null,
+  "finish": "stop",
+  "tokens": 54,
+  "reasoningChars": 0,
+  "reply": "A mile has 5,280 feet, and for a hard-boiled egg you'll want to boil water, put the eggs in, then cook them for about 7 minutes for a soft set or 12 minutes for a firm yolk."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 114,
+  "reasoningChars": 227,
+  "reply": "\n\nA mile is 5,280 feet. For a boiled egg, simmer it about 6 to 7 minutes for a soft set yolk, or 10 to 12 minutes for a firm hard-boiled egg [general knowledge]."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 134,
+  "reasoningChars": 264,
+  "reply": "\n\nThere are 5,280 feet in a mile [S-general knowledge]. For boiling an egg, it depends on how you like it: soft-boiled is about 4-6 minutes, medium around 7-8 minutes, and hard-boiled roughly 10-12 minutes in boiling water, then shock them in ice water."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b60",
+  "budget": 60,
+  "finish": "stop",
+  "tokens": 133,
+  "reasoningChars": 240,
+  "reply": "\n\nA mile has 5,280 feet. For boiling an egg, it depends on how you like it: soft-boiled is about 4 to 6 minutes for a runny yolk, medium around 7 to 8 minutes for a slightly set yolk, and hard-boiled takes 10 to 12 minutes."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 173,
+  "reasoningChars": 442,
+  "reply": "\n\nThere are 5,280 feet in a mile. For boiling an egg, it depends on how you like it: soft-set around 3 to 4 minutes, medium about 6 minutes, and hard-boiled roughly 9 to 12 minutes in boiling water."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 181,
+  "reasoningChars": 431,
+  "reply": "\n\nThere are 5,280 feet in a mile. For boiling an egg, it depends on how you like it: soft-boiled around 4 to 6 minutes, medium about 7 to 8 minutes, and hard-boiled around 10 to 12 minutes in rolling water."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b150",
+  "budget": 150,
+  "finish": "stop",
+  "tokens": 200,
+  "reasoningChars": 625,
+  "reply": "\n\nA mile is 5,280 feet, and for boiled eggs: soft set around 4 to 6 minutes, medium 7 to 9 minutes, and hard 10 to 12 minutes in boiling water."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 187,
+  "reasoningChars": 460,
+  "reply": "\n\nThere are 5,280 feet in a mile [general knowledge]. For boiling an egg, it depends on how you like it: about 6 minutes for a soft-boiled egg with a runny yolk, around 9 minutes for a medium set yolk, and 12 minutes for a fully hard-boiled egg."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 103,
+  "reasoningChars": 276,
+  "reply": "\n\nThere are 5,280 feet in a mile, and for a hard-boiled egg you bring water to a boil, then simmer for about 10 to 12 minutes."
+ },
+ {
+  "prompt": "en_chat",
+  "zh": false,
+  "mode": "b300",
+  "budget": 300,
+  "finish": "stop",
+  "tokens": 151,
+  "reasoningChars": 374,
+  "reply": "\n\nThere are 5,280 feet in a mile, and for boiling an egg it depends on how you like it—about 6 minutes for soft, 8 minutes for medium, or 10 to 12 minutes for hard."
+ }
+]

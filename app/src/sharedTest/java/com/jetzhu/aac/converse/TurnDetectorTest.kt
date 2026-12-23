@@ -93,4 +93,45 @@ class TurnDetectorTest {
         assertTrue(TurnDetector.enoughText("hello"))
         assertFalse(TurnDetector.enoughText("a"))
     }
+
+    @Test
+    fun a_bare_acknowledgement_is_told_apart_from_a_follow_up() {
+        // AAC 答完以后随口应一声:不是新的问题(CONV-19)
+        for (t in listOf(
+            "好的 谢谢", "知道了", "哦 这样啊", "嗯 知道了", "谢谢你啊", "没事了", "不用了 谢谢", "拜拜", "哦",
+            "okay thanks", "Thank you so much!", "oh I see", "Got it.", "ok bye", "never mind", "hmm",
+        )) assertTrue(t, TurnDetector.justAck(t))
+        // 单单一句答应:可能是在答应 AAC 提的事("需要的话我念给你听。"),照常发
+        for (t in listOf("好的", "好", "行 那好吧", "嗯嗯", "可以", "对", "OK", "yes", "Yeah sure", "mm hmm"))
+            assertFalse(t, TurnDetector.justAck(t))
+        // 追问、新的问题、应声里带着别的话:照常发
+        for (t in listOf("明天呢", "为什么", "然后呢", "好的 那明天呢", "可以吗", "是吗", "那个在哪", "谢谢 再帮我查一下",
+            "what about tomorrow", "ok and the other one", "thanks, where is it", "why"))
+            assertFalse(t, TurnDetector.justAck(t))
+        // 只有虚字的也是追问("那呢?""Then?"),不是应一声
+        for (t in listOf("那呢", "这样呢", "那这样吧", "Then?", "So?", "Well?", "So then?")) assertFalse(t, TurnDetector.justAck(t))
+        // 应一声的话后面拿问话的虚字收尾,也是追问
+        for (t in listOf("哦 那呢", "呃 那呢", "啊,这样呢?", "知道了 那呢", "这样啊,那呢", "没事吧", "这样没事吧", "没有了吧",
+            "Oh, so?", "Um, then?", "Hmm, well?", "Got it. So?", "Thanks. Then?"))
+            assertFalse(t, TurnDetector.justAck(t))
+        // 虚字夹在应一声的话里不碍事
+        for (t in listOf("那好的 谢谢", "so thanks", "well, got it", "哦 那这样啊", "那就这样 谢谢了", "知道了的")) assertTrue(t, TurnDetector.justAck(t))
+        assertFalse(TurnDetector.justAck(""))
+    }
+
+    @Test
+    fun voice_counts_as_someone_talking_before_any_text_has_arrived() {
+        // 识别器的字比人声晚:只看得出有人声的时候,[TurnDetector.started] 还是 false,[TurnDetector.voicing] 已经是 true
+        val d = TurnDetector()
+        d.onVoice(true, 0)
+        assertFalse("一帧人声不算", d.voicing)
+        d.onVoice(true, 100)
+        assertTrue(d.voicing)
+        assertFalse(d.started)
+        d.onVoice(false, 200)
+        assertFalse("停了就不算", d.voicing)
+        d.onVoice(true, 300); d.onVoice(true, 400)
+        d.reset()
+        assertFalse(d.voicing)
+    }
 }

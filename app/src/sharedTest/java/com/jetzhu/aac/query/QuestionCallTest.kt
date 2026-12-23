@@ -35,6 +35,8 @@ class QuestionCallTest {
         val TYPED_HARD = ReplyLimits.Call(ReplyLimits.Path.TYPED, hard = true)
         val CONV = ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = false)
         val CONV_HARD = ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = true)
+        /** 说话的对话平时的样子:不思考 */
+        val CONV_QUIET = ReplyLimits.Call(ReplyLimits.Path.CONVERSATION, hard = false, thinking = false)
     }
 
     private lateinit var server: MockWebServer
@@ -170,6 +172,67 @@ class QuestionCallTest {
         server.enqueue(streamed(thinking = 3, finish = "length"))
         assertEquals(QuestionCall.THOUGHT_TOO_LONG, (ask(p, TYPED) as AacResult.Failure).error.message)
         assertEquals(3, server.requestCount)
+    }
+
+    // ---------------------------------------------------------------- 不让思考的一轮(说话的对话平时这样)
+
+    @Test
+    fun a_turn_that_should_not_think_asks_with_thinking_off_and_no_budget() {
+        server.enqueue(streamed(listOf("答", "复"), thinking = 0))
+        val got = ArrayList<String>()
+        assertEquals(AacResult.Success("答复"), ask(provider(), CONV_QUIET, got))
+        val b = body()
+        assertTrue(b, "\"max_tokens\":8192" in b && "\"chat_template_kwargs\":{\"enable_thinking\":false}" in b)
+        assertFalse("不思考就不带思考上限", "thinking_token_budget" in b)
+        assertEquals(1, server.requestCount)
+        assertEquals("答复", got.joinToString(""))
+    }
+
+    @Test
+    fun no_answer_with_thinking_off_is_asked_again_the_usual_way() {
+        server.enqueue(streamed(thinking = 0))                 // 关着思考,一个答复的字都没有
+        server.enqueue(streamed(listOf("答")))
+        assertEquals(AacResult.Success("答"), ask(provider(), CONV_QUIET))
+        val quiet = body()
+        val usual = body()
+        assertTrue(quiet, "enable_thinking" in quiet)
+        assertTrue(usual, "\"thinking_token_budget\":500" in usual && "chat_template_kwargs" !in usual)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun a_server_that_rejects_the_switch_is_remembered_and_such_turns_go_the_usual_way() {
+        server.enqueue(status(400))
+        server.enqueue(streamed(listOf("答")))
+        val p = provider()
+        assertEquals(AacResult.Success("答"), ask(p, CONV_QUIET))
+        val first = body()
+        val bare = body()
+        assertTrue(first, "enable_thinking" in first)
+        assertTrue(bare, "chat_template_kwargs" !in bare && "thinking_token_budget" !in bare)
+        assertTrue(NotesCall.isRejected(p.hostPort, NotesCall.SWITCH_FIELD))
+
+        server.enqueue(streamed(listOf("答")))
+        assertEquals(AacResult.Success("答"), ask(p, CONV_QUIET))
+        val next = body()
+        assertTrue("关不了思考:照平常带思考上限", "\"thinking_token_budget\":500" in next && "chat_template_kwargs" !in next)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun a_server_that_keeps_thinking_with_the_switch_off_is_remembered() {
+        server.enqueue(streamed(listOf("答"), thinking = 2))   // 关了思考还在思考:开关不起作用
+        val p = provider()
+        assertEquals(AacResult.Success("答"), ask(p, CONV_QUIET))
+        assertTrue(NotesCall.isRejected(p.hostPort, NotesCall.SWITCH_FIELD))
+    }
+
+    @Test
+    fun a_turn_that_may_think_is_unchanged() {
+        server.enqueue(streamed(listOf("答")))
+        assertEquals(AacResult.Success("答"), ask(provider(), CONV))
+        val b = body()
+        assertTrue(b, "\"thinking_token_budget\":500" in b && "chat_template_kwargs" !in b)
     }
 
     // ---------------------------------------------------------------- 不收、不理思考上限
@@ -356,6 +419,41 @@ class QuestionCallTest {
 
     private fun direct(call: ReplyLimits.Call, transport: QuestionCall.Transport, clock: LongArray) = runBlocking {
         QuestionCall.ask("fake", "m", "s", "u", call, {}, now = { clock[0] }, transport = transport)
+    }
+
+    @Test
+    fun a_thinking_off_call_that_fails_while_still_thinking_marks_the_switch_as_ignored() {
+        // 关着思考问,模型服务收下开关却不理:只流思考,到点还没有答复。记住它,下一轮照平常的路(带思考上限)问
+        val clock = longArrayOf(1_000_000)
+        val bodies = ArrayList<String>()
+        val transport = QuestionCall.Transport { body, sink, _, _ ->
+            bodies += body
+            if (bodies.size == 1) {
+                sink.feed("data: {\"choices\":[{\"delta\":{\"reasoning\":\"想\"}}]}\n\n".toByteArray())
+                QuestionCall.Sent.Failed(AacResult.Failure(com.jetzhu.aac.core.AacError.Unknown("到点了")))
+            } else {
+                sink.feed(sse(listOf("答")).toByteArray())
+                QuestionCall.Sent.Answer(200)
+            }
+        }
+        assertTrue(direct(CONV_QUIET, transport, clock) is AacResult.Failure)
+        assertTrue("enable_thinking" in bodies[0])
+        assertTrue(NotesCall.isRejected("fake", NotesCall.SWITCH_FIELD))
+        assertEquals(AacResult.Success("答"), direct(CONV_QUIET, transport, clock))
+        assertTrue(bodies[1], "enable_thinking" !in bodies[1] && "thinking_token_budget" in bodies[1])
+        // 思考不是分开给的、直接写在答复里(以 <think> 起头)的服务:一样记
+        NotesCall.forgetRejected()
+        val inline = QuestionCall.Transport { _, sink, _, _ ->
+            sink.feed("data: {\"choices\":[{\"delta\":{\"content\":\"<think>想\"}}]}\n\n".toByteArray())
+            QuestionCall.Sent.Failed(AacResult.Failure(com.jetzhu.aac.core.AacError.Unknown("到点了")))
+        }
+        assertTrue(direct(CONV_QUIET, inline, clock) is AacResult.Failure)
+        assertTrue(NotesCall.isRejected("fake", NotesCall.SWITCH_FIELD))
+        // 没看到思考就失败的(连不上):不记
+        NotesCall.forgetRejected()
+        val down = QuestionCall.Transport { _, _, _, _ -> QuestionCall.Sent.Failed(AacResult.Failure(com.jetzhu.aac.core.AacError.Unknown("连不上"))) }
+        assertTrue(direct(CONV_QUIET, down, clock) is AacResult.Failure)
+        assertFalse(NotesCall.isRejected("fake", NotesCall.SWITCH_FIELD))
     }
 
     @Test

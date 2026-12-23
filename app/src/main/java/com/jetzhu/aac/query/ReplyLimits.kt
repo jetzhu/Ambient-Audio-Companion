@@ -9,6 +9,9 @@ package com.jetzhu.aac.query
  *
  * - **三条路**:手机上打字提问([Path.TYPED])、网页提问([Path.WEB],只在电脑上)、说话的对话([Path.CONVERSATION])。
  *   网页 = 手机打字的两倍;难 > 普通;对话思考最少(要快)。
+ * - **说话的对话平时不思考**([Call.thinking] = false,2026-12-23,jet 定的):思考被上限掐断时,模型有时把没想完的
+ *   接着写进回答里(一大段英文,被念出来)。用户说了"仔细找找""好好想想"一类的话才思考,那时用对话难档的数。
+ *   这是手机上才有的开关;表里对话那两档的思考上限只在思考的时候用。
  * - **分档**([isHard]):只看问题本身、问的天数和这一轮给模型的材料,纯函数、不问模型。
  * - **收一收**([clamp]):提示估计(每个字 1 个 token 再加 512)+ max_tokens + 1024 不超过模型的上下文长度。
  * - 手机上的数是定的(电脑上网页那两档可以用环境变量改)。云端的几家(Claude、Gemini、OpenRouter)不用这张表,还是 4096。
@@ -41,10 +44,12 @@ object ReplyLimits {
      * 一次调用是哪一路、哪一档,这次提问还剩多少时间。由提问的循环([com.jetzhu.aac.ask.ThreadEngine])每一轮算好,
      * 经兜底链交给自己的模型([LLMProvider.askQuestion])。
      * @param questionLeftMs 这次提问还剩多少毫秒(按出现过的最高一档的 [Limits.questionS] 算);null = 不限
+     * @param thinking 让不让模型思考。false = 请求里关掉思考(不带思考上限;模型服务关不了时照平常带上限);
+     *   说话的对话平时是 false
      */
-    data class Call(val path: Path, val hard: Boolean, val questionLeftMs: Long? = null) {
+    data class Call(val path: Path, val hard: Boolean, val questionLeftMs: Long? = null, val thinking: Boolean = true) {
         val limits: Limits get() = limits(path, hard)
-        val tierName: String get() = "${path.label}·${if (hard) "难" else "普通"}"
+        val tierName: String get() = "${path.label}·${if (hard) "难" else "普通"}${if (thinking) "" else "·不思考"}"
     }
 
     // 计时测试(reports/Reply limit timing.md)定的数。改的时候电脑那边(replylimits.py 的 TABLE)和
