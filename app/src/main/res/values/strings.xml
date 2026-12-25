@@ -328,6 +328,8 @@
     <string name="query_truncated">有一次检索命中太多,只看了最新的一部分;问的时候加上时间会更全。</string>
     <string name="query_meta">查了 %1$d 次 · 看了 %2$d 条材料 · %3$.1f 秒</string>
     <string name="query_failed">没能回答:%1$s</string>
+    <string name="query_stopped">已停下,后面的没有出来。</string>
+    <string name="query_stopped_blank">已停下,还没开始回答。</string>
     <string name="query_source_title">%1$s · %2$s</string>
     <string name="query_source_sentence">原话</string>
     <string name="query_source_item">笔记条目:%1$s</string>
@@ -842,6 +844,7 @@
     <string name="conv_state_listening">在听</string>
     <string name="conv_state_hearing">在听:%1$s</string>
     <string name="conv_state_thinking">在想</string>
+    <string name="conv_state_looking_up">在查记录</string>
     <string name="conv_state_speaking">在说</string>
     <string name="conv_timeline_note">时间线照常在录。</string>
     <string name="conv_heard_by_sound">听到:%1$s(读音相近)</string>
@@ -858,6 +861,7 @@
     <string name="conv_notif_listening">对话进行中 · 在听</string>
     <string name="conv_notif_hearing">对话进行中 · 有人在说</string>
     <string name="conv_notif_thinking">对话进行中 · 在想</string>
+    <string name="conv_notif_looking_up">对话进行中 · 在查记录</string>
     <string name="conv_notif_speaking">对话进行中 · 在说</string>
     <string name="conv_notif_end">结束对话</string>
     <string name="set_conv_title">说话对话</string>

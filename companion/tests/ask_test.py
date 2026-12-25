@@ -167,6 +167,50 @@ def test_engine() -> None:
     # 9) 解析
     check("回复里夹着 ``` 和别的话也能取出 JSON", askmod.parse_object('好的\n```json\n{"answer": "a {b}", "found": true}\n```')["answer"] == "a {b}")
     check("出处只认方括号里的", askmod.cited_handles("N2 说了 [S3][I1] 和【D2】") == ["S3", "I1", "D2"])
+    check("AAC 自己以前的回答的编号也认(A),每一种材料的字母都在",
+          askmod.cited_handles("AAC 说过 [A1],原话是 [S2, a3]") == ["A1", "S2", "A3"]
+          and all(askmod.cited_handles(f"[{p}7]") == [f"{p}7"] for p in askmod.PREFIX.values()))
+    # 和手机、网页同一条规则:挨着汉字、标点的认;挨着英文字母或数字的不认;数字只认半角
+    check("编号挨着汉字也认,挨着字母数字不认",
+          askmod.cited_handles("预算八十万 [见S1] 还有 [S1和S2]、【S3、N4】") == ["S1", "S2", "S3", "N4"]
+          and askmod.cited_handles("[XS1] [S1x] [S12345678] [S１] [2S3]") == [])
+
+    # 10) 出处是 AAC 自己以前的回答(CONV-7):编号认得出、能打开;出处只有它时标出来
+    a = archive()
+    a.put_records([], [], [], [{
+        "id": "t1", "threadId": "th", "seq": 1, "startMs": T0 + 60_000, "endMs": T0 + 65_000,
+        "replyToStartMs": T0 + 10_000, "replyToEndMs": T0 + 18_000, "text": "猫的名字可以叫 Whiskers。",
+        "language": "zh", "spoken": True, "interrupted": False, "lookedUp": False, "sources": [],
+        "generator": "LOCAL/m", "updatedAt": 1, "createdAt": 1}])
+    eng = askmod.AskEngine(a, TZ, None, now=lambda: NOW)
+    seen = []
+
+    def aac_only(system, user):
+        seen.append(user)
+        return json.dumps({"answer": f"AAC 当时建议叫 Whiskers [{handle_of(user, 'Whiskers')}]。", "found": True}, ensure_ascii=False)
+
+    eng.call = aac_only
+    r = eng.ask(askmod.Session(), "AAC 之前建议猫叫什么名字 Whiskers")
+    check("AAC 的话作为材料给了模型,编号是 A 开头、写明是 AAC 当时说的",
+          handle_of(seen[0], "Whiskers").startswith("A") and "AAC 当时说" in seen[0])
+    check("回答引了它:认得出、是出处,不算没给过的编号", len(r["citations"]) == 1 and r["citations"][0]["kind"] == "assistant"
+          and r["citations"][0]["handle"].startswith("A") and r["unknownHandles"] == [] and r["uncited"] is False)
+    check("出处只有 AAC 自己的回答:标出来", r["onlyAacSources"] is True)
+
+    def mixed(system, user):
+        return json.dumps({"answer": f"研发预算五十万 [{handle_of(user, '研发预算五十万')}],AAC 也这样说过 [{handle_of(user, 'Whiskers')}]。",
+                           "found": True}, ensure_ascii=False)
+
+    a.put_records([], [], [], [{
+        "id": "t2", "threadId": "th", "seq": 2, "startMs": T0 + 70_000, "endMs": T0 + 75_000,
+        "replyToStartMs": T0 + 20_000, "replyToEndMs": T0 + 28_000, "text": "研发预算是五十万,Whiskers 也行。",
+        "language": "zh", "spoken": True, "interrupted": False, "lookedUp": True, "sources": [],
+        "generator": "LOCAL/m", "updatedAt": 1, "createdAt": 1}])
+    eng.call = mixed
+    r = eng.ask(askmod.Session(), "研发预算五十万 Whiskers")
+    check("出处里还有记录里的原话:不标", len(r["citations"]) == 2 and r["onlyAacSources"] is False)
+    eng.call = lambda system, user: json.dumps({"answer": "没找到相关记录。", "found": False}, ensure_ascii=False)
+    check("没有出处:不标", eng.ask(askmod.Session(), "完全无关的问题")["onlyAacSources"] is False)
 
 
 def test_endpoint() -> None:

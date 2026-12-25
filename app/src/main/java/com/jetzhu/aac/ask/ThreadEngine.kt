@@ -5,9 +5,12 @@ import com.jetzhu.aac.core.Logger
 import com.jetzhu.aac.query.CallTag
 import com.jetzhu.aac.query.ReplyLimits
 import com.jetzhu.aac.records.SearchText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -73,12 +76,51 @@ class ThreadEngine(
 
     private val desk = ToolDesk(tools, now)
 
+    /** 一个提问走到哪儿了:整个提问被停掉时([stopped])靠它留下已经出来的那部分 */
+    private class Live(val t0: Long) {
+        /** 交给界面的那部分回答(每一步从头算;作废了就清空) */
+        @Volatile var handed = ""
+        @Volatile var shown: Map<String, Excerpt> = emptyMap()
+        @Volatile var log: List<String> = emptyList()
+        @Volatile var lookedUp = false
+        /** 这个提问已经被停下、结果已经定了:那次模型调用是在别的线程上出字的,取消以后还可能再交来一两个字,不算 */
+        @Volatile var over = false
+    }
+
+    /**
+     * 回答一个问题。
+     *
+     * 调的人把这个协程取消了(说的一轮:用户让 AAC 停下,或者对话结束了,见 [AskRunner.stopSpoken]),不抛出去:
+     * 已经交给界面的那部分回答作为一轮留在 [session] 里,标着 [AskResult.stopped],并把它返回。
+     * 这样屏幕上还看得到问了什么、答到哪儿,追问("说短一点")时模型也知道。返回以后调的人不能再挂起。
+     */
     suspend fun answer(
         session: AskSession, question: String, spoken: Boolean, forceLookup: Boolean = false,
         recordsAllowed: Boolean = true,
         onProgress: (Progress) -> Unit = {},
     ): AskResult {
-        val t0 = now()
+        val live = Live(now())
+        return try {
+            work(session, question, spoken, forceLookup, recordsAllowed, live) { p ->
+                if (!live.over) {
+                    live.handed = if (p.reset != null) "" else p.partial
+                    onProgress(p)
+                }
+            }
+        } catch (e: CancellationException) {
+            // 只是里面某一步自己超时、被掐(这个协程还活着):照旧抛出去
+            if (currentCoroutineContext().isActive) throw e
+            live.over = true
+            stopped(session, question, spoken, live)
+        }
+    }
+
+    private suspend fun work(
+        session: AskSession, question: String, spoken: Boolean, forceLookup: Boolean,
+        recordsAllowed: Boolean, live: Live,
+        onProgress: (Progress) -> Unit,
+    ): AskResult {
+        val t0 = live.t0
         val zone = tools.zone()
         val zh = AskEngine.isChinese(question)
         val today = TimeResolver.today(t0, zone)
@@ -101,6 +143,8 @@ class ThreadEngine(
         val ledger = session.ledger
         val shown = LinkedHashMap<String, Excerpt>()
         val log = ArrayList<String>()
+        live.shown = shown
+        live.log = log
         var truncated = false
         var lookedUp = false
         var notices = ArrayList<String>()
@@ -130,6 +174,7 @@ class ThreadEngine(
         if (forced) {
             onProgress(Progress(0, "search"))
             lookedUp = true
+            live.lookedUp = true
             val (f0, t0r) = range ?: (0L to Long.MAX_VALUE)
             show(tools.search(ledger, stripLookupPrefix(question), f0, t0r, mode = SearchText.Mode.LOOSE), "先按问题检索")
             if (range != null && range.second - range.first <= 8 * DAY_MS) show(tools.listNotes(ledger, range.first, range.second), "这段时间的笔记")
@@ -263,6 +308,7 @@ class ThreadEngine(
                     }
                     toolCalls++
                     lookedUp = true
+                    live.lookedUp = true
                     log += move.name
                     onProgress(Progress(step, move.name))
                     desk.run(ledger, move.name, move.args, range)?.let { (res, what) -> show(res, what) }
@@ -282,7 +328,9 @@ class ThreadEngine(
             append("之前的对话(追问可能指这里面的事;「AAC」是你以前的回答):\n")
             for (t in history) {
                 append(if (t.spoken) "用户(说):" else "用户(打字):").append(t.question.take(500)).append('\n')
-                append("AAC:").append(t.answer.take(600)).append('\n')
+                append("AAC:").append(t.answer.take(600))
+                if (t.stopped) append(if (t.answer.isBlank()) "(还没开始回答,用户就让它停下了)" else "……(说到这里,用户让它停下了)")
+                append('\n')
             }
             append('\n')
         }
@@ -346,6 +394,35 @@ class ThreadEngine(
         session.turns += result
         Logger.i(TAG, "回答: ${if (spoken) "说" else "打"}的一轮, 查记录=$lookedUp, 工具 $toolCalls 次 $log, 材料 ${shown.size} 条, " +
             "出处 ${known.size} 个" + (if (unknown.isNotEmpty()) ", 没给过的编号 ${unknown.size} 个" else "") + ", 用时 ${result.elapsedMs} ms")
+        return result
+    }
+
+    /**
+     * 这个提问没答完就被停掉了(见 [answer]):已经交给界面的那部分作为一轮留在对话里,标着 [AskResult.stopped]。
+     * 出处照样核对(那部分里已经写了的编号还能点开);没答完,所以不算"找到了",也不提醒"没写出处"。
+     * 不挂起(调它的协程已经被取消了)。
+     */
+    private fun stopped(session: AskSession, question: String, spoken: Boolean, live: Live): AskResult {
+        val answer = live.handed.trim()
+        val shown = live.shown
+        val log = live.log.toList()
+        val known = ArrayList<Citation>()
+        val unknown = ArrayList<String>()
+        for (h in AskEngine.citedHandles(answer)) {
+            val e = shown[h]
+            if (e != null) known += Citation(known.size + 1, e) else unknown += h
+        }
+        val result = AskResult(
+            question = question, answer = answer, found = false,
+            citations = known, unknownHandles = unknown, uncited = false,
+            toolCalls = log.size, toolLog = log, looseFormat = false, truncated = false,
+            excerptsShown = shown.size, elapsedMs = now() - live.t0, zh = AskEngine.isChinese(question), coverage = tools.coverage(),
+            spoken = spoken, lookedUp = live.lookedUp, shownSpans = mergeSpans(shown.values.map { it.startMs to it.endMs }),
+            stopped = true,
+        )
+        session.turns += result
+        Logger.i(TAG, "回答被停下: ${if (spoken) "说" else "打"}的一轮, 查记录=${live.lookedUp}, 工具 ${log.size} 次, 材料 ${shown.size} 条, " +
+            "已经出来 ${answer.length} 个字, 用时 ${result.elapsedMs} ms")
         return result
     }
 

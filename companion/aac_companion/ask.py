@@ -113,12 +113,20 @@ def says_not_found(answer: str) -> bool:
     return any(head.startswith(o) for o in _NOT_FOUND_OPENINGS)
 
 
+# 一个出处编号:材料的种类字母(PREFIX 里的,S I N D A)加数字。字母照 PREFIX 列,以后多一种材料不用再改这里
+# (2026-12-24 以前这里漏了 A:AAC 自己以前的回答引了也认不出来)。手机(AskEngine.HANDLE)和网页(app.js 的
+# renderAnswer)各有一份同样的规则。
+# 前后不能紧挨着英文字母或数字(挨着汉字、标点可以:「见S1」「S1和S2」都认),数字只认半角;
+# 手机(AskEngine.HANDLE)和网页(app.js)用的是同一条规则
+_HANDLE = r"(?<![A-Za-z0-9])([" + "".join(sorted(set(PREFIX.values()))) + r"])([0-9]{1,5})(?![A-Za-z0-9])"
+
+
 def cited_handles(answer: str) -> list[str]:
     """回答里写的出处编号,按第一次出现的先后,不重复。只认方括号里的。"""
     import re
     out: list[str] = []
     for b in re.finditer(r"[\[【]([^\]】]{1,80})[\]】]", answer):
-        for h in re.finditer(r"\b([SIND])(\d{1,5})\b", b.group(1).upper()):
+        for h in re.finditer(_HANDLE, b.group(1).upper()):
             k = h.group(1) + h.group(2)
             if k not in out:
                 out.append(k)
@@ -424,6 +432,8 @@ class AskEngine:
                 unknown.append(h)
         found = found and not says_not_found(answer)
         uncited = found and not known and bool(answer)
+        # 出处只有 AAC 自己以前的回答(CONV-7):不是记录里有人说的话,页面上要标出来
+        only_aac = bool(known) and all(e.kind == "assistant" for _, e in known)
         session.turns.append(Turn(question, answer, found, known))
         elapsed = int((time.monotonic() - t0) * 1000)
         log.info("回答:工具 %d 次 %s,材料 %d 条,出处 %d 个%s%s%s,找到=%s,用时 %d ms",
@@ -432,14 +442,14 @@ class AskEngine:
                  ",格式不对按原话收" if loose else "", found, elapsed)
         return {"answer": answer, "found": found, "zh": zh,
                 "citations": [{"number": n, **e.public()} for n, e in known],
-                "unknownHandles": unknown, "uncited": uncited, "looseFormat": loose,
+                "unknownHandles": unknown, "uncited": uncited, "onlyAacSources": only_aac, "looseFormat": loose,
                 "toolCalls": tool_calls, "toolLog": tool_log, "excerptsShown": len(shown), "elapsedMs": elapsed,
                 "coverage": "pc", "error": None}
 
     def _fail(self, session: Session, question: str, why: str, zh: bool, tool_log, tool_calls, shown: int, t0: float) -> dict:
         session.turns.append(Turn(question, "", False, [], error=why))
         return {"answer": "", "found": False, "zh": zh, "citations": [], "unknownHandles": [], "uncited": False,
-                "looseFormat": False, "toolCalls": tool_calls, "toolLog": tool_log, "excerptsShown": shown,
+                "onlyAacSources": False, "looseFormat": False, "toolCalls": tool_calls, "toolLog": tool_log, "excerptsShown": shown,
                 "elapsedMs": int((time.monotonic() - t0) * 1000), "coverage": "pc", "error": why}
 
 

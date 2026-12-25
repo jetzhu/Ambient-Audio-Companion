@@ -57,6 +57,16 @@ class Aec(private val partitions: Int = 40, dtd: Boolean = true, private val nlp
     /** 发散后清零重学的次数(给日志) */
     var resets = 0; private set
 
+    /**
+     * 从头学:参考信号和麦克风的对应变了(时刻重新定过),以前学到的不作数了。
+     * 不清的话它只会很慢地改过来(误差大的时候步长是压着的);清了以后头一秒又用大步长。
+     */
+    fun relearn() {
+        lDD = 0.0; lEE = 0.0
+        for (k in 0 until partitions) { wRe[k].fill(0f); wIm[k].fill(0f) }
+        mY = 0.0; mE = 0.0; cEY = 0.0; vY = 0.0; activeBlocks = 0; leak = 1f
+    }
+
     // 工作数组
     private val bufRe = FloatArray(M); private val bufIm = FloatArray(M)
     private val yRe = FloatArray(M); private val yIm = FloatArray(M)
@@ -227,12 +237,14 @@ class Fft(private val n: Int) {
 /**
  * 给识别那一份用的回声消除([EchoStage] 的第二个实现):把 100 毫秒的一帧拆成 8 毫秒的小块,
  * 参考信号由 [reference] 按墙钟时刻取(AAC 播出去的声音)。输出比输入固定晚 [Aec.N] 个样本(8 毫秒),帧长不变。
+ * 每一块的时刻不直接用帧上的(整毫秒、还会偏晚),用按样本数走的 [MicClock]。
  */
 class EchoCanceller(
     private val reference: (fromWallMs: Double, out: FloatArray) -> Unit,
     /** 取参考时往后多取这么多毫秒:参考信号的时刻偏晚时还在滤波器的范围里 */
     private val leadMs: Double = 40.0,
     private val aec: Aec = Aec(),
+    private val clock: MicClock = MicClock(),
 ) : EchoStage {
     private val pendingMic = FloatArray(Aec.N)
     private var pendingCount = 0
@@ -243,6 +255,12 @@ class EchoCanceller(
 
     val erleDb: Float get() = aec.erleDb
     val resets: Int get() = aec.resets
+    /** 麦克风那一路的钟重新定过几次时刻(断过:录音停过、系统时间被改,见 [MicClock]);每次滤波器从头学 */
+    val clockResyncs: Int get() = clock.resyncs
+    /** 按整帧跳过几次(丢帧) */
+    val clockSkips: Int get() = clock.skips
+    /** 帧上的时刻和按样本数走的钟一共走开了多少毫秒(声卡的钟和系统的钟差多少,见 [MicClock.driftMs]) */
+    val clockDriftMs: Double get() = clock.driftMs
 
     /** 处理过多少帧、一共用了多少纳秒(给日志:费多少 CPU) */
     @Volatile var frames = 0L; private set
@@ -254,8 +272,11 @@ class EchoCanceller(
     }
 
     private fun run(mic: FloatArray, capturedAtMs: Long): FloatArray {
+        val at = clock.frameStart(capturedAtMs, mic.size)
+        // 时刻接不上了:滤波器从头学(攒着的那半块照常走完:每进一个样本就要出一个,少了输出就对不齐了)
+        if (clock.rebased) aec.relearn()
         for ((i, v) in mic.withIndex()) {
-            if (pendingCount == 0) pendingAt = capturedAtMs + i / 16.0
+            if (pendingCount == 0) pendingAt = at + i / 16.0
             pendingMic[pendingCount++] = v
             if (pendingCount == Aec.N) {
                 reference(pendingAt + leadMs, ref)

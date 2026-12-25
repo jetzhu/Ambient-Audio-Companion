@@ -321,7 +321,8 @@ body = 解密后的音频原样(`application/octet-stream`),一块不超过 `max
 ## 4d. 电脑自己回答;网页访问的设置(v2,2026-12-10)
 
 ### `POST /v1/ask` — 在电脑上问(需钥匙)
-`{question, conversation?, tz?}` → `{answer, found, citations[{number, handle, kind, startMs, endMs, text, label, ref}], unknownHandles, uncited, toolCalls, elapsedMs, coverage: "pc", conversation}`。
+`{question, conversation?, tz?}` → `{answer, found, citations[{number, handle, kind, startMs, endMs, text, label, ref}], unknownHandles, uncited, onlyAacSources, toolCalls, elapsedMs, coverage: "pc", conversation}`。
+`kind` 是 `sentence`、`item`、`note`、`day`、`assistant`(AAC 自己以前在对话里说的话,CONV-7),编号的字母依次是 S、I、N、D、A;回答里方括号中的这些编号才算出处。`onlyAacSources`(2026-12-24 起):出处只有 `assistant` 这一种,页面上要标出来,它不能当依据。
 问答的循环、工具、提示词(`protocol/prompts/aac-ask-N.txt`)和手机上一样;追问带上回的 `conversation`(只在电脑内存里,30 分钟不用就丢,忘掉、抹掉时也丢)。
 没有归档 `409 no_archive`;没有模型 `503 no_model`;模型在外面、本人没允许 `503 no_model_allowed`(HH-6)。网页上的提问走同一个函数。
 

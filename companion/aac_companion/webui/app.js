@@ -25,6 +25,7 @@ const T = ZH ? {
   askHint: "问你的记录,比如:上周二和王经理说的预算是多少?", send: "问", thinking: "正在查、正在想…",
   notFound: "没找到", newConv: "新对话", unknownCite: "这个编号没有给过模型,可能是编的",
   uncited: "这个回答没写出处,不一定可靠。", noArchive: "这台电脑上没有你的归档。",
+  onlyAac: "出处只有 AAC 自己以前的回答,不是记录里有人说的话。",
   sources: "出处", around: "前后的原话", listen: "听这一段", noAudio: "电脑上没有这一刻的录音(手机还没传上来,或者已经删了),文字还在。",
   audioFailed: "录音放不出来,关上再点一次试试。", otherPhones: n => `同一时间另一台手机还录到 ${n} 句,这里没列出。`,
   earlier: "◀ 前一段", later: "后一段 ▶", recording: "录音", recSpan: s => `这段录音:${s}`, noEarlier: "这台手机前面没有录音了", noLater: "这台手机后面没有录音了",
@@ -109,6 +110,7 @@ const T = ZH ? {
   askHint: "Ask about your records, e.g. what budget did we agree with Wang last Tuesday?", send: "Ask", thinking: "Searching and thinking…",
   notFound: "Not found", newConv: "New conversation", unknownCite: "This number was never given to the model; it may be made up",
   uncited: "This answer cites no source and may not be reliable.", noArchive: "This computer keeps no archive for you.",
+  onlyAac: "The only sources are AAC's own earlier answers, not anything said in your records.",
   sources: "Sources", around: "Around this moment", listen: "Listen", noAudio: "This computer has no audio of this moment (the phone has not uploaded it yet, or it was deleted); the text remains.",
   audioFailed: "The audio could not be played. Close this and try again.", otherPhones: n => `Another phone of yours recorded ${n} more lines at the same time; they are not listed here.`,
   earlier: "◀ Earlier", later: "Later ▶", recording: "Recording", recSpan: s => `This recording: ${s}`, noEarlier: "No earlier recording from this phone", noLater: "No later recording from this phone",
@@ -416,12 +418,18 @@ function showMain(tab) {
 function renderAnswer(t) {
   const byHandle = new Map(t.citations.map(c => [c.handle, c]));
   const out = el("div", { class: "a" });
-  const re = /[\[【]([^\]】]{1,80})[\]】]/g;
+  // u:括号里最多 80 个字按"字"数(和电脑、手机一样),不按 UTF-16 的码元数
+  const re = /[\[【]([^\]】]{1,80})[\]】]/gu;
   let last = 0, m;
   while ((m = re.exec(t.answer)) !== null) {
     out.append(t.answer.slice(last, m.index));
-    const handles = m[1].toUpperCase().match(/\b[SIND]\d{1,5}\b/g);
-    if (!handles) out.append(m[0]);
+    // 出处编号:种类字母 S I N D A(A = AAC 自己以前的回答)加数字,和电脑的 cited_handles、手机的 AskEngine.HANDLE 一样
+    // 前后不能紧挨着英文字母或数字(挨着汉字、标点可以),数字只认半角。不用 (?<!…):旧一点的 Safari 不认
+    const handles = [];
+    const hre = /(?:^|[^A-Z0-9])([SINDA][0-9]{1,5})(?![A-Z0-9])/g;
+    let hm;
+    while ((hm = hre.exec(m[1].toUpperCase())) !== null) handles.push(hm[1]);
+    if (!handles.length) out.append(m[0]);
     else for (const h of handles) {
       const c = byHandle.get(h);
       out.append(c ? el("sup", { class: "cite", title: c.text, on: { click: () => openAround(c.startMs, c.text) } }, `[${c.number}]`)
@@ -442,6 +450,7 @@ function showAsk(body) {
     el("div", { class: "q" }, t.question),
     t.error ? el("p", { class: "warn" }, t.error) : renderAnswer(t),
     t.uncited ? el("p", { class: "muted warn" }, T.uncited) : "",
+    t.onlyAacSources ? el("p", { class: "muted warn" }, T.onlyAac) : "",
     t.citations && t.citations.length ? el("details", {}, el("summary", { class: "muted" }, `${T.sources}(${t.citations.length})`),
       t.citations.map(c => el("div", { class: "src", on: { click: () => openAround(c.startMs, c.text) } },
         el("span", { class: "muted" }, `[${c.number}] ${fmtTime(c.startMs, true)} `), c.label && c.kind !== "day" ? `${c.label}:` : "", c.text))) : "")));

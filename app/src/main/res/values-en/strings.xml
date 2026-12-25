@@ -328,6 +328,8 @@
     <string name="query_truncated">One search matched too much and only the newest part was ranked; adding a time to the question gives fuller results.</string>
     <string name="query_meta">%1$d lookups · %2$d excerpts · %3$.1f s</string>
     <string name="query_failed">Could not answer: %1$s</string>
+    <string name="query_stopped">Stopped before the answer was complete.</string>
+    <string name="query_stopped_blank">Stopped before the answer began.</string>
     <string name="query_source_title">%1$s · %2$s</string>
     <string name="query_source_sentence">What was said</string>
     <string name="query_source_item">Note item: %1$s</string>
@@ -842,6 +844,7 @@
     <string name="conv_state_listening">Listening</string>
     <string name="conv_state_hearing">Hearing: %1$s</string>
     <string name="conv_state_thinking">Thinking</string>
+    <string name="conv_state_looking_up">Looking in your records</string>
     <string name="conv_state_speaking">Speaking</string>
     <string name="conv_timeline_note">The timeline keeps recording.</string>
     <string name="conv_heard_by_sound">Heard: %1$s (sounds alike)</string>
@@ -858,6 +861,7 @@
     <string name="conv_notif_listening">Conversation · listening</string>
     <string name="conv_notif_hearing">Conversation · someone is talking</string>
     <string name="conv_notif_thinking">Conversation · thinking</string>
+    <string name="conv_notif_looking_up">Conversation · looking in your records</string>
     <string name="conv_notif_speaking">Conversation · speaking</string>
     <string name="conv_notif_end">End conversation</string>
     <string name="set_conv_title">Spoken conversation</string>

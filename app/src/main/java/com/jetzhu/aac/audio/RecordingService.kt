@@ -1368,6 +1368,7 @@ class RecordingService : Service() {
             com.jetzhu.aac.converse.ConversationController.State.Listening -> ctx.getString(R.string.conv_notif_listening)
             is com.jetzhu.aac.converse.ConversationController.State.Hearing -> ctx.getString(R.string.conv_notif_hearing)
             com.jetzhu.aac.converse.ConversationController.State.Thinking -> ctx.getString(R.string.conv_notif_thinking)
+            com.jetzhu.aac.converse.ConversationController.State.LookingUp -> ctx.getString(R.string.conv_notif_looking_up)
             com.jetzhu.aac.converse.ConversationController.State.Speaking -> ctx.getString(R.string.conv_notif_speaking)
             else -> null
         }

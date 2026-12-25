@@ -65,6 +65,8 @@ object ConversationController {
         data class Hearing(val interim: String) : State
         /** 发出去了,在等回答 */
         data object Thinking : State
+        /** 发出去了,这一轮在查记录(CONV-16):从模型要查记录起,到回答开始念为止("我查一下记录"那句过场话在念的时候也是它) */
+        data object LookingUp : State
         /** AAC 在念回答(C3) */
         data object Speaking : State
         /** 用不了,写明原因 */
@@ -88,22 +90,54 @@ object ConversationController {
 
     val isOn: Boolean get() = isOnState(_state.value)
 
-    fun isOnState(s: State): Boolean = s is State.Listening || s is State.Hearing || s is State.Thinking || s is State.Speaking || s is State.Starting
+    fun isOnState(s: State): Boolean =
+        s is State.Listening || s is State.Hearing || s is State.Thinking || s is State.LookingUp || s is State.Speaking || s is State.Starting
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private var job: Job? = null
     private var events: Channel<Event>? = null
+
+    /**
+     * 一轮回答还要不要。模型的回答是在别的线程上一点一点交过来的([AskRunner.ask] 的回调),靠它知道这一轮停了没有。
+     *
+     * 用户让 AAC 停下、或者对话结束的时候,回答可能还在出(2026-12-24 以前那时只停了排着的那几句,模型后面出来的照样
+     * 念、照样记)。现在先 [close] 再叫 [SpeechOut.stop]:[ifOpen] 和 [close] 互斥,所以一句话要么在关上之前排上
+     * (随后被 stop 清掉),要么根本不排,不会有一句话在"关上、停下"之后才出声。
+     */
+    private class ReplyGate {
+        private var closed = false
+        /** 这一轮的结果已经回来了(回答完了、失败了,或者根本没发出去):没有还在出的东西要停 */
+        @Volatile var done = false
+        /** 这一轮真正的回答开始念了(之前念的只是"我查一下记录"那句过场话) */
+        val answerVoiced = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** 这一轮的结果([done] 之前写好);[handled] = 已经交给记这一轮的那一头了(事件循环处理过,或者收尾时直接交的) */
+        @Volatile var result: com.jetzhu.aac.ask.AskResult? = null
+        @Volatile var handled = false
+        /** 停掉这一轮的提问用的凭据 */
+        val ticket = AskRunner.Ticket()
+        val isClosed: Boolean get() = synchronized(this) { closed }
+        fun close() { synchronized(this) { closed = true } }
+        /** 还开着才做 [block](排一句话去念、报进度) */
+        inline fun ifOpen(block: () -> Unit) { synchronized(this) { if (!closed) block() } }
+    }
+
+    /** 正在答的那一轮的闸;[finish] 在事件循环外面,靠它停掉还在出的回答 */
+    @Volatile private var currentGate: ReplyGate? = null
 
     private sealed interface Event {
         data class Voice(val speech: Boolean, val at: Long) : Event
         data class Interim(val text: String) : Event
         data class Sentence(val text: String) : Event
         data class FlushDone(val supported: Boolean, val drop: Boolean) : Event
-        data class AnswerDone(val answer: String?, val lookedUp: Boolean, val result: com.jetzhu.aac.ask.AskResult? = null) : Event
+        data class AnswerDone(val gate: ReplyGate, val answer: String?, val lookedUp: Boolean, val result: com.jetzhu.aac.ask.AskResult? = null) : Event
         data class Speaking(val on: Boolean) : Event
         data object StopSpeaking : Event
         /** 已经开始念的那几句被收回了(不是给用户的回答,CONV-19) */
         data object TookBack : Event
+        /** 这一轮开始查记录了(状态显示"在查记录") */
+        data class Lookup(val gate: ReplyGate) : Event
+        /** 这一轮真正的回答开始念了(状态显示"在说") */
+        data class AnswerVoiced(val gate: ReplyGate) : Event
         data object CaptureEnded : Event
         data object Tick : Event
         data object SendNow : Event
@@ -182,6 +216,8 @@ object ConversationController {
         var collecting = false      // 判了说完,等定稿
         var thinking = false
         var answering = false      // 这一轮的回答还在念(或者排着)
+        var gate: ReplyGate? = null // 这一轮的闸(见 ReplyGate)
+        var lookingUp = false      // 这一轮在查记录,回答还没开始念
         var spoke = false
         var chunker = SentenceChunker()
         var writer: AssistantTurnWriter? = null   // 这一轮 AAC 说的话,边念边记(CONV-7)
@@ -233,6 +269,9 @@ object ConversationController {
             _state.value = State.Listening
         }
 
+        /** 发出去了、AAC 没在念回答的时候显示什么 */
+        fun waiting(): State = if (lookingUp) State.LookingUp else State.Thinking
+
         // 回答完了、回到在听的时候(CONV-19):AAC 想和念的那段时间里,识别器听到的话(屋里别人说的)还攒在"在途"里
         // 没定稿;不清掉的话,接下来随便一点人声就会把这一整段当成新的一轮发给模型(2026-12-23 就这样发出去过 29 个字)。
         // 做法:等识别器处理到回答结束的那一刻([at]),定稿一次、丢掉(那些话照常留在时间线里),回答完以后那 1 秒的钟
@@ -262,7 +301,11 @@ object ConversationController {
                     }
                     is Event.Sentence -> if (!ignoreSentences && !thinking && (detector.started || collecting)) sentences += e.text
                     is Event.Speaking -> {
-                        if (e.on && (thinking || answering)) _state.value = State.Speaking
+                        // 回答还在出的时候,念的是回答才算"在说":只是"我查一下记录"那句过场话的话,状态照旧(在想、在查记录)。
+                        // 以前一出声就写"在说",查记录那十几秒的沉默里也一直是"在说"(CONV-16)
+                        if (e.on && (answering || (thinking && gate?.answerVoiced?.get() == true))) _state.value = State.Speaking
+                        // 已经出来的那几句念完了,模型还在写:不是"在说"
+                        if (!e.on && thinking && _state.value == State.Speaking) _state.value = waiting()
                         if (!e.on && answering && !thinking) {
                             // 这一轮念完了:结束的钟(回答完以后 1 秒)从最后一个样本播完起算
                             answering = false
@@ -278,8 +321,34 @@ object ConversationController {
                             if (!talking) dropStale(maxOf(SpeechOut.staleEndMs(), 1L), unlessVoice = canceller != null || OutputRoute.private)
                         }
                     }
-                    Event.TookBack -> if (thinking) _state.value = State.Thinking
-                    Event.StopSpeaking -> {
+                    Event.TookBack -> if (thinking) _state.value = waiting()
+                    is Event.Lookup -> if (thinking && e.gate === gate) {
+                        lookingUp = true
+                        // 调工具之前说的那一句还在念的话,等它念完再换(见 Speaking)
+                        if (_state.value != State.Speaking) _state.value = State.LookingUp
+                    }
+                    is Event.AnswerVoiced -> if (thinking && e.gate === gate) {
+                        lookingUp = false
+                        if (SpeechOut.speaking.value) _state.value = State.Speaking
+                    }
+                    Event.StopSpeaking -> if (thinking) {
+                        // 回答还在出(CONV-4、CONV-13):这一轮整个停下。先关闸再停声音,模型后面出来的字不念、不记;
+                        // 模型那边的调用也停掉(已经出来的那部分留在屏幕上,标着"已停下"),马上回到在听
+                        Logger.i(TAG, "用户让 AAC 停下(回答还在出:这一轮不要了)")
+                        gate?.close()
+                        writer?.onStopped(stillArriving = true)
+                        // 先停模型那边的调用,再叫语音引擎停:引擎忙的时候叫停要等它(模拟器上等过 7 秒),那期间模型不该还在出字
+                        gate?.let { AskRunner.stopSpoken(it.ticket) }
+                        SpeechOut.stop()
+                        thinking = false; lookingUp = false; answering = false
+                        afterReply = true; lastReplyAsked = false
+                        // 和回答完了一样:接下来 1 秒没人说话就结束;AAC 想和念的时候听到的在途的话不算进下一轮
+                        val nowMs = System.currentTimeMillis()
+                        idleSince = maxOf(heardUpTo, nowMs - IDLE_LAG_GRACE_MS)
+                        idleLimit = IDLE_AFTER_REPLY_MS
+                        backToListening()
+                        dropStale(maxOf(SpeechOut.staleEndMs(), nowMs), unlessVoice = canceller != null || OutputRoute.private)
+                    } else {
                         writer?.onStopped()
                         SpeechOut.stop()
                         Logger.i(TAG, "用户让 AAC 停下")
@@ -375,8 +444,10 @@ object ConversationController {
                             continue
                         }
                         thinking = true
-                        // 这一轮的话已经取出来了:重新开始看有没有人开口(开口打断要从零看起)
-                        detector.reset(); lastInterim = ""
+                        lookingUp = false
+                        // 这一轮的话已经取出来了:重新开始看有没有人开口(开口打断要从零看起)。收着的句子也清掉:
+                        // 以前只在回到在听时清,开口打断(耳机、回声消除)不走那条路,下一轮发出去时前面就带着这一轮的话
+                        detector.reset(); lastInterim = ""; sentences.clear()
                         _state.value = State.Thinking
                         val locked = (app.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
                         val recordsAllowed = !(locked && ApiKeyStore.isConvLockedChatOnly(app))
@@ -393,44 +464,75 @@ object ConversationController {
                         var firstSound = 0L
                         // 收回过几次:收回之前排上的句子,播到哪儿都不记
                         val taken = java.util.concurrent.atomic.AtomicInteger(0)
-                        val sent = AskRunner.ask(app, text, spoken = true, recordsAllowed = recordsAllowed,
+                        // 这一轮的闸:用户让 AAC 停下、对话结束以后关上,下面这些回调就什么都不做了
+                        val g = ReplyGate()
+                        gate = g
+                        currentGate = g
+                        // 刚被停下的上一轮可能还在收尾:等它一下,免得这一轮被当成"正在回答别的问题"
+                        AskRunner.awaitStopped()
+                        val sent = AskRunner.ask(app, text, spoken = true, recordsAllowed = recordsAllowed, ticket = g.ticket,
                             onProgress = { tool, partial ->
-                                // 要查记录:先说一句,等的时候不是一片沉默
-                                if (tool != null && !fillerSaid) {
-                                    fillerSaid = true
-                                    if (!textOnly) { SpeechOut.say(app, if (zh) "我查一下记录。" else "Let me check your records."); spoke = true }
-                                }
-                                // 回答边出边念;"来自记录的回答只显示文字"开着时等回答完了再看要不要念
-                                // 太长的只念开头(SentenceChunker.forSpeech),后面的在屏幕上
-                                if (!textOnly && partial.isNotBlank()) for (sentence in chunker.feed(SentenceChunker.forSpeech(partial, zh))) {
-                                    if (firstSound == 0L) { firstSound = System.currentTimeMillis(); Logger.i(TAG, "第一句开始排上(说完后 ${firstSound - t0} ms)") }
-                                    val g = taken.get()
-                                    SpeechOut.say(app, sentence) { a, b, done -> if (g == taken.get()) w.onPlayed(sentence, a, b, done) }; spoke = true
+                                g.ifOpen {
+                                    // 要查记录:状态写"在查记录";先说一句,等的时候不是一片沉默
+                                    if (tool != null) ch.trySend(Event.Lookup(g))
+                                    if (tool != null && !fillerSaid) {
+                                        fillerSaid = true
+                                        if (!textOnly) { SpeechOut.say(app, if (zh) "我查一下记录。" else "Let me check your records."); spoke = true }
+                                    }
+                                    // 回答边出边念;"来自记录的回答只显示文字"开着时等回答完了再看要不要念
+                                    // 太长的只念开头(SentenceChunker.forSpeech),后面的在屏幕上
+                                    if (!textOnly && partial.isNotBlank()) for (sentence in chunker.feed(SentenceChunker.forSpeech(partial, zh))) {
+                                        if (firstSound == 0L) { firstSound = System.currentTimeMillis(); Logger.i(TAG, "第一句开始排上(说完后 ${firstSound - t0} ms)") }
+                                        if (g.answerVoiced.compareAndSet(false, true)) ch.trySend(Event.AnswerVoiced(g))
+                                        val n = taken.get()
+                                        SpeechOut.say(app, sentence) { a, b, done -> if (n == taken.get()) w.onPlayed(sentence, a, b, done) }; spoke = true
+                                    }
                                 }
                             },
                             onReset = { takeBack ->
-                                // 之前交过来的那部分回答作废:后面的文字从头切句子
-                                chunker = SentenceChunker()
-                                if (takeBack) {
-                                    // 那几句不是给用户的回答(像是模型想的过程):停下、不记,等重问出来的回答
-                                    taken.incrementAndGet()
-                                    Logger.i(TAG, "已经开始念的不是回答,停下、不记")
-                                    SpeechOut.stop()
-                                    w.retract()
-                                    ch.trySend(Event.TookBack)
+                                g.ifOpen {
+                                    // 之前交过来的那部分回答作废:后面的文字从头切句子
+                                    chunker = SentenceChunker()
+                                    // 之前念的不算"真正的回答"(调工具之前说的一句,或者要收回的):后面"我查一下记录"那句不算"在说",
+                                    // 真正的回答开始念时再报一次
+                                    g.answerVoiced.set(false)
+                                    if (takeBack) {
+                                        // 那几句不是给用户的回答(像是模型想的过程):停下、不记,等重问出来的回答
+                                        taken.incrementAndGet()
+                                        Logger.i(TAG, "已经开始念的不是回答,停下、不记")
+                                        SpeechOut.stop()
+                                        w.retract()
+                                        ch.trySend(Event.TookBack)
+                                    }
                                 }
                             },
                         ) { r ->
-                            Logger.i(TAG, "这一轮回答完了(${System.currentTimeMillis() - t0} ms)")
-                            // 没答上的(连不上模型、两条回复都不像回答……)和出错一样:说一句"现在答不上来",原因在屏幕上
-                            ch.trySend(Event.AnswerDone(r?.takeIf { it.error == null && it.answer.isNotBlank() }?.answer, r?.lookedUp == true, r))
+                            g.result = r
+                            g.done = true
+                            if (g.isClosed) {
+                                // 这一轮已经被停下了:什么都不念。记下的那几句(念到哪儿算哪儿)补上是谁答的、查没查记录
+                                Logger.i(TAG, "被停下的那一轮收尾了(${System.currentTimeMillis() - t0} ms)")
+                                g.handled = true
+                                if (r != null) w.onAnswer(r, null)
+                            } else {
+                                Logger.i(TAG, "这一轮回答完了(${System.currentTimeMillis() - t0} ms)")
+                                // 没答上的(连不上模型、两条回复都不像回答……)和出错一样:说一句"现在答不上来",原因在屏幕上
+                                ch.trySend(Event.AnswerDone(g, r?.takeIf { it.error == null && it.answer.isNotBlank() }?.answer, r?.lookedUp == true, r))
+                            }
                         }
-                        if (!sent) { Logger.w(TAG, "正在回答别的问题,这一轮没发"); thinking = false; backToListening() }
+                        if (!sent) { Logger.w(TAG, "正在回答别的问题,这一轮没发"); g.done = true; g.handled = true; thinking = false; backToListening() }
                     }
                     is Event.AnswerDone -> {
+                        // 结果刚排上队、还没轮到处理,这一轮就被停下了:不念,但记下的那几句照样补上是谁答的、查没查记录、看过哪些记录
+                        if (e.gate === gate && e.gate.isClosed && !e.gate.handled) { e.gate.handled = true; e.result?.let { writer?.onAnswer(it, null) } }
+                        // 不是正在等的那一轮的(那一轮已经被停下了):不算。以前晚到的结果会被当成当前这一轮的回答
+                        if (e.gate !== gate || e.gate.isClosed || !thinking) continue
+                        e.gate.handled = true
                         thinking = false
+                        lookingUp = false
                         val textOnly = ApiKeyStore.isConvRecordsTextOnly(app)
-                        val zh = com.jetzhu.aac.stt.LangText.chineseCharRatio(e.answer ?: sentences.joinToString("")) >= 0.3f
+                        // 没答上时那句提示用哪种话说:照这一轮用户说的(这一轮的句子发出去时已经清掉了)
+                        val zh = e.answer?.let { com.jetzhu.aac.stt.LangText.chineseCharRatio(it) >= 0.3f } ?: turnZh
                         val w = writer
                         afterReply = true
                         lastReplyAsked = e.answer?.let { com.jetzhu.aac.ask.SpokenGuard.asksBack(it) } ?: false
@@ -482,7 +584,7 @@ object ConversationController {
             }
         } finally {
             ConversationFeed.detach(sink); SpeechOut.echoCancelling = false
-            canceller?.let { c -> if (c.frames > 0) Logger.i(TAG, "回声消除:${c.frames} 帧,平均每帧 ${"%.2f".format(c.nanos / 1e6 / c.frames)} ms,回声衰减 ${"%.0f".format(c.erleDb)} dB,重来 ${c.resets} 次") }
+            canceller?.let { c -> if (c.frames > 0) Logger.i(TAG, "回声消除:${c.frames} 帧,平均每帧 ${"%.2f".format(c.nanos / 1e6 / c.frames)} ms,回声衰减 ${"%.0f".format(c.erleDb)} dB,重来 ${c.resets} 次,丢帧跳过 ${c.clockSkips} 次,重新对时 ${c.clockResyncs} 次,两种钟走开 ${"%.1f".format(c.clockDriftMs)} ms") }
             ticker.cancel()
             speakingWatch.cancel()
         }
@@ -495,8 +597,19 @@ object ConversationController {
     }
 
     private fun finish(reason: EndReason) {
-        currentWriter?.onStopped()
+        // 回答还在出就结束了(CONV-13、CONV-15):先关闸再停声音,模型后面出来的字不念、不记,模型那边的调用也停掉
+        val g = currentGate
+        currentGate = null
+        val arriving = g != null && !g.done
+        // 结果还没交到记这一轮的那一头(还在出,或者刚回来、还排着队):这一轮只记念到的,和按「停」一样
+        val unhandled = g != null && !g.handled
+        g?.close()
+        currentWriter?.onStopped(stillArriving = unhandled)
+        // 结果已经回来、还排着队没处理,对话就结束了(队列跟着关掉,那个结果不会再处理):在这里补上是谁答的、查没查记录
+        if (g != null && g.done && !g.handled) { g.handled = true; g.result?.let { currentWriter?.onAnswer(it, null) } }
         currentWriter = null
+        // 先停模型那边的调用,再叫语音引擎停(引擎忙的时候叫停要等它)
+        if (g != null && arriving) AskRunner.stopSpoken(g.ticket)
         SpeechOut.stop()
         SpeechOut.conversationEnded()
         // 「听到:……」那几个字只活到这次对话结束(包括忘掉这一段时)

@@ -11,7 +11,12 @@ import com.jetzhu.aac.data.TranscriptSegmentEntity
 import com.jetzhu.aac.query.CallTag
 import com.jetzhu.aac.query.ReplyLimits
 import com.jetzhu.aac.records.RecordStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,6 +109,129 @@ class ThreadEngineTest {
         assertEquals(1, r.citations.size)
         assertEquals(listOf("S99"), r.unknownHandles)
         assertTrue(tags[1].fromMs != null)
+    }
+
+    /** 存一条 AAC 以前说的话(CONV-7),检索时作为 A 开头的材料给模型 */
+    private suspend fun saveAacReply(id: String, text: String) {
+        val at = now - 20 * 3600_000L
+        assertTrue(RecordStore(db, now = { now }).saveAssistantTurn(com.jetzhu.aac.data.AssistantTurnEntity(
+            id = id, threadId = "th", seq = 1, startMs = at, endMs = at + 4_000, replyToStartMs = at - 10_000, replyToEndMs = at - 5_000,
+            text = text, language = "zh", spoken = true, interrupted = false, lookedUp = false, sources = "[]",
+            generator = "LOCAL/m", fallbackFrom = null, promptVersion = "conv-1", createdAt = at, updatedAt = at,
+        )))
+    }
+
+    @Test
+    fun a_source_number_of_aacs_own_reply_is_recognised_and_flagged_when_it_is_the_only_source() = runBlocking {
+        // 2026-12-24 以前出处的规则只认 S I N D:回答里的 [A1] 认不出来(不是出处、点不开),"出处只有 AAC 自己的话"的提醒永远出不来
+        saveAacReply("t1", "猫的名字可以叫 Whiskers。")
+        replies += """{"tool": "search", "query": "Whiskers"}"""
+        replies += "AAC 当时建议叫 Whiskers [A1]。"
+        val r = engine().answer(AskSession(), "AAC 之前建议猫叫什么名字", spoken = false)
+        assertTrue("AAC 的话作为材料给了模型,写明是 AAC 当时说的", asked[1].contains("[A1]") && asked[1].contains("AAC 当时说"))
+        assertEquals(1, r.citations.size)
+        assertEquals(Excerpt.Kind.ASSISTANT, r.citations[0].excerpt.kind)
+        assertEquals("A1", r.citations[0].excerpt.handle)
+        assertEquals(emptyList<String>(), r.unknownHandles)
+        assertFalse(r.uncited)
+        assertTrue("出处只有 AAC 自己以前的回答:标出来", r.onlyAacSources)
+
+        // 出处里还有记录里的原话:不标
+        replies += """{"tool": "search", "query": "预算 Whiskers"}"""
+        replies += "预算先按八十万报 [S1],AAC 也说过 [A1]。"
+        val both = engine().answer(AskSession(), "预算和猫的名字", spoken = false)
+        assertEquals(listOf(Excerpt.Kind.SENTENCE, Excerpt.Kind.ASSISTANT), both.citations.map { it.excerpt.kind })
+        assertFalse(both.onlyAacSources)
+    }
+
+    @Test
+    fun every_kind_of_source_number_is_recognised_in_brackets_only() {
+        // 每一种材料的字母都认(照 Excerpt.Kind 列,以后多一种不会漏),大小写、全角括号、一个括号里几个都行
+        for (k in Excerpt.Kind.entries) assertEquals(listOf("${k.prefix}7"), AskEngine.citedHandles("见 [${k.prefix}7]。"))
+        assertEquals(listOf("A1", "S2", "A3"), AskEngine.citedHandles("AAC 说过 [A1],原话是【S2, a3】,又见 [A1]"))
+        assertEquals("正文里的 A4、S21 不是出处", emptyList<String>(), AskEngine.citedHandles("用 A4 纸打印,手机是 S21。"))
+        val marks = AskEngine.cites("前面 [A1][S2] 后面 [不是编号] 结尾【D3】")
+        assertEquals(listOf(listOf("A1"), listOf("S2"), listOf("D3")), marks.map { it.handles })
+        assertEquals("[A1]", "前面 [A1][S2] 后面 [不是编号] 结尾【D3】".substring(marks[0].range))
+        // 和电脑、网页同一条规则:挨着汉字、标点的认;挨着英文字母或数字的不认;数字只认半角
+        assertEquals(listOf("S1", "S2", "S3", "N4"), AskEngine.citedHandles("预算八十万 [见S1] 还有 [S1和S2]、【S3、N4】"))
+        assertEquals(emptyList<String>(), AskEngine.citedHandles("[XS1] [S1x] [S12345678] [S１] [2S3]"))
+        // 还没开始问模型就被停下的一轮:空白的"已停下"
+        val early = AskResult.stoppedBeforeAsking("钥匙在哪", spoken = true, elapsedMs = 3)
+        assertTrue(early.stopped && early.answer.isEmpty() && early.spoken && !early.lookedUp && early.error == null && early.zh)
+    }
+
+    /** 假模型:流出 [said] 以后停在那里不动,直到这次调用被取消(像一个还在写的回答) */
+    private class Hanging(private val said: String, private val before: ArrayDeque<String> = ArrayDeque()) : ThreadModel {
+        val streaming = CompletableDeferred<Unit>()
+        val asked = ArrayList<String>()
+        /** 最后一次调用往外交字的口子:真的模型是在别的线程上出字的,调用被取消以后还可能再交来一两个字 */
+        @Volatile var late: ((String) -> Unit)? = null
+        override suspend fun ask(system: String, user: String, tag: CallTag, onDelta: (String) -> Unit): AacResult<String> {
+            asked += user
+            before.removeFirstOrNull()?.let { r -> r.chunked(3).forEach(onDelta); return AacResult.Success(r) }
+            late = onDelta
+            said.chunked(3).forEach(onDelta)
+            streaming.complete(Unit)
+            awaitCancellation()
+        }
+    }
+
+    @Test
+    fun a_reply_stopped_while_it_is_arriving_stays_in_the_thread_marked_stopped() = runBlocking {
+        // 说的一轮,回答还在出的时候用户让 AAC 停下(或者对话结束了):AskRunner 取消这个协程。已经交给界面的那部分留下来
+        val hanging = Hanging("预算这次先按八十万报 [S1]。研发那块要砍一点,具体砍多少还要再",
+            ArrayDeque(listOf("""{"tool": "search", "query": "预算 budget"}""")))
+        val session = AskSession()
+        val handed = ArrayList<String>()
+        // 和 AskRunner 一样:结果在被取消的那个协程里面接着用(从外面 await 一个被取消的协程只会拿到取消)
+        var got: AskResult? = null
+        val call = launch(Dispatchers.Default) {
+            got = ThreadEngine(tools, hanging, now = { now }).answer(session, "我们上次说预算多少", spoken = true) { if (it.partial.isNotEmpty()) handed += it.partial }
+        }
+        withTimeout(10_000) { hanging.streaming.await() }
+        call.cancel()
+        withTimeout(10_000) { call.join() }
+        val r = got!!
+        assertTrue("标着被停下", r.stopped)
+        assertTrue("留下的是已经交给界面的那部分,不是模型写了还没交的", handed.isNotEmpty() && r.answer == handed.last().trim() && r.answer.startsWith("预算这次先按八十万报"))
+        assertFalse("没交出去的半句不在里面", r.answer.contains("还要再"))
+        assertEquals("那部分里写了的出处照样核对、能点开", listOf("S1"), r.citations.map { it.excerpt.handle })
+        assertTrue(r.lookedUp)
+        assertEquals(listOf("search"), r.toolLog)
+        assertFalse("没答完:不算找到了,也不提醒没写出处", r.found || r.uncited)
+        assertEquals(null, r.error)
+        assertTrue("留在对话里", session.turns.single() === r)
+        // 被取消的那次调用晚到的字:不再往外交(2026-12-24 在模拟器上:它把"正在回答"写了回去,后面的问题都提不了)
+        val before = handed.size
+        hanging.late!!("讨论。下周一再定这件事情好了。后面还有很多很多话要说的。")
+        assertEquals("晚到的字不算进度", before, handed.size)
+        assertEquals(1, session.turns.size)
+
+        // 追问:模型看得见刚才问了什么、答到哪儿、是被用户停下的
+        replies += "八十万。"
+        val next = engine().answer(session, "说短一点", spoken = true)
+        assertEquals("八十万。", next.answer)
+        assertFalse(next.stopped)
+        assertTrue(asked.last(), asked.last().contains("我们上次说预算多少") && asked.last().contains("说到这里,用户让它停下了"))
+    }
+
+    @Test
+    fun a_reply_stopped_before_any_of_it_arrived_is_kept_as_an_empty_stopped_turn() = runBlocking {
+        val hanging = Hanging("")
+        val session = AskSession()
+        var got: AskResult? = null
+        val call = launch(Dispatchers.Default) { got = ThreadEngine(tools, hanging, now = { now }).answer(session, "一公里是多少米", spoken = true) }
+        withTimeout(10_000) { hanging.streaming.await() }
+        call.cancel()
+        withTimeout(10_000) { call.join() }
+        val r = got!!
+        assertTrue(r.stopped)
+        assertEquals("", r.answer)
+        assertFalse(r.lookedUp)
+        replies += "一千米。"
+        engine().answer(session, "那一公里呢", spoken = true)
+        assertTrue(asked.last(), asked.last().contains("还没开始回答,用户就让它停下了"))
     }
 
     @Test

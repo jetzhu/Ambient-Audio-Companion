@@ -74,9 +74,23 @@ data class AskResult(
     val fallbackGenerator: String? = null,
     /** 查没查过记录(CONV-10);问答那边每次都先查,所以默认 true */
     val lookedUp: Boolean = true,
+    /**
+     * 这个回答没出完就被停下了(说的一轮:用户让 AAC 停下,或者对话结束了)。[answer] 是停下之前已经出来的那部分(可能为空)。
+     * 留在对话里是为了追问时模型知道刚才问了什么、答到哪儿;屏幕上标明"已停下"。
+     */
+    val stopped: Boolean = false,
 ) {
     /** 出处只有 AAC 自己以前的回答(CONV-7):屏幕上要标出来,不能当依据 */
     val onlyAacSources: Boolean get() = citations.isNotEmpty() && citations.all { it.excerpt.kind == Excerpt.Kind.ASSISTANT }
+
+    companion object {
+        /** 还没开始问模型就被停下的一轮(见 [AskRunner.ask]):什么都没查、没答,只留下问了什么 */
+        fun stoppedBeforeAsking(question: String, spoken: Boolean, elapsedMs: Long) = AskResult(
+            question = question, answer = "", found = false, citations = emptyList(), unknownHandles = emptyList(), uncited = false,
+            toolCalls = 0, toolLog = emptyList(), looseFormat = false, truncated = false, excerptsShown = 0,
+            elapsedMs = elapsedMs, zh = AskEngine.isChinese(question), spoken = spoken, lookedUp = false, stopped = true,
+        )
+    }
 }
 
 /**
@@ -296,17 +310,27 @@ class AskEngine(
         private const val DAY_MS = 24 * 3600_000L
         private val ITEM_KINDS = setOf("action", "decision", "person", "fact")
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-        private val HANDLE = Regex("\\b([SIND])(\\d{1,5})\\b")
+        /**
+         * 一个出处编号:材料的种类字母([Excerpt.Kind.prefix],S I N D A)加数字。字母照 [Excerpt.Kind] 列,
+         * 以后多一种材料不用再改这里(2026-12-24 以前这里漏了 A,AAC 自己以前的回答引了也认不出来)。
+         * 电脑(ask.py 的 cited_handles)和网页(app.js 的 renderAnswer)各有一份同样的规则。
+         */
+        // 前后不能紧挨着英文字母或数字(挨着汉字、标点可以:「见S1」「S1和S2」都认),数字只认半角:
+        // 电脑(ask.py 的 _HANDLE)和网页(app.js)用的是同一条规则
+        private val HANDLE = Regex("(?<![A-Za-z0-9])([" + Excerpt.Kind.entries.joinToString("") { it.prefix.toString() } + "])([0-9]{1,5})(?![A-Za-z0-9])")
         private val BRACKET = Regex("[\\[【]([^\\]】]{1,80})[\\]】]")
 
-        /** 回答里写的出处编号,按第一次出现的先后,不重复。只认方括号里的(避免把正文里的 "N2" 之类当成出处)。 */
-        fun citedHandles(answer: String): List<String> {
-            val out = LinkedHashSet<String>()
-            for (b in BRACKET.findAll(answer)) {
-                for (h in HANDLE.findAll(b.groupValues[1].uppercase())) out += h.groupValues[1] + h.groupValues[2]
-            }
-            return out.toList()
-        }
+        /** 回答里一处写出处的方括号:它在原文里的位置,和里面的编号(按先后;一个括号里可以有几个) */
+        data class Cite(val range: IntRange, val handles: List<String>)
+
+        /** 回答里写出处的地方,按先后。只认方括号里的(避免把正文里的 "N2" 之类当成出处);括号里没有编号的不算。 */
+        fun cites(answer: String): List<Cite> = BRACKET.findAll(answer).mapNotNull { b ->
+            val hs = HANDLE.findAll(b.groupValues[1].uppercase()).map { it.groupValues[1] + it.groupValues[2] }.toList()
+            if (hs.isEmpty()) null else Cite(b.range, hs)
+        }.toList()
+
+        /** 回答里写的出处编号,按第一次出现的先后,不重复。 */
+        fun citedHandles(answer: String): List<String> = cites(answer).flatMapTo(LinkedHashSet()) { it.handles }.toList()
 
         /** 回答一开头就说"没找到"(提示词要求没找到的回答这样开头)。只看开头,中间提到"没找到"不算。 */
         fun saysNotFound(answer: String): Boolean {

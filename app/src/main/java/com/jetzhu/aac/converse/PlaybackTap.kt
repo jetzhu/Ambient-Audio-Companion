@@ -5,28 +5,30 @@ import android.media.AudioTrack
 
 /**
  * 回声消除的参考信号(第 8.3 节):AAC 每交给 AudioTrack 一块声音,这里记下来,连同它从喇叭出来的时刻。
- * 时刻按 [AudioTrack.getTimestamp](播到第几帧、在什么时候)换算成墙钟;还没拿到时间戳时按"开始播的时刻 + 帧数"估。
+ * 时刻按 [AudioTrack.getTimestamp](播到第几帧、在什么时候)换算成墙钟,各次取平均([PlayAnchor]:每次直接换会前后抖);
+ * 还没拿到时间戳时按"开始播的时刻 + 上一句量到的出声延迟 + 帧数"估。
  * 只在内存里留最近 20 秒;不存、不同步。
  */
 object PlaybackTap {
-    private class Segment(val track: AudioTrack, val rate: Int, val startWall: Long) {
+    private class Segment(val track: AudioTrack, val rate: Int, val startWall: Long, guessLatencyMs: Double) {
         var samples = FloatArray(rate * 4)
         var count = 0
-        // 帧 ↔ 墙钟的对应(最近一次时间戳)
-        @Volatile var anchorFrame = 0L
-        @Volatile var anchorWall = startWall.toDouble()
+        // 帧 ↔ 墙钟的对应
+        val anchor = PlayAnchor(rate, startWall + guessLatencyMs)
         @Volatile var released = false
-        fun wallOf(frame: Double): Double = anchorWall + (frame - anchorFrame) * 1000.0 / rate
+        fun wallOf(frame: Double): Double = anchor.wallOf(frame)
         fun endWall(): Double = wallOf(count.toDouble())
     }
 
     private val segments = ArrayDeque<Segment>()
     private val ts = AudioTimestamp()
+    /** 上一句量到的"交给 AudioTrack 到从喇叭出来"隔了多久:下一句拿到时间戳之前先按它估 */
+    @Volatile private var latencyMs = 0.0
 
     /** 开始播一句(track 已经 play) */
     fun begin(track: AudioTrack, startWall: Long) {
         synchronized(segments) {
-            segments.addLast(Segment(track, track.sampleRate, startWall))
+            segments.addLast(Segment(track, track.sampleRate, startWall, latencyMs))
             val cut = startWall - 20_000
             while (segments.size > 1 && segments.first().endWall() < cut) segments.removeFirst()
         }
@@ -52,6 +54,8 @@ object PlaybackTap {
         val seg = synchronized(segments) { segments.lastOrNull { it.track === track } } ?: return
         refresh(seg)
         seg.released = true
+        // 这一句的时间戳够多了:它的出声延迟留给下一句开头用
+        if (seg.anchor.fixes >= 5) latencyMs = (seg.anchor.zeroWallMs - seg.startWall).coerceIn(0.0, 500.0)
     }
 
     /** 用时间戳更新帧和墙钟的对应 */
@@ -61,11 +65,8 @@ object PlaybackTap {
         if (seg.released) return
         try {
             synchronized(ts) {
-                if (seg.track.getTimestamp(ts) && ts.framePosition > 0) {
-                    val wall = System.currentTimeMillis() - (System.nanoTime() - ts.nanoTime) / 1e6
-                    seg.anchorFrame = ts.framePosition
-                    seg.anchorWall = wall
-                }
+                // 时间戳在开机以来的钟上(纳秒):用只量一次的差换成墙钟,不带进整毫秒的出入
+                if (seg.track.getTimestamp(ts) && ts.framePosition > 0) seg.anchor.onTimestamp(ts.framePosition, WallOffset.wallOfNanos(ts.nanoTime))
             }
         } catch (_: Exception) {}
     }
@@ -83,9 +84,11 @@ object PlaybackTap {
         for (seg in segs) {
             if (seg.wallOf(0.0) > toWall || seg.endWall() < fromWallMs) continue
             synchronized(seg) {
+                // 这一块里用同一个对应(中途更新了也不在块里跳)
+                val zero = seg.anchor.zeroWallMs
                 for (i in out.indices) {
                     val t = fromWallMs + i / 16.0
-                    val pos = (t - seg.anchorWall) * seg.rate / 1000.0 + seg.anchorFrame
+                    val pos = (t - zero) * seg.rate / 1000.0
                     if (pos < 0 || pos >= seg.count - 1) continue
                     val j = pos.toInt(); val fr = (pos - j).toFloat()
                     out[i] += seg.samples[j] * (1 - fr) + seg.samples[j + 1] * fr

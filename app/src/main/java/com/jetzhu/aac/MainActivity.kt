@@ -808,6 +808,12 @@ class MainActivity : ComponentActivity() {
                 Logger.i(TAG, "conv_stop")
                 return true
             }
+            "conv_stop_speaking" -> {
+                // 和对话页上的「停」同一条路:AAC 停下这段话(回答还在出的话,这一轮整个停掉),对话不结束
+                com.jetzhu.aac.converse.ConversationController.stopSpeaking()
+                Logger.i(TAG, "conv_stop_speaking")
+                return true
+            }
             "hw_text" -> {
                 // 模拟器上:把一段字当成实时转写出来的交给唤醒词(测「试一试」和按读音比;模拟器的识别器跟不上实时)
                 //   --es text <字,空格写成 _>  --ez final true = 定稿句(默认在途)

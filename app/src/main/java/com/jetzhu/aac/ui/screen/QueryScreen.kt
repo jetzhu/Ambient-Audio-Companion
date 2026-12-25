@@ -251,6 +251,12 @@ private fun TurnCard(turn: AskResult, key: String, onOpen: (Excerpt) -> Unit, on
                 Text(stringResource(R.string.query_failed, turn.error), style = MaterialTheme.typography.bodyMedium)
                 return@Column
             }
+            if (turn.stopped && turn.answer.isBlank()) {
+                // 还没出字就被停下了(说的一轮,用户让 AAC 停下或者对话结束了):只写一句,不是"没找到"
+                Text(stringResource(R.string.query_stopped_blank), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("conv_stopped_mark"))
+                return@Column
+            }
             if (turn.looseFormat) Warning(stringResource(R.string.query_loose))
             val body = turn.answer.ifBlank { stringResource(R.string.query_not_found) }
             val text = withCitationNumbers(body, turn.citations)
@@ -265,6 +271,9 @@ private fun TurnCard(turn: AskResult, key: String, onOpen: (Excerpt) -> Unit, on
                     }
                 },
             )
+            // 没出完就被停下的:写明(下面的出处、谁答的照常)
+            if (turn.stopped) Text(stringResource(R.string.query_stopped), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("conv_stopped_mark"))
             if (turn.unknownHandles.isNotEmpty()) Warning(stringResource(R.string.query_unknown_cites, turn.unknownHandles.size))
             if (turn.uncited) Warning(stringResource(R.string.query_uncited))
             if (turn.onlyAacSources) Warning(stringResource(R.string.query_only_aac_sources))
@@ -393,15 +402,12 @@ private const val CITE = "cite"
 /** 回答里的 [S12][S13] 换成 [1][2](可点);没给过的编号换成 [?]。 */
 private fun withCitationNumbers(answer: String, citations: List<Citation>): AnnotatedString {
     val numberOf = citations.associate { it.excerpt.handle to it.number }
-    val bracket = Regex("[\\[【]([^\\]】]{1,80})[\\]】]")
-    val handle = Regex("\\b([SIND]\\d{1,5})\\b")
     return buildAnnotatedString {
         var last = 0
-        for (m in bracket.findAll(answer)) {
-            val handles = handle.findAll(m.groupValues[1].uppercase()).map { it.groupValues[1] }.toList()
-            if (handles.isEmpty()) continue
+        // 哪些算出处编号由 AskEngine.cites 定(和核对出处用的是同一个规则,AAC 自己的回答 [A1] 也在里面)
+        for (m in AskEngine.cites(answer)) {
             append(answer.substring(last, m.range.first))
-            for (h in handles) {
+            for (h in m.handles) {
                 val n = numberOf[h]
                 if (n == null) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("[?]") }
@@ -628,7 +634,10 @@ private fun ConversationBar(onStart: () -> Unit) {
                             maxLines = 3,
                             modifier = Modifier.weight(1f).testTag("conv_state"),
                         )
-                        if (s == ConversationController.State.Speaking) {
+                        // 在想、在查记录时也有:那时按「停」是不要这一轮了(CONV-4)。只在"在说"时有的话,
+                        // 查记录那十几秒、两句之间的空当里按钮会不见
+                        if (s == ConversationController.State.Speaking || s == ConversationController.State.Thinking ||
+                            s == ConversationController.State.LookingUp) {
                             TextButton(onClick = { ConversationController.stopSpeaking() }, modifier = Modifier.testTag("conv_stop_speaking")) {
                                 Text(stringResource(R.string.conv_stop_speaking))
                             }
@@ -696,6 +705,7 @@ fun conversationStateText(s: ConversationController.State): String = when (s) {
     is ConversationController.State.Hearing -> if (s.interim.isBlank()) stringResource(R.string.conv_state_listening)
         else stringResource(R.string.conv_state_hearing, s.interim)
     ConversationController.State.Thinking -> stringResource(R.string.conv_state_thinking)
+    ConversationController.State.LookingUp -> stringResource(R.string.conv_state_looking_up)
     ConversationController.State.Speaking -> stringResource(R.string.conv_state_speaking)
     else -> ""
 }
